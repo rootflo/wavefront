@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from common_module.error_reporting import ErrorReportingSettings, scrubbing, throttle
 from common_module.error_reporting.scrubbing import (
+    FILTERED,
     MAX_TEXT_LENGTH,
     before_breadcrumb,
     before_send,
@@ -47,6 +48,8 @@ ADVERSARIAL = {
     'almost-emails': ('a' * 60 + '@') * 1_600,
     'scheme-like': 'ab+' * 33_000,
     'input-value': 'input_value=' + 'x' * 100_000,
+    'open-quoted-secret': 'password="' + 'a ' * 50_000,
+    'quoted-escapes': 'password="' + '\\"' * 50_000,
 }
 
 
@@ -64,8 +67,13 @@ def test_redaction_is_fast_on_adversarial_input(text):
 
 @pytest.mark.parametrize(
     'text',
-    ['/floware/v1/' + 'a' * 20_000, 'a.' * 10_000, ('a' * 60 + '@') * 330],
-    ids=['letters', 'dotted', 'almost-emails'],
+    [
+        '/floware/v1/' + 'a' * 20_000,
+        'a.' * 10_000,
+        ('a' * 60 + '@') * 330,
+        'password="' + 'a ' * 10_000,
+    ],
+    ids=['letters', 'dotted', 'almost-emails', 'open-quoted-secret'],
 )
 def test_patterns_are_linear_even_without_the_length_cap(text, monkeypatch):
     # The cap keeps input small; the patterns must not depend on it. Quadratic
@@ -134,6 +142,39 @@ REMOVED = [
 ]
 
 
+@pytest.mark.parametrize(
+    'text',
+    [
+        'login failed: password="alpha bravo charlie"',
+        "login failed: password='alpha bravo charlie'",
+        'body {"api_key": "alpha bravo charlie", "n": 1}',
+        "kwargs {'secret': 'alpha bravo charlie'}",
+        'password = "alpha \\"bravo\\" charlie"',
+        'password="alpha bravo charlie',  # no closing quote
+    ],
+)
+def test_quoted_secret_values_are_removed_whole(text):
+    redacted = redact_text(text)
+    for word in ('alpha', 'bravo', 'charlie'):
+        assert word not in redacted, redacted
+    assert FILTERED in redacted
+
+
+def test_text_after_a_quoted_secret_is_kept():
+    assert (
+        redact_text("{'secret': 'x y', 'plan': 'gold'}")
+        == "{'secret': '[Filtered]', 'plan': 'gold'}"
+    )
+
+
+def test_quoted_secret_in_a_breadcrumb_is_removed_whole():
+    crumb = before_breadcrumb(
+        {'message': 'retrying with password="alpha bravo charlie"'}, None
+    )
+    assert crumb is not None
+    assert crumb['message'] == 'retrying with password="[Filtered]"'
+
+
 @pytest.mark.parametrize('text, secret', REMOVED)
 def test_redaction_removes(text, secret):
     assert secret not in redact_text(text)
@@ -164,32 +205,48 @@ def test_secret_looking_keys_are_filtered_at_any_depth(start_sentry):
     logger.error(
         'with extra',
         extra={
+            'pwd': 'opaque-login-value',
             'details': {
+                'db_pwd': 'db-pwd-value',
                 'id_token': 'tok-value',
                 'custom_secret': 'secret-value',
                 'session_id': 'session-value',
                 'tags': {'ok'},
                 'count': 3,
-            }
+            },
         },
     )
 
     (event,) = transport.events
     details = event['extra']['details']
     serialized = _source_free(event)
-    for value in ('tok-value', 'secret-value', 'session-value'):
+    for value in (
+        'opaque-login-value',
+        'db-pwd-value',
+        'tok-value',
+        'secret-value',
+        'session-value',
+    ):
         assert value not in serialized
     assert details['count'] == 3
 
 
 def test_breadcrumb_data_bytes_and_secret_keys():
     # Breadcrumb data reaches the hook before the SDK serialises it.
-    crumb = {'data': {'raw': b'binary-value', 'api_key': 'k', 'url': 'https://h/p?x=1'}}
+    crumb = {
+        'data': {
+            'raw': b'binary-value',
+            'api_key': 'k',
+            'pwd': 'p',
+            'url': 'https://h/p?x=1',
+        }
+    }
     scrubbed = before_breadcrumb(crumb, None)
     assert scrubbed is not None
     assert scrubbed['data'] == {
         'raw': '[bytes]',
         'api_key': '[Filtered]',
+        'pwd': '[Filtered]',
         'url': 'https://h',
     }
 

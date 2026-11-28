@@ -70,6 +70,7 @@ EXTRA_DENYLIST: list[str] = [
 _SECRET_KEY_PARTS = (
     'password',
     'passwd',
+    'pwd',
     'secret',
     'token',
     'api_key',
@@ -108,6 +109,14 @@ _NO_REQUEST_ID = 'NO-REQUEST-ID'
 _REPORTED_ATTR = '_wf_sentry_reported'
 # Nested containers deeper than this are replaced rather than walked.
 _MAX_DEPTH = 10
+
+# A secret's name, then `=` or `:` (the name may be quoted, as in JSON).
+_SECRET_NAME = (
+    r'\b(password|passwd|pwd|secret|client_secret|token|access_token'
+    r'|refresh_token|id_token|api[_\-]?key|access[_\-]?key|private[_\-]?key'
+    r'|authorization)'
+)
+_SECRET_SEPARATOR = r'(["\']?\s{0,3}[:=]\s{0,3})'
 
 # (pattern, replacement), applied in order. Each starts at a word boundary or
 # a literal and bounds every repetition, so none is quadratic.
@@ -158,14 +167,21 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         FILTERED,
     ),
-    # `password=...`, `"api_key": "..."`, `token: ...` and similar.
+    # `password="..."`, `"api_key": "..."`, `{'secret': '...'}`: the whole quoted
+    # value, spaces included, up to the closing quote (escaped quotes allowed).
+    # Without a closing quote, up to the end of the line.
     (
         re.compile(
-            r'\b(password|passwd|pwd|secret|client_secret|token|access_token'
-            r'|refresh_token|id_token|api[_\-]?key|access[_\-]?key|private[_\-]?key'
-            r'|authorization)'
-            r'(["\']?\s{0,3}[:=]\s{0,3}["\']?)'
-            r'[^\s"\',;&}]{1,1024}',
+            rf'{_SECRET_NAME}{_SECRET_SEPARATOR}'
+            r'(["\'])(?:(?!\3)[^\n\\]|\\.){0,4096}\3?',
+            re.IGNORECASE,
+        ),
+        rf'\1\2\3{FILTERED}\3',
+    ),
+    # `password=...`, `token: ...`: an unquoted value, up to a space or delimiter.
+    (
+        re.compile(
+            rf'{_SECRET_NAME}{_SECRET_SEPARATOR}' r'[^\s"\',;&}]{1,1024}',
             re.IGNORECASE,
         ),
         rf'\1\2{FILTERED}',
