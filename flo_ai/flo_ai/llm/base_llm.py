@@ -522,7 +522,10 @@ class BaseLLM(ABC):
             )
 
         dpi = int((getattr(self, 'kwargs', None) or {}).get('pdf_raster_dpi', 150))
-        doc = pymupdf.open(stream=data, filetype='pdf')
+        try:
+            doc = pymupdf.open(stream=data, filetype='pdf')
+        except pymupdf.FileDataError as exc:  # empty files included
+            raise DocumentExtractionError(f'Could not open the PDF: {exc}') from exc
         try:
             if doc.page_count > MAX_PDF_PAGES:
                 raise DocumentTooLarge(

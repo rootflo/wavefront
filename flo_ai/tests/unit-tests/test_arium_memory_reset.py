@@ -11,7 +11,12 @@ import pytest
 from flo_ai import UserMessage
 from flo_ai.arium.builder import AriumBuilder
 from flo_ai.arium.events import AriumEventType
-from flo_ai.arium.memory import MessageMemory
+from flo_ai.arium.memory import (
+    BaseMemory,
+    ExecutionPlan,
+    MessageMemory,
+    PlanAwareMemory,
+)
 from flo_ai.arium.nodes import FunctionNode
 
 
@@ -74,14 +79,21 @@ async def test_memory_is_empty_after_a_cancelled_run():
     assert arium.memory.get() == []
 
 
-class CustomMemory(MessageMemory):
-    pass
-
-
 class MemoryWithArguments(MessageMemory):
     def __init__(self, label):
         super().__init__()
         self.label = label
+
+
+class MemoryWithoutForget(BaseMemory):
+    def __init__(self):
+        self.items = []
+
+    def add(self, message):
+        self.items.append(message)
+
+    def get(self, include_nodes=None):
+        return self.items
 
 
 def _with_memory(memory, function):
@@ -97,29 +109,53 @@ def _with_memory(memory, function):
 
 
 @pytest.mark.parametrize('fails', [False, True])
-async def test_reset_keeps_the_configured_memory_type(fails):
+async def test_reset_empties_the_configured_memory_in_place(fails):
+    """The same object, so anything holding it - plan tools - sees the reset;
+    a constructor needing arguments is no obstacle."""
+
     def step(**kwargs):
         if fails:
             raise RuntimeError('step failed')
         return 'ok'
 
-    arium = _with_memory(CustomMemory(), step)
+    memory = MemoryWithArguments('x')
+    arium = _with_memory(memory, step)
 
     try:
         await arium.run([UserMessage('first')])
     except RuntimeError:
         pass
 
-    assert type(arium.memory) is CustomMemory
-    assert arium.memory.get() == []
+    assert arium.memory is memory
+    assert memory.get() == []
 
 
-async def test_memory_needing_arguments_is_replaced_by_a_plain_one():
-    arium = _with_memory(MemoryWithArguments('x'), lambda **kwargs: 'ok')
+async def test_reset_leaves_the_returned_result_intact():
+    arium = _single_node(lambda **kwargs: 'ok')
+
+    result = await arium.run([UserMessage('first')])
+
+    assert [item.node for item in result] == ['input', 'step']
+
+
+async def test_memory_without_forget_everything_is_replaced_by_a_plain_one():
+    arium = _with_memory(MemoryWithoutForget(), lambda **kwargs: 'ok')
 
     await arium.run([UserMessage('first')])
 
     assert type(arium.memory) is MessageMemory
+
+
+def test_plan_aware_memory_forgets_its_plans_too():
+    memory = PlanAwareMemory()
+    memory.add({'node': 'planner'})
+    memory.add_plan(ExecutionPlan(id='p1', title='plan', description='', steps=[]))
+
+    memory.forget_everything()
+
+    assert memory.get() == []
+    assert memory.get_all_plans() == []
+    assert memory.get_current_plan() is None
 
 
 async def test_failure_callback_still_sees_the_runs_memory():

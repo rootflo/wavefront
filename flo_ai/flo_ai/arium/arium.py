@@ -71,11 +71,6 @@ def resolve_max_iterations() -> int:
     return max_iterations
 
 
-def _message_identity(message: Any) -> int:
-    """Identity of a message, shared with the copies memory makes to retag it."""
-    return id(getattr(message, '_retagged_from', message))
-
-
 class Arium(BaseArium):
     def __init__(self, memory: MessageMemory):
         super().__init__()
@@ -208,7 +203,7 @@ class Arium(BaseArium):
                 finally:
                     # Failed and cancelled runs too, or the next run starts on
                     # this one's items and the inputs stay held until then.
-                    self.memory = self._fresh_memory()
+                    self._forget_memory()
         else:
             # No telemetry, execute without tracing
             try:
@@ -245,15 +240,15 @@ class Arium(BaseArium):
                 )
                 raise
             finally:
-                self.memory = self._fresh_memory()
+                self._forget_memory()
 
-    def _fresh_memory(self) -> MessageMemory:
-        """An empty memory of the configured type. One whose constructor needs
-        arguments can't be rebuilt here, so it is replaced by a MessageMemory."""
+    def _forget_memory(self) -> None:
+        """Empty the configured memory in place. A custom BaseMemory that
+        doesn't implement forget_everything is replaced by a MessageMemory."""
         try:
-            return type(self.memory)()
-        except TypeError:
-            return MessageMemory()
+            self.memory.forget_everything()
+        except NotImplementedError:
+            self.memory = MessageMemory()
 
     def _emit_event(
         self,
@@ -719,10 +714,8 @@ class Arium(BaseArium):
         With nothing new, everything is handed again: an empty turn would send
         a request ending on the agent's own reply, which some providers reject.
         """
-        held = {_message_identity(message) for message in agent.conversation_history}
-        new = [
-            item for item in memory_items if _message_identity(item.result) not in held
-        ]
+        held = {message.identity() for message in agent.conversation_history}
+        new = [item for item in memory_items if item.result.identity() not in held]
         return new or memory_items
 
     async def _dispatch_node_run(

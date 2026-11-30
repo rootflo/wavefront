@@ -23,6 +23,7 @@ from flo_ai.models.agent_error import AgentError
 from flo_ai.utils.document_text_extraction import (
     MAX_PDF_PAGE_SIDE,
     MAX_PDF_PAGES,
+    DocumentExtractionError,
     DocumentTooLarge,
 )
 
@@ -152,6 +153,25 @@ async def test_agent_fails_without_asking_the_model_to_analyse_it(monkeypatch):
     assert isinstance(raised.value.original_error, DocumentTooLarge)
     assert 'PDF has 2 pages; the limit is 1.' in str(raised.value)
     assert llm.calls == 0
+
+
+@pytest.mark.parametrize('data', [b'not a pdf', b'%PDF-1.4 truncated'])
+async def test_unreadable_pdf_is_final_and_not_kept(data):
+    """PyMuPDF's own error used to reach the agent as a generic one: analysed by
+    the model, and left in the history to fail every later run."""
+    llm = RasterizingLLM()
+    agent = Agent(name='reader', system_prompt='Read.', llm=llm)
+    corrupt = DocumentMessageContent(
+        base64=base64.b64encode(data).decode(), mime_type='application/pdf'
+    )
+
+    with pytest.raises(AgentError) as raised:
+        await agent.run([UserMessage(content=corrupt)])
+    assert isinstance(raised.value.original_error, DocumentExtractionError)
+    assert llm.calls == 0
+
+    await agent.run('hello')
+    assert llm.calls == 1
 
 
 def test_limits_are_read_from_the_environment():

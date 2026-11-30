@@ -86,6 +86,13 @@ class BaseMessage:
     role: Optional[Literal['system', 'user', 'assistant', 'function']] = None
     metadata: Optional[Dict[str, Any]] = None
 
+    # Set on a copy memory makes to retag a message; not a dataclass field.
+    _retagged_from = None
+
+    def identity(self) -> int:
+        """Shared by this message and every copy memory makes to retag it."""
+        return id(self._retagged_from or self)
+
 
 @dataclass
 class SystemMessage(BaseMessage):
