@@ -1,6 +1,6 @@
 from flo_ai.arium.base import BaseArium
 from flo_ai.arium.memory import MessageMemory, MessageMemoryItem
-from flo_ai.models import BaseMessage, UserMessage, TextMessageContent
+from flo_ai.models import BaseMessage, SystemMessage, TextMessageContent, UserMessage
 from typing import List, Dict, Any, Optional, Callable
 from flo_ai.agent.agent import Agent
 from flo_ai.arium.base import AriumNodeType
@@ -30,6 +30,9 @@ DEFAULT_MAX_ITERATIONS = 35
 MIN_ALLOWED_ITERATIONS = 5
 MAX_ALLOWED_ITERATIONS = 60
 MAX_ITERATIONS_ENV_VAR = 'FLO_AI_MAX_ITERATIONS'
+# Sent to an agent revisited with nothing new, whose conversation would
+# otherwise end on its own reply.
+REVISIT_PROMPT = 'Continue.'
 
 
 def resolve_max_iterations() -> int:
@@ -580,8 +583,9 @@ class Arium(BaseArium):
             else self.memory.get()
         )
         if isinstance(node, Agent):
-            memory_items = self._not_held_by_agent(node, memory_items)
-        inputs = [item.result for item in memory_items]
+            inputs = self._inputs_for_agent(node, memory_items)
+        else:
+            inputs = [item.result for item in memory_items]
 
         if tracer and node_type not in ['start', 'end']:
             with tracer.start_as_current_span(
@@ -699,10 +703,10 @@ class Arium(BaseArium):
                 # Re-raise the exception
                 raise e
 
-    def _not_held_by_agent(
+    def _inputs_for_agent(
         self, agent: Agent, memory_items: List[MessageMemoryItem]
-    ) -> List[MessageMemoryItem]:
-        """The items whose message the agent's history lacks.
+    ) -> List[BaseMessage]:
+        """The messages in memory that the agent's history lacks.
 
         Re-handing the whole memory on a revisit appended every earlier input,
         files included, and the agent's own reply a second time - also when a
@@ -711,12 +715,25 @@ class Arium(BaseArium):
         never drops what the agent no longer holds: a cleared history or a
         memory that is not append-only gets it re-sent.
 
-        With nothing new, everything is handed again: an empty turn would send
-        a request ending on the agent's own reply, which some providers reject.
+        With nothing new, the request would end on the agent's own reply, which
+        newer Anthropic and Gemini models reject; REVISIT_PROMPT is sent instead
+        of re-sending what the agent already holds.
         """
         held = {message.identity() for message in agent.conversation_history}
-        new = [item for item in memory_items if item.result.identity() not in held]
-        return new or memory_items
+        new = [
+            item.result for item in memory_items if item.result.identity() not in held
+        ]
+        if new or not self._ends_on_reply(agent):
+            return new
+        return [UserMessage(REVISIT_PROMPT)]
+
+    @staticmethod
+    def _ends_on_reply(agent: Agent) -> bool:
+        """Whether the agent's conversation, system prompt aside, ends on its reply."""
+        for message in reversed(agent.conversation_history):
+            if not isinstance(message, SystemMessage):
+                return message.role == 'assistant'
+        return False
 
     async def _dispatch_node_run(
         self,

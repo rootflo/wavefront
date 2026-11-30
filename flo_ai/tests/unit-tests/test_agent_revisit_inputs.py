@@ -8,9 +8,11 @@ append-only - must still reach it.
 
 from typing import Literal
 
+import pytest
+
 from flo_ai import UserMessage
 from flo_ai.agent import Agent
-from flo_ai.arium.arium import Arium
+from flo_ai.arium.arium import REVISIT_PROMPT, Arium
 from flo_ai.arium.builder import AriumBuilder
 from flo_ai.arium.memory import MessageMemory
 from flo_ai.arium.nodes import AriumNode, FunctionNode
@@ -124,11 +126,13 @@ async def test_first_visit_is_handed_everything():
     assert _turns(llm.calls[0], 'user') == ['the brief']
 
 
-async def test_revisit_with_nothing_new_does_not_end_on_the_agents_reply():
-    """A retry loop whose filter shows only what the agent already holds."""
+@pytest.mark.parametrize('input_filter', [None, ['input']])
+async def test_revisit_with_nothing_new_asks_to_continue(input_filter):
+    """A retry loop with nothing new for the agent: the request must not end on
+    its own reply, nor re-send what it already holds."""
     llm = RecordingLLM()
     writer = Agent(name='writer', system_prompt='Write.', llm=llm)
-    writer.input_filter = ['input']
+    writer.input_filter = input_filter
     done = FunctionNode(name='done', function=lambda **kwargs: 'ok')
 
     def retry_once(memory, execution_context) -> Literal['writer', 'done']:
@@ -149,7 +153,11 @@ async def test_revisit_with_nothing_new_does_not_end_on_the_agents_reply():
     await arium.run([UserMessage('the brief')])
 
     second = [(role, content) for role, content in llm.calls[1] if role != 'system']
-    assert second[-1] == ('user', 'the brief')
+    assert second == [
+        ('user', 'the brief'),
+        ('assistant', 'draft 1'),
+        ('user', REVISIT_PROMPT),
+    ]
 
 
 async def test_a_second_run_is_handed_its_new_input():
