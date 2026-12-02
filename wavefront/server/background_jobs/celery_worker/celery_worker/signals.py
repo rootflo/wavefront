@@ -1,4 +1,4 @@
-"""Celery worker process signals (telemetry, guardrails warmup, event-loop teardown)."""
+"""Celery worker process signals (telemetry, error reporting, guardrails warmup, event-loop teardown)."""
 
 from celery.signals import (
     worker_process_init,
@@ -23,6 +23,28 @@ def setup_telemetry(**kwargs):
         TelemetrySettings.from_config(
             CONFIG, default_service_name='wavefront-celery-worker'
         )
+    )
+
+
+@worker_process_init.connect
+def setup_error_reporting(**kwargs):
+    """Start Sentry (errors only) once per worker process, before any task runs.
+
+    Connected after setup_telemetry so events link to the OTel trace, and
+    before warm_guardrails so a failed warmup is reported. Does nothing while
+    [sentry] dsn is empty. Task args and kwargs are never sent.
+    """
+    from common_module.error_reporting import (
+        ErrorReportingSettings,
+        configure_error_reporting,
+    )
+    from celery_worker.settings import CONFIG
+
+    configure_error_reporting(
+        ErrorReportingSettings.from_config(
+            CONFIG, default_service_name='wavefront-celery-worker'
+        ),
+        frameworks=('celery',),
     )
 
 
@@ -63,6 +85,12 @@ def teardown_event_loop(**kwargs):
     close_event_loop()
 
 
+def teardown_error_reporting(**kwargs):
+    from common_module.error_reporting import shutdown_error_reporting
+
+    shutdown_error_reporting()
+
+
 def teardown_telemetry(**kwargs):
     from common_module.telemetry import shutdown_telemetry
 
@@ -75,6 +103,12 @@ def teardown_telemetry(**kwargs):
 # pool. close_event_loop() is idempotent, so a double-fire is harmless.
 worker_process_shutdown.connect(teardown_event_loop, weak=False)
 worker_shutdown.connect(teardown_event_loop, weak=False)
+
+# Same split. After the event-loop teardown so errors from winding down async
+# work are sent too; before telemetry, as floware's lifespan does. Sends
+# pending Sentry events, waiting up to 2s; a no-op when Sentry is off.
+worker_process_shutdown.connect(teardown_error_reporting, weak=False)
+worker_shutdown.connect(teardown_error_reporting, weak=False)
 
 # Same prefork-vs-solo split as above, connected after the event-loop teardown
 # so any pending async work has already wound down. shutdown_telemetry() is
