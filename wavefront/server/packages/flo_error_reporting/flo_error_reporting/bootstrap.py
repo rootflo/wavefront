@@ -1,57 +1,23 @@
-"""Sentry error reporting for Wavefront services: errors only, next to OTel.
+"""Sentry error reporting: errors only, next to OTel.
 
-OpenTelemetry stays the only tracer (``common_module/telemetry``, which must
-not import any vendor SDK). Sentry receives errors, each linked to the active
-OTel trace id, and creates no spans of its own and no propagation headers.
+OpenTelemetry, where a service has it, stays the only tracer. Sentry receives
+errors, each linked to the active OTel trace id, and creates no spans of its
+own and no propagation headers.
 
-``sentry_sdk`` is imported only inside this package, and only once a DSN is
-configured, so services without one never load it.
+``sentry_sdk`` is imported only once a DSN is configured, so services without
+one never load it.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
-from common_module.error_reporting import scrubbing, throttle
-from common_module.error_reporting.settings import ErrorReportingSettings
-from common_module.log.logger import logger
+from flo_error_reporting import scrubbing, throttle
+from flo_error_reporting.settings import ErrorReportingSettings
 
-# Top-level package of every workspace member. Frames from these are marked
-# in-app. A test compares this with the wheel packages on disk.
-WORKSPACE_PACKAGES: list[str] = [
-    'agents_module',
-    'api_services_module',
-    'auth_module',
-    'authenticator',
-    'call_processing',
-    'celery_worker',
-    'chatbots_module',
-    'common_module',
-    'datasource',
-    'db_repo_module',
-    'deprecated_api_module',
-    'floconsole',
-    'floware',
-    'flo_cloud',
-    'flo_lib',
-    'flo_stream',
-    'flo_testing',
-    'flo_utils',
-    'guardrails_module',
-    'inference_app',
-    'knowledge_base_module',
-    'llm_inference_config_module',
-    'mailer',
-    'plugins_module',
-    'product_analysis_module',
-    'rag_ingestion',
-    'tools_module',
-    'triggers_module',
-    'user_management_module',
-    'voice_agents_module',
-]
+logger = logging.getLogger(__name__)
 
 FRAMEWORKS = ('fastapi', 'celery')
 
@@ -76,21 +42,28 @@ def configure_error_reporting(
     settings: ErrorReportingSettings,
     *,
     frameworks: Sequence[str] = (),
+    in_app_packages: Sequence[str] = (),
+    request_id: Callable[[], str | None] | None = None,
     _transport: Any = None,
 ) -> bool:
     """Initialise Sentry for this process. Never raises.
 
     ``frameworks`` names the integrations the service needs, from
-    ``FRAMEWORKS``. Returns True when Sentry was initialised, False when it is
-    disabled (no DSN) or failed to start. Only the first call in a process does
-    anything; later calls return its result.
+    ``FRAMEWORKS``. ``in_app_packages`` are the service's own top-level
+    packages; their frames are marked in-app. ``request_id``, when given,
+    returns the current request id (None outside a request) for the
+    ``request_id`` tag. Returns True when Sentry was initialised, False when it
+    is disabled (no DSN) or failed to start. Only the first call in a process
+    does anything; later calls return its result.
 
     ``_transport`` is for tests only.
     """
     global _configured, _active_settings
     with _lock:
         if _configured is None:
-            _configured = _configure(settings, frameworks, _transport)
+            _configured = _configure(
+                settings, frameworks, in_app_packages, request_id, _transport
+            )
             if _configured:
                 _active_settings = settings
         return _configured
@@ -119,12 +92,16 @@ def shutdown_error_reporting(timeout: float = 2.0) -> None:
 def _configure(
     settings: ErrorReportingSettings,
     frameworks: Sequence[str],
+    in_app_packages: Sequence[str],
+    request_id: Callable[[], str | None] | None,
     transport: Any,
 ) -> bool:
     try:
         if not settings.dsn:
             logger.info('Sentry error reporting disabled: no DSN configured')
             return False
+
+        scrubbing.set_request_id_provider(request_id)
 
         import sentry_sdk
         from sentry_sdk.integrations.argv import ArgvIntegration
@@ -176,7 +153,7 @@ def _configure(
             ),
             'before_send': scrubbing.before_send,
             'before_breadcrumb': scrubbing.before_breadcrumb,
-            'in_app_include': WORKSPACE_PACKAGES,
+            'in_app_include': list(in_app_packages),
         }
         if transport is not None:
             options['transport'] = transport
@@ -285,6 +262,7 @@ def _reset_for_tests() -> None:
         _configured = None
         _active_settings = None
         throttle.reset()
+        scrubbing.set_request_id_provider(None)
         try:
             import sentry_sdk
 

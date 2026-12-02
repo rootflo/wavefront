@@ -1,13 +1,25 @@
-"""Error-reporting (Sentry) settings built from an app's config.ini."""
+"""Error-reporting (Sentry) settings, from an app's config.ini or the environment."""
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from common_module.log.logger import logger
+logger = logging.getLogger(__name__)
+
+# [sentry] key -> environment variable. The config.ini sections of the
+# Wavefront services read the same variables.
+_ENV_VARS = {
+    'dsn': 'SENTRY_DSN',
+    'environment': 'SENTRY_ENVIRONMENT',
+    'release': 'SENTRY_RELEASE',
+    'sample_rate': 'SENTRY_SAMPLE_RATE',
+    'breadcrumb_level': 'SENTRY_BREADCRUMB_LEVEL',
+    'max_events_per_minute': 'SENTRY_MAX_EVENTS_PER_MINUTE',
+}
 
 _BREADCRUMB_LEVELS = {
     'DEBUG': logging.DEBUG,
@@ -135,4 +147,25 @@ class ErrorReportingSettings:
             max_events_per_minute=_max_events_per_minute(
                 sentry.get('max_events_per_minute')
             ),
+        )
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        default_service_name: str,
+        environ: Mapping[str, str] | None = None,
+    ) -> ErrorReportingSettings:
+        """Build from ``SENTRY_*`` variables, for services without a config.ini.
+
+        Same variables and defaults as the ``[sentry]`` section; an empty
+        ``SENTRY_ENVIRONMENT`` falls back to ``APP_ENV``. Never raises.
+        """
+        environ = os.environ if environ is None else environ
+        return cls.from_config(
+            {
+                'env_config': {'app_env': environ.get('APP_ENV')},
+                'sentry': {key: environ.get(var) for key, var in _ENV_VARS.items()},
+            },
+            default_service_name=default_service_name,
         )

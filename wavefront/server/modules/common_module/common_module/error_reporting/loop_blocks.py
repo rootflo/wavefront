@@ -34,7 +34,9 @@ import time
 from pathlib import PurePath
 from typing import Callable
 
-from common_module.error_reporting import bootstrap
+from flo_error_reporting import bootstrap
+
+from common_module.error_reporting.workspace import WORKSPACE_PACKAGES
 from common_module.log.logger import logger
 from common_module.telemetry.loop_monitor import (
     LoopBlockEvent,
@@ -65,7 +67,7 @@ def blocking_location(stack: str) -> str | None:
     ``library:<name>`` for the outermost third-party package in the stack.
     """
     frames = list(_FRAME_RE.finditer(stack))
-    packages = set(bootstrap.WORKSPACE_PACKAGES)
+    packages = set(WORKSPACE_PACKAGES)
     for match in reversed(frames):
         module = _workspace_module(match.group('path'), packages)
         if module and not module.startswith(_IGNORED_MODULES):

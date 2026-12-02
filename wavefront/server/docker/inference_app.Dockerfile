@@ -34,6 +34,7 @@ COPY --chown=appuser:appuser wavefront/server/modules/common_module /app/modules
 COPY --chown=appuser:appuser wavefront/server/packages/flo_cloud /app/packages/flo_cloud
 COPY --chown=appuser:appuser wavefront/server/packages/flo_utils /app/packages/flo_utils
 COPY --chown=appuser:appuser wavefront/server/packages/flo_lib /app/packages/flo_lib
+COPY --chown=appuser:appuser wavefront/server/packages/flo_error_reporting /app/packages/flo_error_reporting
 COPY --chown=appuser:appuser wavefront/server/apps/inference_app /app/apps/inference_app
 
 USER appuser

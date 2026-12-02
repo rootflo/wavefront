@@ -42,6 +42,7 @@ members = [
     "db-repo-module",
     "deprecated-api-module",
     "flo-cloud",
+    "flo-error-reporting",
     "flo-lib",
     "flo-stream",
     "flo-testing",
@@ -1404,6 +1405,7 @@ dependencies = [
     { name = "apscheduler" },
     { name = "dependency-injector" },
     { name = "fastapi" },
+    { name = "flo-error-reporting" },
     { name = "flo-lib" },
     { name = "flo-utils" },
     { name = "loguru" },
@@ -1415,7 +1417,6 @@ dependencies = [
     { name = "opentelemetry-instrumentation-sqlalchemy" },
     { name = "opentelemetry-sdk" },
     { name = "redis" },
-    { name = "sentry-sdk" },
 ]
 
 [package.dev-dependencies]
@@ -1430,6 +1431,7 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.11.0,<4.0.0" },
     { name = "dependency-injector", specifier = ">=4.42.0,<5.0.0" },
     { name = "fastapi", specifier = ">=0.115.2,<1.0.0" },
+    { name = "flo-error-reporting", editable = "packages/flo_error_reporting" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "flo-utils", editable = "packages/flo_utils" },
     { name = "loguru", specifier = ">=0.7.2,<1.0.0" },
@@ -1441,7 +1443,6 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-sqlalchemy", specifier = ">=0.49b0" },
     { name = "opentelemetry-sdk", specifier = ">=1.28.2,<2.0.0" },
     { name = "redis", specifier = ">=5.2.1,<6.0.0" },
-    { name = "sentry-sdk", specifier = ">=2.75.0,<3.0.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -2184,6 +2185,17 @@ requires-dist = [
     { name = "psycopg2-binary", specifier = ">=2.9.10,<3.0.0" },
     { name = "redshift-connector", specifier = ">=2.1.14" },
 ]
+
+[[package]]
+name = "flo-error-reporting"
+version = "0.1.0"
+source = { editable = "packages/flo_error_reporting" }
+dependencies = [
+    { name = "sentry-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "sentry-sdk", specifier = ">=2.75.0,<3.0.0" }]
 
 [[package]]
 name = "flo-lib"

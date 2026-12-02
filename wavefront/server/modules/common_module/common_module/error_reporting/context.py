@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Dict
 
-from common_module.error_reporting import bootstrap
+from flo_error_reporting import bootstrap
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
 

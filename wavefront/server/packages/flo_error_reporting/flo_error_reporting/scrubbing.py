@@ -30,15 +30,23 @@ event dictionaries, so they can be tested without a client.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from opentelemetry import trace as otel_trace
+from flo_error_reporting import throttle
 
-from common_module.error_reporting import throttle
-from common_module.log.logger import logger
-from common_module.middleware.request_id_middleware import get_current_request_id
+try:
+    from opentelemetry import trace as otel_trace
+except ImportError:  # services without OTel: events carry no otel.trace_id
+    otel_trace = None
+
+logger = logging.getLogger(__name__)
+
+# Returns the current request id, or None outside a request. Set by
+# configure_error_reporting when the service has one; tagged on every event.
+_request_id_provider: Callable[[], str | None] | None = None
 
 # Added to the SDK's DEFAULT_DENYLIST, which the SDK applies to dict keys in
 # `extra`, breadcrumb data, request data and cookies. The scrubber matches
@@ -104,7 +112,6 @@ FILTERED = '[Filtered]'
 # 4096 characters per value anyway (`max_value_length` in bootstrap).
 MAX_TEXT_LENGTH = 4096
 _TRUNCATED = '...[truncated]'
-_NO_REQUEST_ID = 'NO-REQUEST-ID'
 # Set on an exception object once an event for it has been sent.
 _REPORTED_ATTR = '_wf_sentry_reported'
 # Nested containers deeper than this are replaced rather than walked.
@@ -364,7 +371,14 @@ def _scrub_request(event: dict[str, Any]) -> None:
     request.pop('env', None)
 
 
+def set_request_id_provider(provider: Callable[[], str | None] | None) -> None:
+    global _request_id_provider
+    _request_id_provider = provider
+
+
 def _otel_trace_id() -> str | None:
+    if otel_trace is None:
+        return None
     context = otel_trace.get_current_span().get_span_context()
     if not context.is_valid:
         return None
@@ -377,8 +391,8 @@ def _add_tags(event: dict[str, Any]) -> None:
         tags = {}
         event['tags'] = tags
 
-    request_id = get_current_request_id()
-    if request_id and request_id != _NO_REQUEST_ID:
+    request_id = _request_id_provider() if _request_id_provider else None
+    if request_id:
         tags.setdefault('request_id', request_id)
 
     # Tag only an id the OTLP integration actually linked, never the random

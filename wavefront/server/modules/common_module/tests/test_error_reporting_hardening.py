@@ -12,15 +12,15 @@ import sentry_sdk
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from common_module.error_reporting import ErrorReportingSettings, scrubbing, throttle
-from common_module.error_reporting.scrubbing import (
+from flo_error_reporting import ErrorReportingSettings, scrubbing, throttle
+from flo_error_reporting.scrubbing import (
     FILTERED,
     MAX_TEXT_LENGTH,
     before_breadcrumb,
     before_send,
     redact_text,
 )
-from common_module.error_reporting.throttle import (
+from flo_error_reporting.throttle import (
     PER_SOURCE_PER_MINUTE,
     EventThrottle,
 )

@@ -31,7 +31,8 @@ from common_module.error_reporting import (
     error_reporting_enabled,
     shutdown_error_reporting,
 )
-from common_module.error_reporting import bootstrap, scrubbing
+from common_module.error_reporting import WORKSPACE_PACKAGES
+from flo_error_reporting import bootstrap, scrubbing
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import request_id_context
 
@@ -536,7 +537,7 @@ def test_workspace_packages_match_the_workspace():
             on_disk.update(Path(p).name for p in wheel.get('packages', []))
 
     assert on_disk
-    assert set(bootstrap.WORKSPACE_PACKAGES) == on_disk
+    assert set(WORKSPACE_PACKAGES) == on_disk
 
 
 # 22

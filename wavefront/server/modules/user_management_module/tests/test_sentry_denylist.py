@@ -4,7 +4,7 @@ common_module cannot import RootfloHeaders (this module depends on it), so
 its Sentry denylist is written out by hand. This test keeps the two in step.
 """
 
-from common_module.error_reporting.scrubbing import EXTRA_DENYLIST
+from flo_error_reporting.scrubbing import EXTRA_DENYLIST
 from user_management_module.constants.auth import RootfloHeaders
 
 # Not secret: they are replay protection, useful when debugging HMAC failures.
