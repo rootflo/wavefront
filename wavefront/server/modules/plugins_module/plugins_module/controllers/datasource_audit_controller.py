@@ -9,7 +9,7 @@ declaration order — which is the same hazard the comment above
 ``update_rows_json_multi`` in datasource_controller.py documents.
 """
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
 
 from dependency_injector.wiring import Provide, inject
@@ -41,17 +41,52 @@ VALID_OPERATIONS = ('insert', 'update', 'delete', 'upload', 'download')
 # mean either the actor or the targeted row's value.
 FILTER_PARAM_PREFIX = 'param.'
 
+# Query params starting with this match the recorded rows in `changes` or the
+# filter, so one lookup spans every operation: inserts carry the value only in
+# their rows, and update diffs usually only in their filter.
+ROW_PARAM_PREFIX = 'row.'
 
-def _extract_filter_params(request: Request) -> Dict[str, str]:
-    """Pull `param.<column>=<value>` pairs out of the query string.
+# The list route's declared arguments; any other key must carry a column prefix.
+LIST_QUERY_PARAMS = frozenset(
+    {
+        'datasource_id',
+        'batch_id',
+        'table_name',
+        'operation',
+        'user_id',
+        'request_id',
+        'filter',
+        'from_date',
+        'to_date',
+        'offset',
+        'limit',
+    }
+)
+
+
+def _unknown_query_params(request: Request) -> List[str]:
+    """Keys the list route would otherwise ignore, such as a misspelt prefix."""
+    return [
+        key
+        for key in dict.fromkeys(request.query_params.keys())
+        if key not in LIST_QUERY_PARAMS
+        and not any(
+            key.startswith(prefix) and key != prefix
+            for prefix in (FILTER_PARAM_PREFIX, ROW_PARAM_PREFIX)
+        )
+    ]
+
+
+def _extract_prefixed_params(request: Request, prefix: str) -> Dict[str, str]:
+    """Pull `<prefix><column>=<value>` pairs out of the query string.
 
     Read off the raw query string because the column names are the caller's
     data, not a fixed set FastAPI could declare as arguments.
     """
     return {
-        key[len(FILTER_PARAM_PREFIX) :]: value
+        key[len(prefix) :]: value
         for key, value in request.query_params.items()
-        if key.startswith(FILTER_PARAM_PREFIX) and key != FILTER_PARAM_PREFIX
+        if key.startswith(prefix) and key != prefix
     }
 
 
@@ -129,6 +164,26 @@ def _build_where(filters: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         params[f'fp_key_{index}'] = column
         params[f'fp_val_{index}'] = value
 
+    # A row is a flat object for insert/delete snapshots and {key, before, after}
+    # for update diffs; any of those holding the value is a match. Compared as
+    # text, so numerics stored as floats (`100.0`) and JSON booleans (`true`)
+    # match only that exact spelling.
+    for index, (column, value) in enumerate(
+        sorted((filters.get('row_params') or {}).items())
+    ):
+        predicates.append(
+            f'(filter_params ->> :rp_key_{index} = :rp_val_{index} OR '
+            'EXISTS (SELECT 1 FROM jsonb_array_elements('
+            "CASE WHEN jsonb_typeof(changes -> 'rows') = 'array' "
+            "THEN changes -> 'rows' ELSE '[]'::jsonb END) AS r "
+            f'WHERE r ->> :rp_key_{index} = :rp_val_{index} '
+            f"OR r -> 'key' ->> :rp_key_{index} = :rp_val_{index} "
+            f"OR r -> 'before' ->> :rp_key_{index} = :rp_val_{index} "
+            f"OR r -> 'after' ->> :rp_key_{index} = :rp_val_{index}))"
+        )
+        params[f'rp_key_{index}'] = column
+        params[f'rp_val_{index}'] = value
+
     if filters.get('from_date') is not None:
         predicates.append('created_at >= :from_date')
         params['from_date'] = filters['from_date']
@@ -170,11 +225,31 @@ async def list_datasource_audit_logs(
     mutation is found only if the caller named that column in its filter — a row
     targeted by one of its columns is not findable by another, even though the
     row carries both.
+
+    `?row.<column>=<value>` matches the rows recorded in `changes` or the filter,
+    so it finds inserts, updates and deletes in one call. It assumes `eq`
+    filters: filter_params drops the operator, so `id gt 5` also matches
+    `row.id=5`. It misses an update whose filter did not name the column and
+    which did not change it (diffs keep only the key and the changed columns),
+    inserts looked up by a database-generated column (inserts record only what
+    was submitted), and rows dropped by the audit caps.
+
+    Any other query key is rejected rather than ignored, so a misspelt prefix
+    cannot pass for a filter that matched everything.
     """
     if not await _can_read_audit_logs(request):
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content=response_formatter.buildErrorResponse('Admin access required'),
+        )
+
+    unknown = _unknown_query_params(request)
+    if unknown:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(
+                f'Unknown query parameters: {", ".join(unknown)}'
+            ),
         )
 
     # Checked before the query rather than after: these columns are uuid, so a
@@ -209,7 +284,8 @@ async def list_datasource_audit_logs(
             'user_id': user_id,
             'request_id': request_id,
             'filter': filter,
-            'filter_params': _extract_filter_params(request),
+            'filter_params': _extract_prefixed_params(request, FILTER_PARAM_PREFIX),
+            'row_params': _extract_prefixed_params(request, ROW_PARAM_PREFIX),
             'from_date': from_date,
             'to_date': to_date,
         }
