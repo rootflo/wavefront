@@ -29,6 +29,37 @@
     ],
     "category": "datasource"
   },
+  "datasource_update_rows": {
+    "name": "datasource_update_rows",
+    "description": "Update the rows of a table that match a filter in the configured datasource (works for Postgres, BigQuery, Redshift, or MSSQL). Every matched row gets the same new column values. On BigQuery, rows inserted in roughly the last 90 minutes cannot be updated yet. Returns a descriptive string with the number of rows updated, or detailing any errors.",
+    "parameters": {
+      "datasource_id": {
+        "type": "string",
+        "description": "UUID of the configured datasource"
+      },
+      "table_name": {
+        "type": "string",
+        "description": "Name of the table whose rows to update"
+      },
+      "filter": {
+        "type": "string",
+        "description": "Required OData filter selecting the rows to update, e.g. \"id eq 'a0468a96-...'\". Supported operators are eq, gt, lt, lte, gte, contains and in, combined with $and / $or. An empty filter is rejected, so the whole table cannot be updated."
+      },
+      "data": {
+        "type": "object",
+        "description": "An object of column -> new value, applied to every matched row, e.g. {\"status\": \"approved\"}"
+      }
+    },
+    "prefill_values": [
+      "datasource_id",
+      "table_name"
+    ],
+    "required": [
+      "filter",
+      "data"
+    ],
+    "category": "datasource"
+  },
   "datasource_insert_multi": {
     "name": "datasource_insert_multi",
     "description": "Insert rows into MULTIPLE tables of one datasource atomically, in a single all-or-nothing transaction (any failure rolls back every table). Currently supported for Postgres datasources only. Returns a descriptive string confirming success or detailing any errors.",

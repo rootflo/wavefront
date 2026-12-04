@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 
 import mssql_python
+from flo_cloud.postgres import RowMutationResult
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +437,60 @@ class MSSQLClient:
             except Exception as e:
                 conn.rollback()
                 logger.error(f'Insert error: {e}')
+                raise
+            finally:
+                cursor.close()
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> RowMutationResult:
+        """Update the rows matching ``where_clause``.
+
+        ``where_clause`` is the OData parser's ``:name`` predicate, bound from
+        ``params``. Like ``insert_rows_json`` it reads no prior state, so the
+        result carries only the row count.
+        """
+        if not data:
+            raise ValueError('At least one column is required to update rows')
+        if not where_clause or not where_clause.strip():
+            raise ValueError('A where clause is required to update rows')
+
+        if '.' not in table_name and self.schema:
+            table_name = f'{self.schema}.{table_name}'
+        quoted_table = '.'.join(
+            self._quote_identifier(part) for part in table_name.split('.')
+        )
+        # Positional placeholder names: a column name can hold characters a
+        # parameter name cannot.
+        assignments = ', '.join(
+            f'{self._quote_identifier(col)} = %(set_{i})s' for i, col in enumerate(data)
+        )
+        set_params = {
+            f'set_{i}': json.dumps(value) if isinstance(value, (dict, list)) else value
+            for i, value in enumerate(data.values())
+        }
+        # Converted on its own so a ':name' inside a quoted column is left alone.
+        converted_where, where_params = self._convert_named_params(where_clause, params)
+        # Aliased as reads are (fetch_data uses ``AS a``), so a filter matches
+        # the same rows here as it does there.
+        query = (
+            f'UPDATE a SET {assignments} FROM {quoted_table} AS a '
+            f'WHERE {converted_where}'
+        )
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(query, {**set_params, **(where_params or {})})
+                rows_affected = cursor.rowcount
+                conn.commit()
+                return RowMutationResult(rows_affected=rows_affected)
+            except Exception as e:
+                conn.rollback()
+                logger.error(f'Update error: {e}')
                 raise
             finally:
                 cursor.close()

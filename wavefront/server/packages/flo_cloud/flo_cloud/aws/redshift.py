@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 import redshift_connector
 from redshift_connector import Connection, Error as RedshiftError
+from flo_cloud.postgres import RowMutationResult
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +392,18 @@ class RedshiftClient:
             and row['column_name'] in requested
         }
 
+    @staticmethod
+    def _validate_identifiers(table_name: str, columns: List[str]) -> None:
+        identifier_pattern = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+        for part in table_name.split('.'):
+            if not identifier_pattern.match(part):
+                raise ValueError(f'Invalid table identifier: {table_name!r}')
+
+        for col in columns:
+            if not isinstance(col, str) or not identifier_pattern.match(col):
+                raise ValueError(f'Invalid column identifier: {col!r}')
+
     def insert_rows_json(self, table_name: str, data: List[Dict[str, Any]]) -> int:
         """
         Insert rows provided as a list of dictionaries into a table.
@@ -411,15 +424,7 @@ class RedshiftClient:
 
         columns = list(data[0].keys())
 
-        identifier_pattern = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
-
-        for part in table_name.split('.'):
-            if not identifier_pattern.match(part):
-                raise ValueError(f'Invalid table identifier: {table_name!r}')
-
-        for col in columns:
-            if not isinstance(col, str) or not identifier_pattern.match(col):
-                raise ValueError(f'Invalid column identifier: {col!r}')
+        self._validate_identifiers(table_name, columns)
 
         # Columns are derived from the first row; require every other row to
         # share the exact same keys so we never silently insert NULL for a
@@ -484,6 +489,71 @@ class RedshiftClient:
             except RedshiftError as e:
                 connection.rollback()
                 logger.error(f'Insert error: {e}')
+                raise
+            finally:
+                cursor.close()
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> RowMutationResult:
+        """Update the rows matching ``where_clause`` and report how many changed.
+
+        ``where_clause`` is a parameterized predicate using ``:name`` placeholders
+        with its values in ``params``. SET placeholders are positional (``set_0``,
+        ``set_1``, ...) so they cannot collide with the predicate's parameters,
+        whatever the column names are. No alias is put on
+        the table: Redshift's UPDATE syntax documents none, and the predicate's
+        columns are unqualified.
+        """
+        if not data:
+            raise ValueError('No columns to update')
+        if not where_clause or not where_clause.strip():
+            raise ValueError('A where clause is required to update rows')
+
+        columns = list(data.keys())
+        self._validate_identifiers(table_name, columns)
+
+        super_columns = self._get_super_columns(table_name, columns)
+
+        set_params: Dict[str, Any] = {}
+        assignments = []
+        for i, (col, value) in enumerate(data.items()):
+            param_name = f'set_{i}'
+            if value is None:
+                set_params[param_name] = None
+            elif col in super_columns:
+                set_params[param_name] = (
+                    value if isinstance(value, str) else json.dumps(value)
+                )
+            elif isinstance(value, (dict, list)):
+                set_params[param_name] = json.dumps(value)
+            else:
+                set_params[param_name] = value
+            placeholder = (
+                f'JSON_PARSE(:{param_name})'
+                if col in super_columns
+                else f':{param_name}'
+            )
+            assignments.append(f'"{col}" = {placeholder}')
+
+        command = (
+            f'UPDATE {table_name} SET {", ".join(assignments)} ' f'WHERE {where_clause}'
+        )
+
+        with self.get_connection() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(command, {**(params or {}), **set_params})
+                rows_affected = cursor.rowcount
+                connection.commit()
+                return RowMutationResult(rows_affected=rows_affected)
+            except RedshiftError as e:
+                connection.rollback()
+                logger.error(f'Update error: {e}')
                 raise
             finally:
                 cursor.close()
