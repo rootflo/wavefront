@@ -361,6 +361,35 @@ class TestBatchCap:
         # Detail survived the metadata.
         assert data['tables'][0]['changes'] is not None
 
+    async def test_trimmed_update_gets_its_patch_back(
+        self, audit_repository, notification_repository, flag_on
+    ):
+        """The audit row drops patch as a duplicate of `changes`; once the feed
+        drops those `changes`, the patch is all that says what was set."""
+        # Step 1 is enough; step 2 would drop the restored patch again.
+        notifications = ChangeNotificationService(
+            notification_repository=notification_repository, max_payload_bytes=850
+        )
+        service = DatasourceAuditService(
+            audit_log_repository=audit_repository,
+            change_notification_service=notifications,
+        )
+
+        await _record(
+            service,
+            [_entry(table_name='orders'), _entry(table_name='line_items')],
+        )
+
+        leading, trailing = _published(notification_repository)['data']['tables']
+        assert trailing['changes'] is None
+        assert trailing['meta']['patch'] == {'status': 'shipped'}
+        # Untrimmed tables keep their changes and stay deduplicated.
+        assert leading['changes'] is not None
+        assert 'patch' not in leading['meta']
+        # The audit rows themselves stay deduplicated.
+        stored = audit_repository.create_all.await_args.args[0]
+        assert all('patch' not in record.meta for record in stored)
+
     async def test_leading_table_changes_go_last_when_nothing_else_is_left(
         self, audit_repository, notification_repository, flag_on
     ):
