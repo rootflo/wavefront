@@ -164,10 +164,10 @@ def _build_where(filters: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         params[f'fp_key_{index}'] = column
         params[f'fp_val_{index}'] = value
 
-    # A row is a flat object for insert/delete snapshots and {key, before, after}
-    # for update diffs; any of those holding the value is a match. Compared as
-    # text, so numerics stored as floats (`100.0`) and JSON booleans (`true`)
-    # match only that exact spelling.
+    # Diff rows are {key, before, after} envelopes, so the value is looked up
+    # inside them; every other snapshot is a flat row matched on its own columns,
+    # including any named key/before/after. Compared as text, so numerics stored
+    # as floats (`100.0`) and JSON booleans (`true`) match only that spelling.
     for index, (column, value) in enumerate(
         sorted((filters.get('row_params') or {}).items())
     ):
@@ -176,10 +176,11 @@ def _build_where(filters: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
             'EXISTS (SELECT 1 FROM jsonb_array_elements('
             "CASE WHEN jsonb_typeof(changes -> 'rows') = 'array' "
             "THEN changes -> 'rows' ELSE '[]'::jsonb END) AS r "
-            f'WHERE r ->> :rp_key_{index} = :rp_val_{index} '
-            f"OR r -> 'key' ->> :rp_key_{index} = :rp_val_{index} "
+            "WHERE CASE WHEN changes ->> 'snapshot' = 'diff' "
+            f"THEN r -> 'key' ->> :rp_key_{index} = :rp_val_{index} "
             f"OR r -> 'before' ->> :rp_key_{index} = :rp_val_{index} "
-            f"OR r -> 'after' ->> :rp_key_{index} = :rp_val_{index}))"
+            f"OR r -> 'after' ->> :rp_key_{index} = :rp_val_{index} "
+            f'ELSE r ->> :rp_key_{index} = :rp_val_{index} END))'
         )
         params[f'rp_key_{index}'] = column
         params[f'rp_val_{index}'] = value
