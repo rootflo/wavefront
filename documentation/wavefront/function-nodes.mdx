@@ -25,6 +25,7 @@ Arguments come from `prefilled_params`, the run's variables, and the JSON output
 | [`datasource_execute_query`](#datasource_execute_query) | Runs a saved dynamic query |
 | [`datasource_insert_rows`](#datasource_insert_rows) | Inserts rows into one table |
 | [`datasource_insert_multi`](#datasource_insert_multi) | Inserts into several tables in one transaction |
+| [`datasource_update_rows`](#datasource_update_rows) | Updates the rows of one table that match a filter |
 | [`datasource_download_file`](#datasource_download_file) | Loads a file from file storage, as media for agents |
 | [`fetch_configuration`](#fetch_configuration) | Reads a configuration document |
 | [`passthrough`](#passthrough) | Re-emits an earlier output |
@@ -104,6 +105,18 @@ Inserts into several tables of one datasource in a single transaction: all succe
 <Warning>
 **Known issue** ([#448](https://github.com/rootflo/wavefront/issues/448)): the datasource nodes report failures as their **output text** ("Insert failed (400): …") instead of stopping the run. A run whose insert failed can still finish successfully, and a `passthrough` after it hides the failure. Until this changes, check that writes landed (for example, read the row back in your application, or check the [audit trail](/wavefront/audit-trail)), and validate rows in a function before inserting them.
 </Warning>
+
+## datasource_update_rows
+
+Updates the rows of one table that match a filter, through the datasource API (recorded in the [audit trail](/wavefront/audit-trail) when enabled). Works on Postgres, BigQuery, Redshift or MSSQL.
+
+| Parameter | |
+|---|---|
+| `datasource_id`, `table_name` | Usually prefilled |
+| `filter` | Required OData filter, e.g. `id eq 'a0468a96-...'`. An empty filter is rejected |
+| `data` | An object of column → new value, applied to every matched row |
+
+On BigQuery, rows inserted in roughly the last 90 minutes (streaming buffer) can't be updated yet.
 
 ## datasource_download_file
 
