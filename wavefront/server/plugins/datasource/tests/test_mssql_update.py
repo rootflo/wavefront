@@ -108,3 +108,14 @@ def test_execute_error_rolls_back_and_raises(client):
 
     _conn(client).rollback.assert_called_once()
     _conn(client).commit.assert_not_called()
+
+
+def test_set_placeholder_is_renamed_when_the_filter_uses_its_name(client):
+    client.update_rows_json('orders', {'status': 'x'}, 'set_0 = :set_0', {'set_0': 'a'})
+
+    sql, params = _cursor(client).execute.call_args.args
+    assert sql == (
+        'UPDATE a SET [status] = %(_set_0)s FROM [tenant].[orders] AS a '
+        'WHERE set_0 = %(set_0)s'
+    )
+    assert params == {'set_0': 'a', '_set_0': 'x'}

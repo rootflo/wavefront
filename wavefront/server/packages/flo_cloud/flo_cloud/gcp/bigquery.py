@@ -35,6 +35,8 @@ from google.api_core.exceptions import RetryError
 from google.cloud.bigquery.retry import DEFAULT_RETRY
 from google.cloud.exceptions import GoogleCloudError
 
+from flo_cloud._sql import set_param_name
+
 
 logger = logging.getLogger(__name__)
 
@@ -1726,7 +1728,7 @@ class BigQueryClient:
         return job.num_dml_affected_rows or 0
 
     def _build_set_clause(
-        self, dataset_id: str, table_id: str, data: Dict[str, Any]
+        self, dataset_id: str, table_id: str, data: Dict[str, Any], taken=()
     ) -> tuple:
         """Return ``(assignments, params)`` for the SET of an UPDATE over ``data``.
 
@@ -1750,7 +1752,7 @@ class BigQueryClient:
             if value is None:
                 assignments.append(f'{target} = NULL')
                 continue
-            name = f'set_{i}'
+            name = set_param_name(i, taken)
             field_type = field['type']
             if field_type == 'JSON':
                 param = bigquery.ScalarQueryParameter(name, 'STRING', json.dumps(value))
@@ -1792,7 +1794,9 @@ class BigQueryClient:
             raise ValueError('A where clause is required to update rows')
 
         _, dataset_id, table_name = table_id.rsplit('.', 2)
-        assignments, set_params = self._build_set_clause(dataset_id, table_name, data)
+        assignments, set_params = self._build_set_clause(
+            dataset_id, table_name, data, taken=params or {}
+        )
         query = (
             f'UPDATE `{table_id}` AS a SET {", ".join(assignments)} '
             f'WHERE {where_clause}'

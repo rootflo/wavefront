@@ -78,6 +78,16 @@ def test_set_values_are_typed_from_the_schema_and_where_params_follow(client):
     ]
 
 
+def test_set_placeholder_is_renamed_when_the_filter_uses_its_name(client):
+    client.update_rows_json(TABLE, {'name': 'x'}, 'set_0 = @set_0', {'set_0': 'a'})
+
+    query, params = _submitted(client)
+    assert query == (
+        'UPDATE `proj.ds.orders` AS a SET `name` = @_set_0 WHERE set_0 = @set_0'
+    )
+    assert _triples(params) == [('_set_0', 'STRING', 'x'), ('set_0', 'STRING', 'a')]
+
+
 def test_column_match_is_case_insensitive_and_uses_the_schema_name(client):
     client.update_rows_json(TABLE, {'NAME': 'x'}, 'id = @id', {'id': 1})
 

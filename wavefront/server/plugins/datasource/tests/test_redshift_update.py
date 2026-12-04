@@ -66,6 +66,15 @@ def test_set_placeholders_do_not_collide_with_where_params(client):
     assert params == {'set_status': 'a', 'set_0': 'x'}
 
 
+def test_set_placeholder_is_renamed_when_the_filter_uses_its_name(client):
+    _cursor(client).rowcount = 1
+    client.update_rows_json(TABLE, {'status': 'x'}, 'set_0 = :set_0', {'set_0': 'a'})
+
+    query, params = _cursor(client).execute.call_args.args
+    assert query == 'UPDATE db.orders SET "status" = :_set_0 WHERE set_0 = :set_0'
+    assert params == {'set_0': 'a', '_set_0': 'x'}
+
+
 def test_invalid_column_rejected(client):
     with pytest.raises(ValueError):
         client.update_rows_json(TABLE, {'bad"col': 1}, 'id = :id', {'id': 1})
@@ -94,3 +103,21 @@ def test_rolls_back_on_error(client):
 
     _connection(client).rollback.assert_called_once()
     _connection(client).commit.assert_not_called()
+
+
+def test_column_type_lookup_failure_stops_the_update_before_writing():
+    client = RedshiftClient.__new__(RedshiftClient)
+    client.get_connection = MagicMock()
+    client.execute_query_as_dict = MagicMock(side_effect=RedshiftError('denied'))
+
+    with pytest.raises(RedshiftError, match='denied'):
+        client.update_rows_json(TABLE, {'meta': {'a': [1]}}, 'id = :id', {'id': 1})
+
+    client.get_connection.assert_not_called()
+
+
+def test_column_type_lookup_failure_still_falls_back_when_not_strict():
+    client = RedshiftClient.__new__(RedshiftClient)
+    client.execute_query_as_dict = MagicMock(side_effect=RedshiftError('denied'))
+
+    assert client._get_super_columns(TABLE, ['meta']) == set()

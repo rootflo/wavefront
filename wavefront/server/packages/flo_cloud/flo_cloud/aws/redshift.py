@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 import redshift_connector
 from redshift_connector import Connection, Error as RedshiftError
+from flo_cloud._sql import set_param_name
 from flo_cloud.postgres import RowMutationResult
 
 logger = logging.getLogger(__name__)
@@ -353,13 +354,17 @@ class RedshiftClient:
                 logger.error(f'Batch execution error: {e}')
                 raise
 
-    def _get_super_columns(self, table_name: str, columns: List[str]) -> set:
+    def _get_super_columns(
+        self, table_name: str, columns: List[str], *, strict: bool = False
+    ) -> set:
         """Return the subset of *columns* that are SUPER-typed in the target table.
 
         SUPER columns must be wrapped in JSON_PARSE on insert so that JSON
         payloads are stored as parsed objects instead of escaped strings. If the
         column types cannot be resolved, an empty set is returned so the insert
-        falls back to the previous string behaviour.
+        falls back to the previous string behaviour. With ``strict`` the lookup
+        error is raised instead: an update must not write a JSON value into a
+        SUPER column as a plain string.
         """
         parts = table_name.split('.')
         bare_table = parts[-1]
@@ -378,6 +383,8 @@ class RedshiftClient:
         try:
             rows = self.execute_query_as_dict(query, params)
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 f'Could not resolve column types for {table_name!r}; '
                 f'SUPER columns will not be JSON_PARSE-d: {e}'
@@ -517,12 +524,13 @@ class RedshiftClient:
         columns = list(data.keys())
         self._validate_identifiers(table_name, columns)
 
-        super_columns = self._get_super_columns(table_name, columns)
+        super_columns = self._get_super_columns(table_name, columns, strict=True)
 
+        where_params = params or {}
         set_params: Dict[str, Any] = {}
         assignments = []
         for i, (col, value) in enumerate(data.items()):
-            param_name = f'set_{i}'
+            param_name = set_param_name(i, where_params)
             if value is None:
                 set_params[param_name] = None
             elif col in super_columns:
@@ -547,7 +555,7 @@ class RedshiftClient:
         with self.get_connection() as connection:
             cursor = connection.cursor()
             try:
-                cursor.execute(command, {**(params or {}), **set_params})
+                cursor.execute(command, {**where_params, **set_params})
                 rows_affected = cursor.rowcount
                 connection.commit()
                 return RowMutationResult(rows_affected=rows_affected)

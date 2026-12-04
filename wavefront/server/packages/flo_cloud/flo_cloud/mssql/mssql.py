@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 
 import mssql_python
+from flo_cloud._sql import set_param_name
 from flo_cloud.postgres import RowMutationResult
 
 logger = logging.getLogger(__name__)
@@ -464,17 +465,20 @@ class MSSQLClient:
         quoted_table = '.'.join(
             self._quote_identifier(part) for part in table_name.split('.')
         )
-        # Positional placeholder names: a column name can hold characters a
-        # parameter name cannot.
-        assignments = ', '.join(
-            f'{self._quote_identifier(col)} = %(set_{i})s' for i, col in enumerate(data)
-        )
-        set_params = {
-            f'set_{i}': json.dumps(value) if isinstance(value, (dict, list)) else value
-            for i, value in enumerate(data.values())
-        }
         # Converted on its own so a ':name' inside a quoted column is left alone.
         converted_where, where_params = self._convert_named_params(where_clause, params)
+        where_params = where_params or {}
+        # Positional placeholder names: a column name can hold characters a
+        # parameter name cannot.
+        names = [set_param_name(i, where_params) for i in range(len(data))]
+        assignments = ', '.join(
+            f'{self._quote_identifier(col)} = %({name})s'
+            for name, col in zip(names, data)
+        )
+        set_params = {
+            name: json.dumps(value) if isinstance(value, (dict, list)) else value
+            for name, value in zip(names, data.values())
+        }
         # Aliased as reads are (fetch_data uses ``AS a``), so a filter matches
         # the same rows here as it does there.
         query = (
@@ -484,7 +488,7 @@ class MSSQLClient:
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
-                cursor.execute(query, {**set_params, **(where_params or {})})
+                cursor.execute(query, {**where_params, **set_params})
                 rows_affected = cursor.rowcount
                 conn.commit()
                 return RowMutationResult(rows_affected=rows_affected)
