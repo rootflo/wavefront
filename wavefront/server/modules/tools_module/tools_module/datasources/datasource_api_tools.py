@@ -57,6 +57,62 @@ async def datasource_insert_rows(
     return f"Inserted {len(rows)} row(s) into '{table_name}' via datasource '{datasource_id}'"
 
 
+async def datasource_update_rows(
+    api: FlowareApiClient,
+    /,
+    datasource_id: str,
+    table_name: str,
+    filter: str,
+    data: dict,
+) -> str:
+    """Update the rows of a datasource table that match an OData filter via
+    wavefront's own REST API
+    (PATCH /v1/datasources/{datasource_id}/resources/{resource_id}).
+    Works on Postgres, BigQuery, Redshift and MSSQL datasources.
+
+    filter: OData filter selecting the rows to update, e.g. "id eq 'abc'".
+        Required: an empty filter is rejected, so a whole table can't be updated.
+    data: object of column -> new value, applied to every matched row.
+    """
+    url = (
+        f'{api.base_url}/floware/v1/datasources/'
+        f'{quote(datasource_id, safe="")}/resources/{quote(table_name, safe="")}'
+    )
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.patch(
+                url,
+                json={'filter': filter, 'data': data},
+                timeout=DATASOURCE_API_TIMEOUT_SECONDS,
+            )
+        except httpx.RequestError as e:
+            raise ToolCallFailed(
+                f"Failed to reach datasource API for '{datasource_id}': {e}"
+            ) from e
+
+    if response.status_code == 404:
+        raise ToolCallFailed(f"Datasource '{datasource_id}' not found")
+    if response.status_code != 200:
+        detail = _error_message(response) or response.text
+        raise ToolCallFailed(f'Update failed ({response.status_code}): {detail}')
+
+    updated = _updated_rows(response)
+    count = '' if updated is None else f'{updated} '
+    return f"Updated {count}row(s) in '{table_name}' via datasource '{datasource_id}'"
+
+
+def _updated_rows(response) -> int | None:
+    """`updated_rows` from the success envelope ``{"data": {"updated_rows": N}}``,
+    or None if the body doesn't carry it."""
+    try:
+        body = response.json()
+        data = body.get('data')
+        count = (data if isinstance(data, dict) else body).get('updated_rows')
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        return None
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
 async def datasource_insert_multi(
     api: FlowareApiClient, /, datasource_id: str, inserts
 ) -> str:
