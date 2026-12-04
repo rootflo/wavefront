@@ -214,16 +214,25 @@ class TestPayload:
             'request_id': 'req-1',
         }
 
-    async def test_update_carries_patch_and_diff(
+    async def test_update_carries_diff_without_duplicate_patch(
         self, service, notification_repository, flag_on
     ):
         await _record(service, [_entry()])
 
         table = _published(notification_repository)['data']['tables'][0]
-        assert table['meta']['patch'] == {'status': 'shipped'}
+        assert 'patch' not in table['meta']
         assert table['changes']['snapshot'] == 'diff'
         assert table['changes']['rows'][0]['before'] == {'status': 'pending'}
         assert table['changes']['rows'][0]['after'] == {'status': 'shipped'}
+
+    @pytest.mark.parametrize('rows', [None, []])
+    async def test_update_keeps_patch_when_no_rows_were_stored(
+        self, service, notification_repository, flag_on, rows
+    ):
+        await _record(service, [_entry(rows=rows, before_rows=None)])
+
+        table = _published(notification_repository)['data']['tables'][0]
+        assert table['meta']['patch'] == {'status': 'shipped'}
 
     async def test_delete_carries_the_whole_prior_row(
         self, service, notification_repository, flag_on

@@ -327,6 +327,10 @@ class DatasourceAuditService:
         audit_filter, filter_truncated = self._clip_filter(entry.filter)
 
         meta = dict(entry.meta)
+        # The stored rows already show the patched values; keep the patch only
+        # when no row was stored to show them.
+        if changes and changes.get('rows'):
+            meta.pop('patch', None)
         if truncation_reason:
             meta['truncation_reason'] = truncation_reason
         if filter_truncated:
