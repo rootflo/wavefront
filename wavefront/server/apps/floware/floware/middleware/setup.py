@@ -4,6 +4,7 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware import _MiddlewareFactory
+from starlette.middleware.gzip import GZipMiddleware
 
 from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
@@ -25,7 +26,7 @@ def add_middlewares(
 ) -> None:
     # Order matters: last added runs first on incoming requests, so execution
     # order (outer -> inner) here is:
-    #   OTel -> CORS -> SecurityHeaders -> RequireAuth -> RequestId -> Baggage
+    #   OTel -> GZip -> CORS -> SecurityHeaders -> RequireAuth -> RequestId -> Baggage
     # BaggageMiddleware is added first (innermost) so it runs after
     # RequireAuthMiddleware has set request.state.session and RequestIdMiddleware
     # has set the request-id context var.
@@ -63,6 +64,9 @@ def add_middlewares(
             'Cache-Control',
         ],
     )
+
+    # Skips text/event-stream by default, so SSE is never buffered.
+    app.add_middleware(_middleware(GZipMiddleware), compresslevel=6)
 
     # Instrumenting last makes the OTel ASGI middleware the outermost layer, so
     # the SERVER span wraps CORS, security headers and auth rather than starting
