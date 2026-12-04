@@ -343,7 +343,16 @@ class TestBatchCap:
 
         await _record(
             service,
-            [_entry(table_name='orders'), _entry(table_name='line_items')],
+            [
+                _entry(table_name='orders'),
+                # Stored no rows, so it keeps its patch: the uncapped metadata.
+                _entry(
+                    table_name='line_items',
+                    rows=[],
+                    before_rows=None,
+                    meta={'multi_table': True, 'patch': {'status': 'x' * 400}},
+                ),
+            ],
         )
 
         data = _published(notification_repository)['data']
