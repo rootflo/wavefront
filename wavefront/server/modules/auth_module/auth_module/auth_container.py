@@ -1,6 +1,10 @@
+from auth_module.services.payload_encryption_service import (
+    PayloadEncryptionService,
+)
 from auth_module.services.superset_service import SupersetService
 from auth_module.services.token_service import TokenService
 from db_repo_module.models.auth_secrets import AuthSecrets
+from db_repo_module.models.config import Config
 from db_repo_module.models.resource import Resource
 from db_repo_module.models.role import Role
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
@@ -36,6 +40,22 @@ class AuthContainer(containers.DeclarativeContainer):
         SQLAlchemyRepository[AuthSecrets],
         model=AuthSecrets,
         db_client=db_client,
+    )
+
+    config_repository = providers.Singleton(
+        SQLAlchemyRepository[Config],
+        model=Config,
+        db_client=db_client,
+    )
+
+    # A singleton so its in-process caches (rules, derived keys) are shared by
+    # the middleware and the admin routes that invalidate them.
+    payload_encryption_service = providers.Singleton(
+        PayloadEncryptionService,
+        auth_secrets_repository=auth_secrets_repository,
+        config_repository=config_repository,
+        cache_manager=cache_manager,
+        secret_cipher=secret_cipher,
     )
 
     token_service = providers.Singleton(

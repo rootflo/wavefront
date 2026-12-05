@@ -684,6 +684,7 @@ version = "0.0.1"
 source = { editable = "modules/auth_module" }
 dependencies = [
     { name = "common-module" },
+    { name = "cryptography" },
     { name = "dependency-injector" },
     { name = "flo-cloud" },
     { name = "flo-lib" },
@@ -702,6 +703,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "common-module", editable = "modules/common_module" },
+    { name = "cryptography", specifier = ">=46.0.5" },
     { name = "dependency-injector", specifier = ">=4.42.0,<5.0.0" },
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },

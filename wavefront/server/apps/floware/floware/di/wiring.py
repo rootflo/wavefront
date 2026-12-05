@@ -39,6 +39,7 @@ def wire_containers() -> None:
     application_container.auth.wire(
         packages=[
             'auth_module.controllers',
+            'floware.middleware',
             'user_management_module.authorization',
             'user_management_module.controllers',
             'plugins_module.services',
@@ -59,6 +60,7 @@ def wire_containers() -> None:
         'user_management_module.utils',
         'chatbots_module.controllers',
         'floware.controllers',
+        'floware.middleware',
         'knowledge_base_module.controllers',
         'deprecated_api_module.controllers',
         'plugins_module.controllers',

@@ -1,0 +1,222 @@
+---
+title: "Payload encryption"
+description: "Require selected routes to take an AES-256-GCM encrypted request body, keyed from an HMAC client key"
+icon: "lock"
+---
+
+**Payload encryption** makes chosen routes of an app accept only an encrypted JSON body. The caller encrypts the body with a key derived from one of the app's **HMAC client keys**. The server decrypts it before authentication runs, so authentication and the route itself see ordinary JSON.
+
+It adds a layer over TLS for bodies that pass through proxies, gateways or logs you do not control. It does not change how requests authenticate, and responses are not encrypted.
+
+| | |
+|---|---|
+| Applies to | App APIs under `/floware/…`. Not the console |
+| Keys | The app's HMAC client keys. No new secret to distribute |
+| Cipher | AES-256-GCM, a 12-byte IV, a 16-byte tag |
+| Bound to | Method, path, timestamp and client key. A body sealed for one route or one moment is rejected on any other |
+| Replay | Each IV is accepted once. Reusing one is a `409` |
+
+## Client keys
+
+Payload encryption reuses the HMAC client keys. An admin manages them:
+
+```bash
+# Create one. The secret is shown only in this response: store it now
+curl -X POST "$APP/floware/v1/developer/secrets" -H "Authorization: Bearer $TOKEN"
+
+# List them (keys and creation dates, never secrets)
+curl "$APP/floware/v1/developer/secrets" -H "Authorization: Bearer $TOKEN"
+
+# Delete one
+curl -X DELETE "$APP/floware/v1/developer/secrets/hmac_0123456789abcdef" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+A key that an encryption rule still names cannot be deleted: the call returns `409` with the rule paths in `data.paths`. Remove the key from those rules first.
+
+## Choosing the routes
+
+The rules are a list of paths, each with an `action`:
+
+- `allow`: requests to this path must be encrypted, with one of the listed `client_keys`.
+- `deny`: this path is never encrypted, even if an `allow` rule also matches. Use it to carve exceptions out of a pattern. A `deny` rule lists no keys.
+
+Paths are full paths, starting with `/floware`, and may contain `{param}` segments that match one path segment. When several `allow` rules match a path, any key listed in any of them is accepted.
+
+```bash
+curl -X PUT "$APP/floware/v1/developer/payload-encryption" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "rules": [
+      { "path": "/floware/v1/orders/{order_id}", "action": "allow", "client_keys": ["hmac_0123456789abcdef"] },
+      { "path": "/floware/v1/orders/public", "action": "deny" }
+    ]
+  }'
+```
+
+`PUT` replaces all the rules. Every key must exist, or the call returns `400` naming the unknown ones. `GET` on the same path returns the current rules.
+
+<Warning>
+A rule applies to every method except `GET`, `HEAD` and `OPTIONS`, which pass through unencrypted. A `DELETE` on a matching path must carry an encrypted body like any other write.
+</Warning>
+
+<Note>
+Each server process caches the rules for up to 30 seconds and the derived keys for up to 60 seconds. After a change, allow that long before every process applies it.
+</Note>
+
+## Sending an encrypted request
+
+Send the usual request with three changes:
+
+1. Add the headers `X-Rootflo-Key` (the client key) and `X-Rootflo-Timestamp` (current Unix time in seconds).
+2. Encrypt the JSON body as below.
+3. Send `Content-Type: application/json` and the body `{"payload": "v1.<iv>.<ciphertext>"}`, with no other fields.
+
+Authenticate as you would without encryption, with a bearer token or an HMAC signature. With HMAC, the `nonce` that the signature covers goes **inside** the encrypted body. The two schemes use the same `X-Rootflo-Key` and `X-Rootflo-Timestamp` headers.
+
+### How the envelope is built
+
+| Part | Value |
+|---|---|
+| Key | HKDF-SHA256 with input key = the client secret, salt = the client key, info = `wavefront/payload-encryption/v1`, length 32 bytes. All strings UTF-8 |
+| IV | 12 random bytes, new for every request |
+| Associated data | `v1:<METHOD>:<path>:<timestamp>:<client key>`. `METHOD` in upper case. `path` without the query string, exactly as the server routes it (percent-decoded). `timestamp` is the `X-Rootflo-Timestamp` header value |
+| Ciphertext | AES-256-GCM of the UTF-8 JSON body, with the 16-byte tag appended |
+| `payload` | `v1.` + base64url(IV) + `.` + base64url(ciphertext). Padding is optional |
+
+The timestamp must be within 5 minutes of the server's clock. The server accepts each IV once per client key for 5 minutes, so a retry must be re-encrypted with a new IV, not resent.
+
+<Tabs>
+  <Tab title="Node.js">
+    Uses only the built-in `crypto` module.
+
+    ```js seal.mjs
+    import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
+
+    // Derive once per client key and reuse it.
+    export function deriveKey(clientKey, clientSecret) {
+      return Buffer.from(
+        hkdfSync('sha256', clientSecret, clientKey, 'wavefront/payload-encryption/v1', 32),
+      );
+    }
+
+    // Returns the request body to send: {"payload": "v1.<iv>.<ciphertext>"}
+    export function seal(key, { method, path, timestamp, clientKey, body, iv = randomBytes(12) }) {
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      cipher.setAAD(Buffer.from(`v1:${method.toUpperCase()}:${path}:${timestamp}:${clientKey}`));
+      const ciphertext = Buffer.concat([
+        cipher.update(JSON.stringify(body), 'utf8'),
+        cipher.final(),
+        cipher.getAuthTag(), // 16 bytes, appended to the ciphertext
+      ]);
+      return { payload: `v1.${iv.toString('base64url')}.${ciphertext.toString('base64url')}` };
+    }
+    ```
+
+    ```js
+    const clientKey = process.env.WAVEFRONT_CLIENT_KEY;
+    const key = deriveKey(clientKey, process.env.WAVEFRONT_CLIENT_SECRET);
+    const path = '/floware/v1/orders/42';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+
+    const response = await fetch(`${process.env.APP}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+        'X-Rootflo-Key': clientKey,
+        'X-Rootflo-Timestamp': timestamp,
+      },
+      body: JSON.stringify(seal(key, { method: 'POST', path, timestamp, clientKey, body: { amount: 250 } })),
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    Uses the [`cryptography`](https://cryptography.io) package.
+
+    ```python seal.py
+    import base64
+    import json
+    import os
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+
+    def derive_key(client_key: str, client_secret: str) -> bytes:
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=client_key.encode(),
+            info=b'wavefront/payload-encryption/v1',
+        ).derive(client_secret.encode())
+
+
+    def seal(key, *, method, path, timestamp, client_key, body, iv=None) -> dict:
+        iv = iv or os.urandom(12)
+        aad = f'v1:{method.upper()}:{path}:{timestamp}:{client_key}'.encode()
+        plaintext = json.dumps(body, separators=(',', ':')).encode()
+        ciphertext = AESGCM(key).encrypt(iv, plaintext, aad)  # tag appended
+
+        def b64url(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+        return {'payload': f'v1.{b64url(iv)}.{b64url(ciphertext)}'}
+    ```
+
+    ```python
+    import time
+    import httpx
+
+    key = derive_key(client_key, client_secret)
+    path = '/floware/v1/orders/42'
+    timestamp = str(int(time.time()))
+
+    response = httpx.post(
+        f'{app}{path}',
+        headers={
+            'Authorization': f'Bearer {token}',
+            'X-Rootflo-Key': client_key,
+            'X-Rootflo-Timestamp': timestamp,
+        },
+        json=seal(key, method='POST', path=path, timestamp=timestamp,
+                  client_key=client_key, body={'amount': 250}),
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### Test vector
+
+Check your implementation against these values before calling a server. The secret is a placeholder, not a usable key.
+
+| Input | Value |
+|---|---|
+| Client key | `hmac_0123456789abcdef` |
+| Client secret | `FAKE-SECRET-FOR-DOCUMENTATION-ONLY` |
+| Method and path | `POST /floware/v1/orders/42` |
+| Timestamp | `1767225600` |
+| IV (hex) | `000102030405060708090a0b` |
+| Plaintext (exact bytes) | `{"order_id":"42","amount":250}` |
+
+| Output | Value |
+|---|---|
+| Derived key (hex) | `bc00d2b84a6cea84ecdf789184d3b4c308ba64c0dccf6bd3a19622e94315c460` |
+| Associated data | `v1:POST:/floware/v1/orders/42:1767225600:hmac_0123456789abcdef` |
+| `payload` | `v1.AAECAwQFBgcICQoL.GeWPzB8Hslb4gEtag4A6VcIOGkgwMgb_kq-5saeZIvbUWPIFYcLFGvhl1t6D4Q` |
+
+The timestamp is fixed, so a server rejects this payload. It is only for checking your code offline.
+
+## Errors
+
+The server checks an encrypted request before authentication, so these errors arrive even without a valid token. Each uses the usual response envelope with the reason in `meta.error`. The message is deliberately generic: the server log has the detail, with the client key and the request ID from the `X-Flo-Request-ID` response header.
+
+| Status | `meta.error` | Cause |
+|---|---|---|
+| `400` | `Invalid encrypted payload` | Not `application/json`. Body not exactly `{"payload": …}`, or a malformed envelope. Missing `X-Rootflo-Key`. Timestamp missing, not whole seconds, or more than 5 minutes off. Decryption failed: wrong key, or the method, path or timestamp differ from what was sealed. The decrypted body is not JSON |
+| `403` | `Client key is not allowed for this route` | The key is not in any `allow` rule matching the path |
+| `403` | `Unknown client key` | The rule names the key, but it no longer exists |
+| `409` | `Encrypted payload already used` | The IV was already used. Re-encrypt with a new IV |
+| `413` | `Request body is too large` | Body over 10 MB |
+| `503` | | The replay check is unavailable, or the server is busy. Retry after `Retry-After` seconds. Also returned for every request if the stored rules are invalid, until an admin replaces them with `PUT` |
