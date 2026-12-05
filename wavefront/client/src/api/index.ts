@@ -9,6 +9,7 @@ import { ChatbotService } from './chatbot-service';
 import { ConfigurationService } from './configuration-service';
 import { ConsoleAuthService } from './console-auth-service';
 import { DatasourcesService } from './datasources-service';
+import { DeveloperSettingsService } from './developer-settings-service';
 import { GuardrailsService } from './guardrails-service';
 import { EmailConnectionService } from './email-service';
 import { OAuthAppService } from './oauth-app-service';
@@ -68,6 +69,10 @@ class FloConsoleService {
 
   get datasourcesService() {
     return new DatasourcesService(this.http);
+  }
+
+  get developerSettingsService() {
+    return new DeveloperSettingsService(this.http);
   }
 
   get guardrailsService() {
