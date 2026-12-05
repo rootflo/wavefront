@@ -1,8 +1,9 @@
 """FastAPI router for handling proxy requests."""
 
 from fastapi import APIRouter, Request, HTTPException, Response
+import flo_lib.http as httpx
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field
@@ -11,6 +12,8 @@ from .proxy import ApiProxy
 from .manager import ApiServicesManager
 from ..config.registry import ServiceRegistry
 from ..config.parser import ServiceDefinitionParser
+from ..models.service import ProxyResponse
+from ..pipeline.stages import is_text_media_type
 from fastapi.responses import JSONResponse
 from fastapi import status
 
@@ -42,6 +45,27 @@ def _encode_path_params(path_params: Dict[str, Any]) -> Dict[str, str]:
             )
         encoded[name] = quote(value, safe='')
     return encoded
+
+
+def _envelope_if_readable(raw: Response) -> Union[ProxyResponse, Response]:
+    """Wrap a raw reply that /execute callers can read; binary stays raw."""
+    if raw.status_code == 204:
+        return ProxyResponse.success(
+            data=None, message='Request processed successfully', http_status_code=204
+        )
+    if not is_text_media_type(raw.headers.get('content-type')):
+        return raw
+    # Decoded the way the pipeline decodes any JSON or text reply
+    reply = httpx.Response(raw.status_code, headers=raw.raw_headers, content=raw.body)
+    try:
+        data = reply.json()
+    except ValueError:
+        data = reply.text
+    return ProxyResponse.success(
+        data=data,
+        message='Request processed successfully',
+        http_status_code=raw.status_code,
+    )
 
 
 class ProxyRouter:
@@ -123,6 +147,9 @@ class ProxyRouter:
             A function node hands the tool everything it collected — upstream
             outputs, workflow variables — so when the API declares a payload
             schema only those fields are sent, rather than workflow state.
+
+            Its callers parse the JSON envelope, so text sent as an attachment
+            and 204s come back in it; only binary replies go back raw.
             """
             proxy_response = await self.proxy.process_request(
                 service_id=service_id,
@@ -137,7 +164,9 @@ class ProxyRouter:
                 restrict_payload_to_schema=True,
             )
             if isinstance(proxy_response, Response):
-                return proxy_response
+                proxy_response = _envelope_if_readable(proxy_response)
+                if isinstance(proxy_response, Response):
+                    return proxy_response
             # A 204 can't carry the JSON envelope the caller parses
             status_code = proxy_response.http_status_code
             response.status_code = 200 if status_code == 204 else status_code

@@ -290,6 +290,7 @@ Each backend reply either goes back raw (byte for byte) or is wrapped in the env
 Media types are matched case-insensitively, ignoring parameters such as "; charset=utf-8".
 A raw reply carries the backend's status code, Content-Type, Content-Disposition and exact bytes, with a Content-Length for those bytes. It has no envelope and no http_status_code.
 A backend 5xx is retried, and once retries run out it becomes the 502 envelope, whatever its Content-Type.
+The internal /execute endpoint used by workflow and agent tools still wraps text sent as an attachment and 204 replies in the envelope, because its callers parse it. Only binary replies go back raw there.
 Service Layer Implementation.
 
 The implementation of the Service Layer involves following components:

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from api_services_module.secrets.secret_store_service import SecretStoreService
 
 # Hop-by-hop headers, plus framing that no longer matches: httpx already decoded the body
+# (the backend is offered only encodings httpx can decode; see RequestHeadersForwarderStage)
 _RAW_RESPONSE_DROPPED_HEADERS = {
     'connection',
     'keep-alive',

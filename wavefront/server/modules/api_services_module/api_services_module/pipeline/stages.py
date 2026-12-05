@@ -14,6 +14,19 @@ from ..models.pipeline import (
 from ..models.service import ApiConfig, ServiceDefinition
 
 
+def is_text_media_type(content_type: Optional[str]) -> bool:
+    """Whether a Content-Type is JSON, text or XML, or missing: what the envelope carries."""
+    media_type = (content_type or '').split(';', 1)[0].strip().lower()
+    return (
+        not media_type
+        or media_type == 'application/json'
+        or media_type.endswith('+json')
+        or media_type.startswith('text/')
+        or media_type == 'application/xml'
+        or media_type.endswith('+xml')
+    )
+
+
 class RequestHeadersForwarderStage(PipelineStage):
     """Pipeline stage for forwarding incoming request headers to backend."""
 
@@ -31,6 +44,8 @@ class RequestHeadersForwarderStage(PipelineStage):
         'te',
         'trailers',
         'upgrade',
+        # httpx decodes the reply itself, so it offers only encodings it can decode
+        'accept-encoding',
         # Authentication headers (will be set by auth pipeline)
         'authorization',
         'x-api-key',
@@ -321,18 +336,7 @@ class RequestSenderStage(PipelineStage):
         disposition = headers.get('content-disposition') or ''
         if disposition.split(';', 1)[0].strip().lower() == 'attachment':
             return True
-
-        media_type = (headers.get('content-type') or '').split(';', 1)[0]
-        media_type = media_type.strip().lower()
-        if not media_type:
-            return False
-        if media_type == 'application/json' or media_type.endswith('+json'):
-            return False
-        if media_type.startswith('text/'):
-            return False
-        if media_type == 'application/xml' or media_type.endswith('+xml'):
-            return False
-        return True
+        return not is_text_media_type(headers.get('content-type'))
 
     def get_stage_type(self) -> StageType:
         """Return request sender stage type."""

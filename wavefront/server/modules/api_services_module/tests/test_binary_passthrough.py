@@ -160,8 +160,11 @@ FILES = {
 }
 
 
-@pytest.mark.parametrize('route', ROUTES)
-@pytest.mark.parametrize('kind', FILES)
+# /execute wraps text attachments for its callers; see the test below
+@pytest.mark.parametrize(
+    'kind, route',
+    [(k, r) for k in FILES for r in ROUTES if (k, r) != ('csv', 'execute')],
+)
 def test_files_come_back_byte_identical(client, backend, route, kind):
     content_type, filename, body = FILES[kind]
     disposition = f'attachment; filename="{filename}"'
@@ -182,6 +185,41 @@ def test_files_come_back_byte_identical(client, backend, route, kind):
     assert backend.requests[0].url.path == '/documents/doc-1/download'
 
 
+def test_execute_wraps_a_text_attachment_in_the_envelope(client, backend):
+    backend.reply = {
+        'status_code': 200,
+        'headers': {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': 'attachment; filename="a.csv"',
+        },
+        'content': b'name,city\nAda,London\n',
+    }
+
+    response = call_route(client, 'execute')
+
+    assert response.status_code == 200
+    assert response.json()['meta']['status'] == 'success'
+    assert response.json()['data'] == 'name,city\nAda,London\n'
+    assert response.json()['http_status_code'] == 200
+
+
+def test_a_binary_typed_204_is_raw_on_the_dynamic_route_and_an_envelope_on_execute(
+    client, backend
+):
+    backend.reply = {
+        'status_code': 204,
+        'headers': {'content-type': 'application/octet-stream'},
+    }
+
+    dynamic = call_route(client, 'dynamic')
+    execute = call_route(client, 'execute')
+
+    assert dynamic.status_code == 204
+    assert dynamic.content == b''
+    assert execute.status_code == 200
+    assert execute.json()['data'] is None
+
+
 def test_a_gzipped_file_comes_back_decoded_with_its_own_length(client, backend):
     _, _, body = FILES['csv']
     backend.reply = {
@@ -198,6 +236,42 @@ def test_a_gzipped_file_comes_back_decoded_with_its_own_length(client, backend):
 
     assert 'content-encoding' not in response.headers
     assert response.headers['content-length'] == str(len(body))
+    assert sha256(response.content) == sha256(body)
+
+
+def test_the_backend_is_offered_only_encodings_the_proxy_can_decode(client, backend):
+    _, _, body = FILES['csv']
+    offered = []
+
+    def handle(request):
+        accept = request.headers.get('accept-encoding', '')
+        offered.append(accept)
+        # Like a real server: brotli when offered, which httpx can't decode here
+        encoding = 'br' if 'br' in accept else 'gzip'
+        content = (
+            b'\x8b\x03\x80not-really-brotli'
+            if encoding == 'br'
+            else gzip.compress(body)
+        )
+        return httpx.Response(
+            200,
+            headers={
+                'content-type': 'text/csv',
+                'content-disposition': 'attachment; filename="a.csv"',
+                'content-encoding': encoding,
+            },
+            content=content,
+        )
+
+    backend.handle = handle
+
+    response = client.post(
+        '/v1/api-services/docs/apis/v1/documents/doc-1/download',
+        headers={'Accept-Encoding': 'gzip, deflate, br, zstd'},
+    )
+
+    assert 'br' not in offered[0]
+    assert 'content-encoding' not in response.headers
     assert sha256(response.content) == sha256(body)
 
 
