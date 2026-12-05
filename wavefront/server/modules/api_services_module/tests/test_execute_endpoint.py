@@ -55,6 +55,7 @@ def test_runs_the_api_with_the_body_fields(client, proxy):
         headers={'X-Tenant': 'acme'},
         body={'name': 'Ada'},
         restrict_payload_to_schema=True,
+        wrap_text_attachments=True,
     )
 
 
@@ -129,32 +130,6 @@ def test_binary_responses_pass_through(client, proxy):
 
     assert response.headers['content-type'] == 'image/png'
     assert response.content == b'\x89PNG'
-
-
-@pytest.mark.parametrize(
-    'content_type, content, data',
-    [
-        ('text/csv', b'name\nAda\n', 'name\nAda\n'),
-        ('application/json', b'{"id": 1}', {'id': 1}),
-    ],
-)
-def test_a_raw_text_attachment_comes_back_in_the_envelope(
-    client, proxy, content_type, content, data
-):
-    proxy.process_request.return_value = Response(
-        content=content,
-        status_code=201,
-        headers={
-            'content-type': content_type,
-            'content-disposition': 'attachment; filename="a"',
-        },
-    )
-
-    response = client.post('/v1/api-services/crm/execute', json={'api_id': 'x'})
-
-    assert response.status_code == 201
-    assert response.json()['data'] == data
-    assert response.json()['http_status_code'] == 201
 
 
 def test_a_raw_204_comes_back_as_a_200_envelope(client, proxy):

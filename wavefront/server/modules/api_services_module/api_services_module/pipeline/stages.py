@@ -44,8 +44,6 @@ class RequestHeadersForwarderStage(PipelineStage):
         'te',
         'trailers',
         'upgrade',
-        # httpx decodes the reply itself, so it offers only encodings it can decode
-        'accept-encoding',
         # Authentication headers (will be set by auth pipeline)
         'authorization',
         'x-api-key',
@@ -226,11 +224,19 @@ class RequestSenderStage(PipelineStage):
             # Get method from API config or default to POST
             method = context.auth_config.get('api_method', 'POST')
 
+            # httpx decodes the reply itself, so it alone offers encodings: only
+            # ones it can decode, whatever the caller or service config asked for
+            headers = {
+                name: value
+                for name, value in context.backend_headers.items()
+                if name.lower() != 'accept-encoding'
+            }
+
             # Prepare request parameters
             request_params = {
                 'method': method,
                 'url': full_url,
-                'headers': context.backend_headers,
+                'headers': headers,
                 'params': context.query_params,
                 'timeout': self.timeout,
             }
@@ -249,7 +255,7 @@ class RequestSenderStage(PipelineStage):
             context.response_status = response.status_code
             context.response_headers = dict(response.headers)
 
-            if self._is_raw_response(response.headers):
+            if self._is_raw_response(response.headers, context.wrap_text_attachments):
                 # Keep the bytes as sent; decoding them as text corrupts files
                 context.is_binary_response = True
                 context.raw_response_content = response.content
@@ -320,7 +326,7 @@ class RequestSenderStage(PipelineStage):
         raise Exception('Request failed after all retries')
 
     @staticmethod
-    def _is_raw_response(headers) -> bool:
+    def _is_raw_response(headers, wrap_text_attachments: bool = False) -> bool:
         """
         Check if a backend reply goes back byte for byte instead of in the envelope.
 
@@ -329,12 +335,15 @@ class RequestSenderStage(PipelineStage):
 
         Args:
             headers: Backend response headers
+            wrap_text_attachments: Wrap JSON, text and XML even when sent as an
+                attachment, for callers that parse the envelope
 
         Returns:
             True for raw passthrough, False for the JSON envelope
         """
         disposition = headers.get('content-disposition') or ''
-        if disposition.split(';', 1)[0].strip().lower() == 'attachment':
+        is_attachment = disposition.split(';', 1)[0].strip().lower() == 'attachment'
+        if is_attachment and not wrap_text_attachments:
             return True
         return not is_text_media_type(headers.get('content-type'))
 

@@ -74,6 +74,21 @@ class TestClassification:
     def test_envelope(self, headers):
         assert RequestSenderStage._is_raw_response(headers) is False
 
+    @pytest.mark.parametrize(
+        'content_type, raw',
+        [
+            ('text/csv', False),
+            ('application/json', False),
+            ('application/xml', False),
+            (XLSX, True),
+            ('application/pdf', True),
+        ],
+    )
+    def test_wrapping_text_attachments_keeps_binary_raw(self, content_type, raw):
+        headers = {'content-type': content_type, 'content-disposition': 'attachment'}
+
+        assert RequestSenderStage._is_raw_response(headers, True) is raw
+
     def test_header_names_are_case_insensitive(self):
         headers = httpx.Response(
             200,
@@ -110,27 +125,37 @@ def backend():
         yield backend
 
 
-@pytest.fixture
-def client(backend, mock_response_formatter):
+def make_client(response_formatter, auth_headers=None, **api_options):
     service = ServiceDefinition(
         id='docs',
         base_url='https://docs.test',
-        auth=AuthConfig(id='docs-auth', type=AuthType.BEARER, token='t'),
+        auth=AuthConfig(
+            id='docs-auth',
+            type=AuthType.BEARER,
+            token='t',
+            additional_headers=auth_headers or {},
+        ),
         apis=[
             ApiConfig(
                 id='download',
                 path='/documents/{document_id}/download',
                 backend_path='/documents/{document_id}/download',
                 method=HttpMethod.GET,
+                **api_options,
             )
         ],
     )
     registry = ServiceRegistry()
     registry.register_service(service)
-    router = ProxyRouter(ApiProxy(registry), registry, mock_response_formatter)
+    router = ProxyRouter(ApiProxy(registry), registry, response_formatter)
     app = FastAPI()
     app.include_router(router.get_router())
     return TestClient(app)
+
+
+@pytest.fixture
+def client(backend, mock_response_formatter):
+    return make_client(mock_response_formatter)
 
 
 ROUTES = ['dynamic', 'dynamic_trace', 'execute']
@@ -203,6 +228,34 @@ def test_execute_wraps_a_text_attachment_in_the_envelope(client, backend):
     assert response.json()['http_status_code'] == 200
 
 
+def test_execute_maps_a_json_attachment_while_the_dynamic_route_keeps_it_raw(
+    backend, mock_response_formatter
+):
+    client = make_client(
+        mock_response_formatter,
+        output_mapper_enabled=True,
+        output_mapper={'id': 'document_id'},
+    )
+    content = b'{"id": 7, "owner": "x"}'
+    disposition = 'attachment; filename="d.json"'
+    backend.reply = {
+        'status_code': 200,
+        'headers': {
+            'content-type': 'application/json',
+            'content-disposition': disposition,
+        },
+        'content': content,
+    }
+
+    execute = call_route(client, 'execute')
+    dynamic = call_route(client, 'dynamic')
+
+    assert execute.status_code == 200
+    assert execute.json()['data'] == {'document_id': 7}
+    assert dynamic.headers['content-disposition'] == disposition
+    assert dynamic.content == content
+
+
 def test_a_binary_typed_204_is_raw_on_the_dynamic_route_and_an_envelope_on_execute(
     client, backend
 ):
@@ -239,7 +292,19 @@ def test_a_gzipped_file_comes_back_decoded_with_its_own_length(client, backend):
     assert sha256(response.content) == sha256(body)
 
 
-def test_the_backend_is_offered_only_encodings_the_proxy_can_decode(client, backend):
+@pytest.mark.parametrize(
+    'caller_headers, auth_headers, api_options',
+    [
+        ({'Accept-Encoding': 'gzip, deflate, br, zstd'}, None, {}),
+        ({}, None, {'additional_headers': {'Accept-Encoding': 'br'}}),
+        ({}, {'Accept-Encoding': 'br'}, {}),
+    ],
+    ids=['caller', 'api_additional_headers', 'auth_additional_headers'],
+)
+def test_the_backend_is_offered_only_encodings_the_proxy_can_decode(
+    backend, mock_response_formatter, caller_headers, auth_headers, api_options
+):
+    client = make_client(mock_response_formatter, auth_headers, **api_options)
     _, _, body = FILES['csv']
     offered = []
 
@@ -267,7 +332,7 @@ def test_the_backend_is_offered_only_encodings_the_proxy_can_decode(client, back
 
     response = client.post(
         '/v1/api-services/docs/apis/v1/documents/doc-1/download',
-        headers={'Accept-Encoding': 'gzip, deflate, br, zstd'},
+        headers=caller_headers,
     )
 
     assert 'br' not in offered[0]

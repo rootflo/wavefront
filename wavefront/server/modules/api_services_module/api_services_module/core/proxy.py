@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from api_services_module.secrets.secret_store_service import SecretStoreService
 
 # Hop-by-hop headers, plus framing that no longer matches: httpx already decoded the body
-# (the backend is offered only encodings httpx can decode; see RequestHeadersForwarderStage)
+# (the backend is offered only encodings httpx can decode; see RequestSenderStage)
 _RAW_RESPONSE_DROPPED_HEADERS = {
     'connection',
     'keep-alive',
@@ -114,6 +114,7 @@ class ApiProxy:
         body: Optional[Any] = None,
         trace: bool = False,
         restrict_payload_to_schema: bool = False,
+        wrap_text_attachments: bool = False,
     ) -> Union[ProxyResponse, Response]:
         """
         Process an API request through the proxy pipeline.
@@ -131,6 +132,9 @@ class ApiProxy:
             restrict_payload_to_schema: When the API declares a payload_schema,
                 send only its declared fields. For internal callers whose body
                 is assembled from workflow state rather than written for this API.
+            wrap_text_attachments: Put JSON, text and XML replies in the envelope,
+                output mapper applied, even when sent as an attachment. For
+                internal callers that parse the envelope.
 
         Returns:
             Union[ProxyResponse, Response] with standardized format (JSON/text via ProxyResponse, binary via fastapi.Response)
@@ -149,6 +153,7 @@ class ApiProxy:
             query_params=query_params or {},
             headers=headers or {},
             body=body,
+            wrap_text_attachments=wrap_text_attachments,
         )
 
         context.add_trace(

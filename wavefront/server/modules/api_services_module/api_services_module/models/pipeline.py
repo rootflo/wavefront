@@ -37,6 +37,8 @@ class PipelineContext:
     query_params: Dict[str, Any] = field(default_factory=dict)
     headers: Dict[str, str] = field(default_factory=dict)
     body: Optional[Any] = None
+    # JSON/text/XML sent as an attachment still goes in the envelope (for /execute)
+    wrap_text_attachments: bool = False
 
     # Authentication context
     auth_config: Dict[str, Any] = field(default_factory=dict)
