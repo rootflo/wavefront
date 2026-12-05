@@ -370,6 +370,10 @@ class ProxyRouter:
                     trace=trace,
                 )
 
+                # A raw passthrough carries its own status and headers
+                if isinstance(proxy_response, Response):
+                    return proxy_response
+
                 # Set response status code
                 response.status_code = proxy_response.http_status_code
 

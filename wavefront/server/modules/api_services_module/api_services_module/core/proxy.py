@@ -28,6 +28,20 @@ from api_services_module.secrets.references import (
 if TYPE_CHECKING:
     from api_services_module.secrets.secret_store_service import SecretStoreService
 
+# Hop-by-hop headers, plus framing that no longer matches: httpx already decoded the body
+_RAW_RESPONSE_DROPPED_HEADERS = {
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailers',
+    'transfer-encoding',
+    'upgrade',
+    'content-length',
+    'content-encoding',
+}
+
 
 class ApiProxy:
     """
@@ -176,18 +190,18 @@ class ApiProxy:
             # Execute pipeline
             context = await pipeline.execute(context)
 
-            # Check if response is binary content
             if context.is_binary_response and context.raw_response_content is not None:
-                # Return binary response directly with original headers. Remove content-type from headers to avoid duplication.
-                context.add_trace('proxy', 'Returning binary response directly')
-                # Copy headers and pop content-type for media_type
-                _headers = dict(context.response_headers)
-                _media_type = _headers.pop('content-type', None)
+                context.add_trace('proxy', 'Returning raw response')
+                # Content-Type stays in the headers so Starlette sends it unchanged
+                headers = {
+                    name: value
+                    for name, value in context.response_headers.items()
+                    if name.lower() not in _RAW_RESPONSE_DROPPED_HEADERS
+                }
                 return Response(
                     content=context.raw_response_content,
                     status_code=context.response_status,
-                    headers=_headers,
-                    media_type=_media_type,
+                    headers=headers,
                 )
 
             # Create successful response for JSON/text content

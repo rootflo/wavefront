@@ -234,18 +234,15 @@ class RequestSenderStage(PipelineStage):
             context.response_status = response.status_code
             context.response_headers = dict(response.headers)
 
-            # Check if response is binary content
-            content_type = response.headers.get('content-type', '').lower()
-            is_binary = self._is_binary_content_type(content_type)
-
-            if is_binary:
-                # Store raw bytes for binary content
+            if self._is_raw_response(response.headers):
+                # Keep the bytes as sent; decoding them as text corrupts files
                 context.is_binary_response = True
                 context.raw_response_content = response.content
-                context.response_body = None  # Don't parse binary as JSON/text
+                context.response_body = None
+                content_type = response.headers.get('content-type') or 'no content-type'
                 context.add_trace(
                     self.get_name(),
-                    f'Received binary response ({content_type}), size: {len(response.content)} bytes',
+                    f'Received raw response ({content_type}), size: {len(response.content)} bytes',
                 )
             else:
                 # Parse response body for text/json content
@@ -307,36 +304,35 @@ class RequestSenderStage(PipelineStage):
             raise last_exception
         raise Exception('Request failed after all retries')
 
-    def _is_binary_content_type(self, content_type: str) -> bool:
+    @staticmethod
+    def _is_raw_response(headers) -> bool:
         """
-        Check if content type indicates binary content.
+        Check if a backend reply goes back byte for byte instead of in the envelope.
+
+        Attachments always go raw. Otherwise only JSON, text and XML replies,
+        or ones with no Content-Type, are wrapped; every other type goes raw.
 
         Args:
-            content_type: Content-Type header value (already lowercased)
+            headers: Backend response headers
 
         Returns:
-            True if binary content, False otherwise
+            True for raw passthrough, False for the JSON envelope
         """
-        # List of binary content type patterns
-        binary_patterns = [
-            'audio/',
-            'video/',
-            'image/',
-            'application/octet-stream',
-            'application/pdf',
-            'application/zip',
-            'application/x-tar',
-            'application/x-gzip',
-            'multipart/',
-        ]
+        disposition = headers.get('content-disposition') or ''
+        if disposition.split(';', 1)[0].strip().lower() == 'attachment':
+            return True
 
-        # Check if any binary pattern matches
-        for pattern in binary_patterns:
-            if pattern in content_type:
-                return True
-
-        # Default to text/json for everything else
-        return False
+        media_type = (headers.get('content-type') or '').split(';', 1)[0]
+        media_type = media_type.strip().lower()
+        if not media_type:
+            return False
+        if media_type == 'application/json' or media_type.endswith('+json'):
+            return False
+        if media_type.startswith('text/'):
+            return False
+        if media_type == 'application/xml' or media_type.endswith('+xml'):
+            return False
+        return True
 
     def get_stage_type(self) -> StageType:
         """Return request sender stage type."""

@@ -51,7 +51,7 @@ class PipelineContext:
     response_status: Optional[int] = None
     response_headers: Dict[str, str] = field(default_factory=dict)
     response_body: Optional[Any] = None
-    is_binary_response: bool = False  # Flag to indicate binary content
+    is_binary_response: bool = False  # Reply goes back raw, without the envelope
     raw_response_content: Optional[bytes] = None  # Raw bytes for binary responses
 
     # Execution trace
