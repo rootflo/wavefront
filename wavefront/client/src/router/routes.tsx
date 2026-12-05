@@ -12,6 +12,7 @@ import EmailConnectionsPage from '@app/pages/apps/[appId]/email-connections';
 import OAuthAppsPage from '@app/pages/apps/[appId]/oauth-apps';
 import ScheduledJobsPage from '@app/pages/apps/[appId]/scheduled-jobs';
 import SecretsPage from '@app/pages/apps/[appId]/secrets';
+import SettingsPage from '@app/pages/apps/[appId]/settings';
 // import TriggersPage from '@app/pages/apps/[appId]/triggers';
 import ConfigurationsManagement from '@app/pages/apps/[appId]/configurations';
 import ConfigurationDetail from '@app/pages/apps/[appId]/configurations/[configKey]';
@@ -98,6 +99,10 @@ const routes = {
         {
           path: 'secrets',
           element: <SecretsPage />,
+        },
+        {
+          path: 'settings',
+          element: <SettingsPage />,
         },
         {
           path: 'datasources',

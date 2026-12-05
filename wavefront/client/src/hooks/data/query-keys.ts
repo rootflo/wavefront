@@ -33,6 +33,8 @@ const getAuthenticatorKey = (appId: string, authId: string) => ['authenticator',
 const getOAuthAppsKey = (appId: string) => ['oauth-apps', appId];
 const getOAuthAppKey = (appId: string, oauthAppId: string) => ['oauth-app', appId, oauthAppId];
 const getSecretsKey = (appId: string) => ['secrets', appId];
+const getHmacKeysKey = (appId: string) => ['hmac-keys', appId];
+const getPayloadEncryptionRulesKey = (appId: string) => ['payload-encryption-rules', appId];
 const getEmailConnectionsKey = (appId: string) => ['email-connections', appId];
 const getEmailConnectionKey = (appId: string, connectionId: string) => ['email-connection', appId, connectionId];
 const getLLMConfigsKey = (appId: string) => ['llm-configs', appId];
@@ -106,6 +108,8 @@ export {
   getOAuthAppKey,
   getOAuthAppsKey,
   getSecretsKey,
+  getHmacKeysKey,
+  getPayloadEncryptionRulesKey,
   readDynamicQueryKey,
   getKnowledgeBaseDocumentsKey,
   getKnowledgeBaseIndexStatusKey,

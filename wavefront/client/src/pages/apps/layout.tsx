@@ -15,6 +15,7 @@ import {
   Mail,
   MessageSquareText,
   Plug,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Webhook,
@@ -154,6 +155,13 @@ if (appEnv.isApiServicesEnabled) {
     description: 'Credentials API services reference by name',
   });
 }
+finalNavItems.push({
+  id: 'settings',
+  name: 'Settings',
+  icon: Settings,
+  link: `/apps/:appId/settings`,
+  description: 'API keys and request payload encryption',
+});
 finalNavItems.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
 // The same pages as before, grouped by what you do with them. Anything not listed lands in "More".
@@ -162,7 +170,7 @@ const NAV_GROUPS: { title: string; ids: string[] }[] = [
   { title: 'Data', ids: ['datasources', 'knowledge-bases', 'configurations', 'api-services'] },
   { title: 'Connect', ids: ['model-hub', 'email-connections', 'oauth-apps', 'authenticators', 'secrets'] },
   { title: 'AI Governance', ids: ['guardrails'] },
-  { title: 'Others', ids: ['scheduled-jobs'] },
+  { title: 'Others', ids: ['scheduled-jobs', 'settings'] },
 ];
 // Sizes of the sidebar pieces in px, used to work out how many groups fit without measuring the DOM.
 const NAV_ITEM_HEIGHT = 34;
