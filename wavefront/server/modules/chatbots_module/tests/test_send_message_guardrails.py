@@ -33,7 +33,14 @@ USER_ID = uuid.uuid4()
 
 
 def _guarded_llm():
-    stub = SimpleNamespace(model='m', api_key='k', temperature=0.5, kwargs={})
+    stub = SimpleNamespace(
+        model='m',
+        api_key='k',
+        temperature=0.5,
+        kwargs={},
+        rate_limit_max_wait=None,
+        rate_limit_retries=None,
+    )
     return GuardedLLM(stub, object())
 
 
