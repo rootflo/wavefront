@@ -50,6 +50,8 @@ ADVERSARIAL = {
     'input-value': 'input_value=' + 'x' * 100_000,
     'open-quoted-secret': 'password="' + 'a ' * 50_000,
     'quoted-escapes': 'password="' + '\\"' * 50_000,
+    'underscores': '_' * 100_000,
+    'name-parts': 'a_' * 50_000,
 }
 
 
@@ -72,8 +74,9 @@ def test_redaction_is_fast_on_adversarial_input(text):
         'a.' * 10_000,
         ('a' * 60 + '@') * 330,
         'password="' + 'a ' * 10_000,
+        'a_' * 10_000,
     ],
-    ids=['letters', 'dotted', 'almost-emails', 'open-quoted-secret'],
+    ids=['letters', 'dotted', 'almost-emails', 'open-quoted-secret', 'name-parts'],
 )
 def test_patterns_are_linear_even_without_the_length_cap(text, monkeypatch):
     # The cap keeps input small; the patterns must not depend on it. Quadratic
@@ -134,6 +137,17 @@ REMOVED = [
     ('config {"api_key": "k-123456"}', 'k-123456'),
     ('config password=hunter2xyz', 'hunter2xyz'),
     ('config client_secret: cs-value', 'cs-value'),
+    # Names with a prefix, as in settings reprs and env dumps.
+    ("DbSettings(db_password='hunter2', host='h')", 'hunter2'),
+    ('DATABASE_PASSWORD=hunter2', 'hunter2'),
+    ('OPENAI_API_KEY=abc123def', 'abc123def'),
+    ('AWS_SECRET_ACCESS_KEY=abc/def', 'abc/def'),
+    ("{'jwt_secret': 'jwt-value'}", 'jwt-value'),
+    ('secret_key=abcdef', 'abcdef'),
+    ('KMS_ENCRYPTION_KEY=kms-value', 'kms-value'),
+    ('x-api-key: k123', 'k123'),
+    # The value after an auth scheme word.
+    ('Authorization: Token abcdef123456', 'abcdef123456'),
     ('contact bob%40example.com', 'bob%40example'),
     ('contact alice@example.co.in', 'alice@'),
     ('call +91 98765 43210', '98765 43210'),
@@ -185,6 +199,8 @@ KEPT = [
     'uuid 6f1c2a9e-3b7d-4c55-9a10-2f4e8d7b1c33',
     'Token missing in request for /floware/v1/agents/42',
     'Redis get_str failed after retries: RetryError',
+    # LLM token counts are not secrets.
+    'max_tokens=512 total_tokens: 900 token_count=3',
 ]
 
 
@@ -288,6 +304,32 @@ def test_unmatched_route_url_is_host_only():
     assert scrubbed is not None
     assert scrubbed['transaction'] == 'unmatched route'
     assert scrubbed['request']['url'] == 'http://testserver'
+
+
+@pytest.mark.parametrize('host', ['a:b', '[bad'])
+def test_a_malformed_host_header_keeps_the_event(host):
+    # The URL is built from the client's Host header; a bad one must not
+    # drop the event (a client could hide its own errors that way).
+    event = {
+        'transaction': '/x',
+        'transaction_info': {'source': 'url'},
+        'request': {'url': f'http://{host}/x'},
+    }
+    scrubbed = before_send(event, {})
+
+    assert scrubbed is not None
+    assert scrubbed['request']['url'] == FILTERED
+
+
+def test_celery_task_names_are_kept():
+    event = {
+        'transaction': 'celery_worker.tasks.run_workflow',
+        'transaction_info': {'source': 'task'},
+    }
+    scrubbed = before_send(event, {})
+
+    assert scrubbed is not None
+    assert scrubbed['transaction'] == 'celery_worker.tasks.run_workflow'
 
 
 # -- start-up options -----------------------------------------------------------

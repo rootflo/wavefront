@@ -90,10 +90,17 @@ def _with_retry(method: F) -> F:
             # Each attempt logs a warning; one error when the call has failed
             # for good, so a Redis outage is one error per call, not per attempt.
             if isinstance(exc, RetryError) or _is_retryable_redis_error(exc):
-                logger.error(
-                    f'Redis {getattr(method, "__name__", "call")} failed after retries: '
-                    f'{type(exc).__name__}'
-                )
+                outcome = 'failed after retries'
+            elif isinstance(exc, RedisError):
+                # Not retried (OOM fails the same way every time), but the call
+                # still failed and the attempt only logged a warning.
+                outcome = 'failed'
+            else:
+                raise
+            logger.error(
+                f'Redis {getattr(method, "__name__", "call")} {outcome}: '
+                f'{type(exc).__name__}'
+            )
             raise
 
     return wrapper  # type: ignore[return-value]

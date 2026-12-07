@@ -117,16 +117,21 @@ _REPORTED_ATTR = '_wf_sentry_reported'
 # Nested containers deeper than this are replaced rather than walked.
 _MAX_DEPTH = 10
 
-# A secret's name, then `=` or `:` (the name may be quoted, as in JSON).
+# A secret's name, then `=` or `:` (the name may be quoted, as in JSON). The
+# name may carry a prefix (`db_password`, `OPENAI_API_KEY`,
+# `AWS_SECRET_ACCESS_KEY`): `\b` would not match after `_`, so the start is
+# "not after a letter or digit" and the prefix is up to three `word_` parts.
 _SECRET_NAME = (
-    r'\b(password|passwd|pwd|secret|client_secret|token|access_token'
-    r'|refresh_token|id_token|api[_\-]?key|access[_\-]?key|private[_\-]?key'
-    r'|authorization)'
+    r'(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,20}[_\-]){0,3}'
+    r'(?:password|passwd|pwd|secret|token|authorization'
+    r'|(?:api|access|private|secret|signing|encryption)[_\-]?key))'
 )
 _SECRET_SEPARATOR = r'(["\']?\s{0,3}[:=]\s{0,3})'
+# `Authorization: Token abc`: the scheme word goes with the value.
+_AUTH_SCHEME = r'(?:(?:token|bearer|basic|digest|apikey)\s{1,4})?'
 
-# (pattern, replacement), applied in order. Each starts at a word boundary or
-# a literal and bounds every repetition, so none is quadratic.
+# (pattern, replacement), applied in order. Each starts at a word boundary, a
+# lookbehind or a literal and bounds every repetition, so none is quadratic.
 _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Any URL, any scheme, to `scheme://host[:port]`: drops credentials, path,
     # query and fragment. Paths carry secrets too (webhook and bot-token URLs).
@@ -188,7 +193,7 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # `password=...`, `token: ...`: an unquoted value, up to a space or delimiter.
     (
         re.compile(
-            rf'{_SECRET_NAME}{_SECRET_SEPARATOR}' r'[^\s"\',;&}]{1,1024}',
+            rf'{_SECRET_NAME}{_SECRET_SEPARATOR}{_AUTH_SCHEME}' r'[^\s"\',;&}]{1,1024}',
             re.IGNORECASE,
         ),
         rf'\1\2{FILTERED}',
@@ -244,10 +249,15 @@ def _redact_value(value: Any, depth: int = 0) -> Any:
 
 
 def _host_only(url: str) -> str:
-    parts = urlsplit(url)
-    host = parts.hostname or ''
-    if parts.port:
-        host = f'{host}:{parts.port}'
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ''
+        if parts.port:
+            host = f'{host}:{parts.port}'
+    except ValueError:
+        # The URL comes from the client's Host header (`a:b`, `[bad`); raising
+        # here would drop the whole event.
+        return FILTERED
     return f'{parts.scheme}://{host}' if parts.scheme else FILTERED
 
 
@@ -346,8 +356,10 @@ def _matched_route(event: dict[str, Any]) -> str | None:
 
 def _scrub_request(event: dict[str, Any]) -> None:
     route = _matched_route(event)
-    if 'transaction' in event and route is None:
-        # Unmatched requests are named after their raw path.
+    source = (event.get('transaction_info') or {}).get('source')
+    if 'transaction' in event and route is None and source != 'task':
+        # Unmatched requests are named after their raw path. Celery events are
+        # named after the task, which is safe to keep.
         event['transaction'] = 'unmatched route'
 
     request = event.get('request')

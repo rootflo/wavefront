@@ -425,3 +425,23 @@ def test_exhausted_retries_log_one_error(monkeypatch, caplog):
     assert 'add failed after retries' in errors[0].getMessage()
     assert len(attempts) == 3
     assert all(r.levelno == logging.WARNING for r in attempts)
+
+
+def test_out_of_memory_logs_one_error(monkeypatch, caplog):
+    """OOM is not retried, but the call still failed: one error, so a Redis
+    at maxmemory shows up in Sentry and alerts, not only as warnings."""
+    import logging
+
+    manager = make_manager()
+
+    def oom(*_args, **_kwargs):
+        raise OutOfMemoryError('OOM command not allowed when used memory > maxmemory')
+
+    monkeypatch.setattr(manager.redis, 'set', oom)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(OutOfMemoryError):
+        manager.add('key', 'value')
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].getMessage() == 'Redis add failed: OutOfMemoryError'
