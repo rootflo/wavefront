@@ -1,5 +1,6 @@
 import asyncio
 import base64 as _base64
+import hashlib
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache
@@ -15,9 +16,14 @@ from typing import (
     Tuple,
 )
 from flo_ai.helpers.generation_params import merge_generation_params
+from flo_ai.llm.rate_limits import RateLimitScope
 from flo_ai.tool.base_tool import Tool
 from flo_ai.utils.document_text_extraction import (
     EXTRACTABLE_DOCUMENT_MIME_TYPES,
+    MAX_PDF_PAGE_SIDE,
+    MAX_PDF_PAGES,
+    DocumentExtractionError,
+    DocumentTooLarge,
     extract_document_text,
 )
 from flo_ai.utils.video_frames import sample_video_frames, video_to_bytes
@@ -172,6 +178,17 @@ class BaseLLM(ABC):
     # translating canonical generation params; see llm.generation_params.
     provider_name: str = ''
 
+    # How long one call may stall on rate limits, and how many times it may
+    # retry one; see llm.rate_limits. None falls back to the FLO_AI_RATE_LIMIT_*
+    # env vars, then the defaults. Set as attributes, never kwargs, which would
+    # be sent to the provider.
+    rate_limit_max_wait: Optional[float] = None
+    rate_limit_retries: Optional[int] = None
+
+    # Replaces the gate key rate_limit_scope() derives; RootFloLLM pins its
+    # wrapped LLM's to the config it resolved from.
+    _rate_limit_scope: Optional[RateLimitScope] = None
+
     def __init__(
         self,
         model: str,
@@ -184,6 +201,27 @@ class BaseLLM(ABC):
         self.temperature = temperature
         self.kwargs = kwargs
         self._supports_retract = False
+
+    def rate_limit_scope(self) -> RateLimitScope:
+        """Key of the rate-limit gate this LLM's calls share."""
+        if self._rate_limit_scope:
+            return self._rate_limit_scope
+        key = str(self.api_key or '')
+        digest = hashlib.sha256(key.encode()).hexdigest()[:12] if key else ''
+        return RateLimitScope(
+            provider=type(self).__name__,
+            model=self.model or '',
+            base_url=self._rate_limit_base_url(),
+            account=digest,
+        )
+
+    def _rate_limit_base_url(self) -> str:
+        # SDK clients that take a base_url expose it; a proxy and the direct
+        # API must not share a gate.
+        base_url = getattr(self, 'base_url', None) or getattr(
+            getattr(self, 'client', None), 'base_url', None
+        )
+        return str(base_url or '')
 
     def __copy__(self) -> 'BaseLLM':
         """A copy whose per-agent settings are independent of this instance's.
@@ -450,6 +488,9 @@ class BaseLLM(ABC):
         """
         try:
             return await asyncio.to_thread(self._rasterize_pdf_to_images, document)
+        except DocumentExtractionError:
+            # Kept typed, as on the extraction path: it is the upload's fault.
+            raise
         except Exception as e:
             logger.error(
                 f'Error formatting document for {self.__class__.__name__}: {e}'
@@ -465,6 +506,10 @@ class BaseLLM(ABC):
         detection entirely — vision-capable models read the page image
         directly. DPI is configurable via the LLM kwargs `pdf_raster_dpi`
         (default 150).
+
+        A PDF over ``MAX_PDF_PAGES`` raises ``DocumentTooLarge`` before any page
+        is rendered. A page whose longer side would exceed ``MAX_PDF_PAGE_SIDE``
+        pixels at that DPI is rendered smaller to fit.
         """
         import pymupdf
 
@@ -477,13 +522,23 @@ class BaseLLM(ABC):
             )
 
         dpi = int((getattr(self, 'kwargs', None) or {}).get('pdf_raster_dpi', 150))
-        doc = pymupdf.open(stream=data, filetype='pdf')
         try:
+            doc = pymupdf.open(stream=data, filetype='pdf')
+        except pymupdf.FileDataError as exc:  # empty files included
+            raise DocumentExtractionError(f'Could not open the PDF: {exc}') from exc
+        try:
+            if doc.page_count > MAX_PDF_PAGES:
+                raise DocumentTooLarge(
+                    f'PDF has {doc.page_count} pages; the limit is {MAX_PDF_PAGES}.'
+                )
+
             blocks: List[Dict[str, Any]] = []
             for page_idx in range(doc.page_count):
                 page = doc.load_page(page_idx)
+                longest_side = max(page.rect.width, page.rect.height, 1)
+                zoom = min(dpi / 72, MAX_PDF_PAGE_SIDE / longest_side)
                 with _sync_profile(f'pdf.rasterize_page[dpi={dpi},page={page_idx}]'):
-                    pix = page.get_pixmap(dpi=dpi)
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
                     png_bytes = pix.tobytes('png')
                     b64 = _base64.b64encode(png_bytes).decode('utf-8')
                 blocks.append(

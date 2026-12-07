@@ -993,7 +993,7 @@ async def update_rows_json(
     it in the body spares the caller from URL-encoding the quotes and spaces in
     `id eq '...'`.
 
-    Currently only Postgres supports this; other datasource types return 501.
+    Supported on Postgres, BigQuery, Redshift and MSSQL; file storage datasources are rejected.
     """
     # TEMPORARY HACK until RBAC: admin, manager and editor may update rows (was admin-only).
     # See ROW_WRITE_ROLE_NAMES in user_utils; remove when RBAC is implemented.
