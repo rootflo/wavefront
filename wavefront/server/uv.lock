@@ -26,7 +26,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-10-22T15:20:00.000000Z"
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
@@ -159,7 +159,7 @@ requires-dist = [
     { name = "api-services-module", editable = "modules/api_services_module" },
     { name = "celery", extras = ["redis"], specifier = ">=5.4.0,<6.0.0" },
     { name = "common-module", editable = "modules/common_module" },
-    { name = "flo-ai", specifier = "==1.1.21" },
+    { name = "flo-ai", specifier = "==1.1.22rc1" },
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-utils", editable = "packages/flo_utils" },
     { name = "llm-inference-config-module", editable = "modules/llm_inference_config_module" },
@@ -1321,7 +1321,7 @@ dependencies = [
 requires-dist = [
     { name = "common-module", editable = "modules/common_module" },
     { name = "db-repo-module", editable = "modules/db_repo_module" },
-    { name = "flo-ai", specifier = "==1.1.21" },
+    { name = "flo-ai", specifier = "==1.1.22rc1" },
     { name = "llm-inference-config-module", editable = "modules/llm_inference_config_module" },
     { name = "user-management-module", editable = "modules/user_management_module" },
 ]
@@ -2112,7 +2112,7 @@ wheels = [
 
 [[package]]
 name = "flo-ai"
-version = "1.1.21"
+version = "1.1.22rc1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2137,9 +2137,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "xlrd" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a6/78/187ed6bf2cece9bcc553d213af09428592e8f9439f3413c1507fd9bb7f85/flo_ai-1.1.21.tar.gz", hash = "sha256:8424a9eea64db03c71e60fe60b98ab6abfce0c8d08c0e90b074a221c8ef3f2b7", size = 185172, upload-time = "2026-11-04T12:45:27.203Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/6b/ceaacef2bfb419e88de0ff4caad2ec793aeddd5cdfac8bb1ba389f256727/flo_ai-1.1.22rc1.tar.gz", hash = "sha256:2033052403bbdf1a28116226aa72f12ae6ee55674072efb900eec2453cc71471", size = 199745, upload-time = "2026-12-02T06:34:12.429Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/5e/c418e6b2adf1f1710a5bd83644d83a616e3ff31a8b0e05dea2aa18dc9e8c/flo_ai-1.1.21-py3-none-any.whl", hash = "sha256:4bcd1fa29c407ff8d10890db97a3188551b6b57f8ec4e8922c93ef373c75dee7", size = 223365, upload-time = "2026-11-04T12:45:25.955Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/cb/60e8fb4f6e8876366eeb2a7a159dec3ae86325f96ddb4ede74ac905f38eb/flo_ai-1.1.22rc1-py3-none-any.whl", hash = "sha256:fc371595e8baa60b94353148fcb5ae24243a143abc40b09292a0037784b6b92c", size = 244127, upload-time = "2026-12-02T06:34:11.011Z" },
 ]
 
 [package.optional-dependencies]
@@ -2945,7 +2945,7 @@ requires-dist = [
     { name = "db-repo-module", editable = "modules/db_repo_module" },
     { name = "dependency-injector", specifier = ">=4.40.0" },
     { name = "fastapi", specifier = ">=0.100.0" },
-    { name = "flo-ai", extras = ["guardrails"], specifier = "==1.1.21" },
+    { name = "flo-ai", extras = ["guardrails"], specifier = "==1.1.22rc1" },
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "pydantic", specifier = ">=2.0.0" },
@@ -3422,7 +3422,7 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.42.22,<2.0.0" },
     { name = "datasource", editable = "plugins/datasource" },
-    { name = "flo-ai", specifier = "==1.1.21" },
+    { name = "flo-ai", specifier = "==1.1.22rc1" },
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "google-cloud-pubsub", specifier = "~=2.30.0" },
@@ -7114,7 +7114,7 @@ dev = [
 requires-dist = [
     { name = "common-module", editable = "modules/common_module" },
     { name = "datasource", editable = "plugins/datasource" },
-    { name = "flo-ai", extras = ["video"], specifier = "==1.1.21" },
+    { name = "flo-ai", extras = ["video"], specifier = "==1.1.22rc1" },
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
