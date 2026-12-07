@@ -70,6 +70,17 @@ _attempts_override: contextvars.ContextVar[Optional[int]] = contextvars.ContextV
 )
 
 
+def _cause_name(exc: BaseException) -> str:
+    """The error class to log. Tenacity wraps the last failure in a RetryError,
+    which alone doesn't say whether Redis timed out, refused or ran out of memory.
+    Only the class name is used: the message can hold keys or values."""
+    if isinstance(exc, RetryError):
+        cause = exc.last_attempt.exception()
+        if cause is not None:
+            return type(cause).__name__
+    return type(exc).__name__
+
+
 def _with_retry(method: F) -> F:
     """Retry a CacheManager method with the instance's settings.
 
@@ -99,7 +110,7 @@ def _with_retry(method: F) -> F:
                 raise
             logger.error(
                 f'Redis {getattr(method, "__name__", "call")} {outcome}: '
-                f'{type(exc).__name__}'
+                f'{_cause_name(exc)}'
             )
             raise
 

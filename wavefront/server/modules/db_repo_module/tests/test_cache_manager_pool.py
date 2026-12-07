@@ -422,7 +422,7 @@ def test_exhausted_retries_log_one_error(monkeypatch, caplog):
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     attempts = [r for r in caplog.records if 'Error adding key' in r.getMessage()]
     assert len(errors) == 1
-    assert 'add failed after retries' in errors[0].getMessage()
+    assert errors[0].getMessage() == 'Redis add failed after retries: ConnectionError'
     assert len(attempts) == 3
     assert all(r.levelno == logging.WARNING for r in attempts)
 

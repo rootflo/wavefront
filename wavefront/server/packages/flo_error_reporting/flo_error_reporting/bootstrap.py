@@ -158,12 +158,8 @@ def _configure(
         if transport is not None:
             options['transport'] = transport
 
-        # Access lines carry the full request line (query string included) and
-        # the client address; they would become breadcrumbs at INFO.
-        ignore_logger('uvicorn.access')
-        # OTel's own failures (a collector that is down) log at ERROR on every
-        # export attempt: that is a telemetry outage, not an application error.
-        ignore_logger('opentelemetry*')
+        for name in throttle.IGNORED_LOGGERS:
+            ignore_logger(name)
         # Before init, so no event can go out without it.
         sentry_sdk.get_global_scope().set_tag('service', settings.service_name)
         sentry_sdk.init(**options)

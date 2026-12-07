@@ -397,6 +397,24 @@ def test_process_total_is_capped(start_sentry):
     assert len(transport.events) == 3
 
 
+def test_otel_errors_do_not_use_up_the_cap(start_sentry):
+    # A collector outage logs at ERROR on every export; those are never sent,
+    # so they must not crowd out the application errors that are.
+    transport = start_sentry(max_events_per_minute=3)
+    otel = logging.getLogger('opentelemetry.exporter.otlp.proto.http.trace_exporter')
+    for _ in range(10):
+        otel.error('Failed to export batch')
+    logger.error('one')
+    logger.error('two')
+    logger.error('three')
+
+    assert [e['logentry']['message'] for e in transport.events] == [
+        'one',
+        'two',
+        'three',
+    ]
+
+
 def test_framework_exceptions_are_capped_too(start_sentry):
     transport = start_sentry()
     for _ in range(PER_SOURCE_PER_MINUTE + 3):

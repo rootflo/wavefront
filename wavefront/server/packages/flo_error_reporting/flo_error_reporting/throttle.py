@@ -22,6 +22,7 @@ many were dropped since that source's last event.
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import threading
 import time
@@ -31,6 +32,13 @@ PER_SOURCE_PER_MINUTE = 5
 _WINDOW_SECONDS = 60.0
 # Sources are code locations, so the set is bounded; this is a backstop.
 _MAX_SOURCES = 2000
+
+# Loggers the SDK never turns into events (``ignore_logger`` in bootstrap).
+# - uvicorn.access: access lines carry the full request line (query string
+#   included) and the client address; they would become breadcrumbs at INFO.
+# - opentelemetry*: OTel's own failures (a collector that is down) log at ERROR
+#   on every export attempt: a telemetry outage, not an application error.
+IGNORED_LOGGERS = ('uvicorn.access', 'opentelemetry*')
 
 _lock = threading.Lock()
 _active: EventThrottle | None = None
@@ -74,7 +82,9 @@ class LogThrottleFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         throttle = _active
-        if throttle is None:
+        if throttle is None or _is_ignored(record.name):
+            # The SDK drops ignored loggers after this filter runs; counting
+            # them would let an OTel collector outage use up the budget.
             return True
         allowed, dropped = throttle.allow(
             ('log', record.name, record.pathname, record.lineno)
@@ -83,6 +93,10 @@ class LogThrottleFilter(logging.Filter):
             # Non-standard record attributes become the event's `extra`.
             record.sentry_throttled = dropped
         return allowed
+
+
+def _is_ignored(name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in IGNORED_LOGGERS)
 
 
 def configure(per_minute: int) -> None:
