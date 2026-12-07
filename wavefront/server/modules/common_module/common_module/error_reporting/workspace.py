@@ -1,0 +1,37 @@
+"""The Wavefront workspace packages, whose frames Sentry marks as in-app."""
+
+# Top-level package of every workspace member. Frames from these are marked
+# in-app. A test compares this with the wheel packages on disk.
+WORKSPACE_PACKAGES: list[str] = [
+    'agents_module',
+    'api_services_module',
+    'auth_module',
+    'authenticator',
+    'call_processing',
+    'celery_worker',
+    'chatbots_module',
+    'common_module',
+    'datasource',
+    'db_repo_module',
+    'deprecated_api_module',
+    'floconsole',
+    'floware',
+    'flo_cloud',
+    'flo_error_reporting',
+    'flo_lib',
+    'flo_stream',
+    'flo_testing',
+    'flo_utils',
+    'guardrails_module',
+    'inference_app',
+    'knowledge_base_module',
+    'llm_inference_config_module',
+    'mailer',
+    'plugins_module',
+    'product_analysis_module',
+    'rag_ingestion',
+    'tools_module',
+    'triggers_module',
+    'user_management_module',
+    'voice_agents_module',
+]
