@@ -49,7 +49,13 @@ def _list_all_keys(
     return keys
 
 
-def sync_cloud_model(uri: str, *, provider: str, cache_root: Path) -> Path:
+def sync_cloud_model(
+    uri: str,
+    *,
+    provider: str,
+    cache_root: Path,
+    account_url: str | None = None,
+) -> Path:
     """
     Download all objects under a cloud URI prefix into a local cache directory.
 
@@ -59,6 +65,8 @@ def sync_cloud_model(uri: str, *, provider: str, cache_root: Path) -> Path:
         uri: Cloud URI for *provider* (e.g. ``gs://bucket/prefix/`` on GCP).
         provider: Cloud platform passed to CloudStorageManager (gcp, aws, azure).
         cache_root: Parent directory for cached model folders.
+        account_url: Azure storage account URL (``storage.account_url``).
+            Required on Azure; ignored on AWS and GCP.
 
     Returns:
         Path to the local directory containing the synced model files.
@@ -72,7 +80,7 @@ def sync_cloud_model(uri: str, *, provider: str, cache_root: Path) -> Path:
         expected = f'{protocol}://' if protocol else 'the configured cloud platform'
         raise ValueError(f'Model URI must use {expected}; got {uri!r}')
 
-    storage = CloudStorageManager(provider)
+    storage = CloudStorageManager(provider, account_url=account_url)
     bucket_name, prefix = storage.get_bucket_key(uri)
     if prefix and not prefix.endswith('/'):
         prefix = f'{prefix}/'
@@ -117,6 +125,7 @@ def resolve_model_dir(
     cache_root: Path,
     *,
     cloud_provider: str,
+    account_url: str | None = None,
 ) -> Path:
     """
     Resolve a model source to a local directory.
@@ -131,6 +140,7 @@ def resolve_model_dir(
         uri: Cloud URI or local path string.
         cache_root: Parent directory for synced model folders (used for cloud only).
         cloud_provider: Required when *uri* is a cloud URI (``config.cloud.platform``).
+        account_url: Azure storage account URL; see :func:`sync_cloud_model`.
 
     Returns:
         Path to a local directory ready for from_pretrained().
@@ -143,7 +153,12 @@ def resolve_model_dir(
         raise ValueError(f'{name} is required but not set')
 
     if is_cloud_uri(uri, provider=cloud_provider):
-        return sync_cloud_model(uri, provider=cloud_provider, cache_root=cache_root)
+        return sync_cloud_model(
+            uri,
+            provider=cloud_provider,
+            cache_root=cache_root,
+            account_url=account_url,
+        )
 
     local = Path(uri)
     if local.is_dir():
@@ -171,6 +186,7 @@ def sync_embedding_models(
     dino_uri: str,
     cache_dir: str,
     cloud_provider: str,
+    account_url: str | None = None,
 ) -> tuple[Path, Path]:
     """
     Resolve CLIP and DINO model directories from config.
@@ -190,12 +206,14 @@ def sync_embedding_models(
         clip_uri,
         cache_root,
         cloud_provider=cloud_provider,
+        account_url=account_url,
     )
     dino_dir = resolve_model_dir(
         'models.dinov3_vitl16_uri',
         dino_uri,
         cache_root,
         cloud_provider=cloud_provider,
+        account_url=account_url,
     )
     return clip_dir, dino_dir
 
@@ -205,6 +223,7 @@ def sync_text_embedding_model(
     bge_m3_uri: str,
     cache_dir: str,
     cloud_provider: str,
+    account_url: str | None = None,
 ) -> Path:
     """
     Resolve the BGE-M3 model directory from models.bge_m3_uri (cloud URI or
@@ -220,4 +239,5 @@ def sync_text_embedding_model(
         bge_m3_uri,
         _ensure_cache_dir(cache_dir),
         cloud_provider=cloud_provider,
+        account_url=account_url,
     )
