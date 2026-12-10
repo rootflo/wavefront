@@ -1395,8 +1395,8 @@ async def create_dynamic_query(
 async def get_all_dynamic_query_yaml(
     request: Request,
     datasource_id: str,
-    page_number: int = Query(1),
-    page_size: int = Query(50),
+    page_number: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
@@ -1407,12 +1407,6 @@ async def get_all_dynamic_query_yaml(
     result = await dynamic_query_yaml_service.retrive_dynamic_query_yaml(
         page_number, page_size
     )
-
-    if not result['yamls']:
-        return JSONResponse(
-            status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse({'yamls': []}),
-        )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
