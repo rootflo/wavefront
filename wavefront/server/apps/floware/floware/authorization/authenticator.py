@@ -1,24 +1,21 @@
-"""Floware's default authenticator.
-
-Accepts, in this order -- the order the request middleware has always used:
+"""Floware's authenticator: which credentials it accepts, and in what order.
 
 1. passthrough secret (outside production only)
 2. mTLS client certificate (SPIFFE ID), when no token or HMAC headers are sent
 3. HMAC signature, on the HMAC routes, when no Authorization header is sent
 4. a session token
+
+The credential checks themselves are ``authz_module.authn``'s; the session
+token and the HMAC client secrets are ``user_management_module``'s data.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from typing import Optional
+from collections.abc import Awaitable, Callable, Sequence
 
-import jwt
-from auth_module.auth_container import AuthContainer
-from auth_module.services.token_service import TokenService
-from authz_module import AuthenticationError, Principal, PrincipalType
+from authz_module import AuthenticationError, Principal
 from authz_module.authn import (
     XFCC_HEADER,
     bearer_token,
@@ -30,28 +27,21 @@ from authz_module.authn import (
     revoke_secret_access,
     spiffe_namespace_prefixes,
 )
-from authz_module.principal import service_principal, user_principal
+from authz_module.principal import service_principal
 from common_module.log.logger import logger
-from common_module.common_container import CommonContainer
 from common_module.middleware.request_id_middleware import get_current_request_id
-from common_module.security.secret_cipher import SecretCipher
-from db_repo_module.cache.cache_manager import CacheManager
-from db_repo_module.models.auth_secrets import AuthSecrets
-from db_repo_module.models.session import Session
-from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
-from dependency_injector.wiring import Provide, inject
 from fastapi import status
 from starlette.datastructures import Headers
 from starlette.requests import Request
-
+from user_management_module.authorization.hmac_secrets import find_hmac_secret
+from user_management_module.authorization.session import validate_session_token
 from user_management_module.constants.auth import SERVICE_AUTH_ROLE_ID, RootfloHeaders
-from user_management_module.constants.cache import get_session_cache_key
-from user_management_module.user_container import UserContainer
 
 # Always HMAC-authenticated, on top of any routes the app configures.
 BASE_HMAC_APIS = ('/floware/v1/image/analyse',)
 
-TOKEN_EXPIRED = 'Token has expired. Please log in again.'
+HmacSecretLookup = Callable[[str], Awaitable[str | None]]
+SessionValidator = Callable[[Request, str], Awaitable[Principal]]
 
 
 def _request_id(request: Request) -> str:
@@ -185,11 +175,13 @@ def validate_mtls_auth(
 
 
 async def validate_hmac_signature(
-    request: Request,
-    auth_secrets_repository: SQLAlchemyRepository[AuthSecrets],
-    secret_cipher: SecretCipher,
+    request: Request, find_secret: HmacSecretLookup
 ) -> bool:
-    """Validate HMAC signature from request headers."""
+    """Validate HMAC signature from request headers.
+
+    ``find_secret(client_key)`` returns the client's plaintext secret, or None
+    for an unknown key.
+    """
     try:
         client_key = request.headers.get(RootfloHeaders.CLIENT_KEY)
         signature = request.headers.get(RootfloHeaders.SIGNATURE)
@@ -218,8 +210,8 @@ async def validate_hmac_signature(
             )
             return False
 
-        auth_secret = await auth_secrets_repository.find_one(client_key=client_key)
-        if not auth_secret:
+        client_secret = await find_secret(client_key)
+        if client_secret is None:
             logger.warning(
                 # A prefix is enough to tell which client is misconfigured.
                 f'Invalid client_key: {(client_key or "")[:4]}... '
@@ -251,7 +243,6 @@ async def validate_hmac_signature(
                 )
                 return False
 
-        client_secret = await secret_cipher.areveal(auth_secret.client_secret)
         if not hmac_signature_matches(signature, client_secret, nonce, timestamp):
             logger.warning(
                 f'Invalid HMAC signature [Request ID: {_request_id(request)}]'
@@ -269,82 +260,6 @@ async def validate_hmac_signature(
         return False
 
 
-@inject
-async def validate_session_token(
-    request: Request,
-    token: str,
-    token_service: TokenService = Provide[AuthContainer.token_service],
-    session_repository: SQLAlchemyRepository[Session] = Provide[
-        UserContainer.session_repository
-    ],
-    cache_manager: CacheManager = Provide[UserContainer.cache_manager],
-) -> Principal:
-    """The user principal for a session token whose session is still live."""
-    try:
-        decoded = await token_service.decode_token_async(token)
-    except jwt.ExpiredSignatureError as exc:
-        logger.warning(
-            f'ExpiredSignatureError in require_auth middleware: {exc} '
-            f'[Request ID: {_request_id(request)}]'
-        )
-        raise AuthenticationError(TOKEN_EXPIRED)
-    except jwt.InvalidTokenError as exc:
-        # Malformed token, wrong algorithm, issuer or audience: the caller's
-        # mistake, so 401 and a warning, never a 500.
-        logger.warning(
-            f'Invalid token in require_auth middleware: {type(exc).__name__} '
-            f'[Request ID: {_request_id(request)}]'
-        )
-        raise AuthenticationError('Invalid token')
-
-    if 'session_id' not in decoded:
-        logger.warning(
-            f'Invalid token: missing session_id [Request ID: {_request_id(request)}]'
-        )
-        raise AuthenticationError('Invalid token: session not found')
-
-    # Session lookup through the generation-checked cache. A slow or
-    # unreachable Redis falls back to the database (the source of truth)
-    # instead of failing the request, and a fill that raced a logout or
-    # revocation can never bring the session back.
-    session_cache_key = get_session_cache_key(decoded['session_id'])
-
-    async def load_session() -> Optional[str]:
-        session = await session_repository.find_one(id=decoded['session_id'])
-        if not session:
-            return None
-        return json.dumps(
-            {
-                'id': str(session.id),
-                'user_id': str(session.user_id),
-                'device_info': session.device_info,
-            }
-        )
-
-    session_json = await cache_manager.read_through(
-        session_cache_key, load_session, ttl=token_service.token_expiry
-    )
-    try:
-        session_data = json.loads(session_json) if session_json else None
-    except json.JSONDecodeError:
-        session_data = None
-    if not session_data or session_data.get('user_id') != decoded['user_id']:
-        logger.warning(
-            "Invalid session: not found or not this user's "
-            f'[Request ID: {_request_id(request)}]'
-        )
-        raise AuthenticationError('Invalid session')
-
-    return Principal(
-        # The token's own claim, unconverted: handlers have always received
-        # whatever the token carried.
-        id=decoded['user_id'],
-        type=PrincipalType.USER,
-        role_id=decoded['role_id'],
-        session_id=decoded['session_id'],
-    )
-
-
 class FlowareAuthenticator:
     def __init__(
         self,
@@ -353,6 +268,8 @@ class FlowareAuthenticator:
         passthrough_secret: str | None = None,
         hmac_routes: Sequence[str] = (),
         mtls_allowed_namespaces: Sequence[str],
+        find_hmac_secret: HmacSecretLookup = find_hmac_secret,
+        validate_session_token: SessionValidator = validate_session_token,
     ):
         """
         Args:
@@ -363,6 +280,10 @@ class FlowareAuthenticator:
             hmac_routes: Extra routes authenticated by HMAC signature.
             mtls_allowed_namespaces: Namespaces whose SPIFFE identities are
                 accepted for mTLS auth.
+            find_hmac_secret: Looks up an HMAC client's secret; the
+                auth_secrets table by default.
+            validate_session_token: Turns a session token into a principal;
+                floware's sessions by default.
         """
         self.app_env = app_env
         self.passthrough_secret = passthrough_secret
@@ -370,16 +291,10 @@ class FlowareAuthenticator:
         self.mtls_allowed_principal_prefixes = mtls_principal_prefixes(
             mtls_allowed_namespaces
         )
+        self.find_hmac_secret = find_hmac_secret
+        self.validate_session_token = validate_session_token
 
-    @inject
-    async def authenticate(
-        self,
-        request: Request,
-        auth_secrets_repository: SQLAlchemyRepository[AuthSecrets] = Provide[
-            UserContainer.auth_secrets_repository
-        ],
-        secret_cipher: SecretCipher = Provide[CommonContainer.secret_cipher],
-    ) -> Principal | None:
+    async def authenticate(self, request: Request) -> Principal | None:
         # Whether the caller may receive plaintext secrets (?include_secrets=true).
         # Only internal service callers (mTLS, or passthrough outside production).
         revoke_secret_access(request)
@@ -412,9 +327,7 @@ class FlowareAuthenticator:
         if not authorization and matches_any_route(
             request.url.path, self.required_hmac_apis
         ):
-            if not await validate_hmac_signature(
-                request, auth_secrets_repository, secret_cipher
-            ):
+            if not await validate_hmac_signature(request, self.find_hmac_secret):
                 logger.warning(
                     f'HMAC validation failed for {request.url.path} '
                     f'[Request ID: {_request_id(request)}]'
@@ -429,19 +342,4 @@ class FlowareAuthenticator:
             )
             return None
 
-        return await validate_session_token(request, token)
-
-
-__all__ = [
-    'BASE_HMAC_APIS',
-    'FlowareAuthenticator',
-    'is_request_hmac',
-    'matches_any_route',
-    'matches_dynamic_route',
-    'mtls_principal_prefixes',
-    'user_principal',
-    'validate_hmac_signature',
-    'validate_mtls_auth',
-    'validate_passthrough_auth',
-    'validate_session_token',
-]
+        return await self.validate_session_token(request, token)

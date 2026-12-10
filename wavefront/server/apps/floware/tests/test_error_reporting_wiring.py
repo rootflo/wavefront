@@ -22,7 +22,7 @@ from common_module.error_reporting import (
 )
 from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.telemetry import BaggageMiddleware
-from user_management_module.authorization.require_auth import RequireAuthMiddleware
+from floware.authorization import RequireAuthMiddleware
 
 FLOWARE = Path(__file__).resolve().parents[1] / 'floware'
 SENTRY_VARS = (

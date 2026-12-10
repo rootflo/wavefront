@@ -9,7 +9,8 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 # Deliberately light. The harness reaches into db_repo_module, common_module,
-# auth_module and user_management_module, but it imports them lazily inside the
+# auth_module, user_management_module and floware (whose auth middleware
+# build_app mounts), but it imports them lazily inside the
 # fixtures rather than declaring them here: those modules depend on flo-testing
 # from their own dev groups, and declaring the reverse edge would make the
 # workspace graph circular.

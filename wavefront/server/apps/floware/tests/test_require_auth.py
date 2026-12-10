@@ -20,7 +20,7 @@ from flo_cloud._types import FloCipher
 from flo_testing import add_async_cache_methods, add_async_token_methods
 from flo_utils.envelope import EnvelopeCipher
 
-from user_management_module.authorization.require_auth import (
+from floware.authorization import (
     RequireAuthMiddleware,
     is_request_hmac,
     matches_any_route,
@@ -31,7 +31,8 @@ from user_management_module.authorization.require_auth import (
     validate_passthrough_auth,
 )
 from authz_module import AuthenticationError
-from user_management_module.authorization import authenticator as authenticator_module
+from user_management_module.authorization.hmac_secrets import find_hmac_secret
+from user_management_module.authorization.session import validate_session_token
 from user_management_module.constants.auth import RootfloHeaders, SERVICE_AUTH_ROLE_ID
 
 
@@ -54,6 +55,17 @@ def _cipher(enabled: bool) -> SecretCipher:
     return SecretCipher(
         enabled=enabled, envelope_factory=lambda: EnvelopeCipher(FakeKms())
     )
+
+
+def _lookup(repo, cipher: SecretCipher):
+    """The auth_secrets lookup over this repository and cipher."""
+
+    async def find(client_key):
+        return await find_hmac_secret(
+            client_key, auth_secrets_repository=repo, secret_cipher=cipher
+        )
+
+    return find
 
 
 def _signed_hmac_request(secret: str):
@@ -114,7 +126,9 @@ async def test_validate_hmac_signature_accepts_valid_header_nonce(enabled):
     repo.find_one = AsyncMock(return_value=SimpleNamespace(client_secret=stored))
 
     assert (
-        await validate_hmac_signature(_signed_hmac_request(secret), repo, cipher)
+        await validate_hmac_signature(
+            _signed_hmac_request(secret), _lookup(repo, cipher)
+        )
         is True
     )
 
@@ -130,7 +144,7 @@ async def test_validate_hmac_signature_rejects_stored_form_of_the_other_mode():
     )
     assert (
         await validate_hmac_signature(
-            _signed_hmac_request(secret), repo, _cipher(False)
+            _signed_hmac_request(secret), _lookup(repo, _cipher(False))
         )
         is False
     )
@@ -138,7 +152,9 @@ async def test_validate_hmac_signature_rejects_stored_form_of_the_other_mode():
     # Plaintext secret while encryption is on
     repo.find_one = AsyncMock(return_value=SimpleNamespace(client_secret=secret))
     assert (
-        await validate_hmac_signature(_signed_hmac_request(secret), repo, _cipher(True))
+        await validate_hmac_signature(
+            _signed_hmac_request(secret), _lookup(repo, _cipher(True))
+        )
         is False
     )
 
@@ -157,7 +173,9 @@ async def test_validate_hmac_signature_rejects_stale_timestamp():
     request.state = SimpleNamespace(request_id='r1')
     repo = AsyncMock()
 
-    assert await validate_hmac_signature(request, repo, _cipher(False)) is False
+    assert (
+        await validate_hmac_signature(request, _lookup(repo, _cipher(False))) is False
+    )
     repo.find_one.assert_not_called()
 
 
@@ -166,7 +184,10 @@ async def test_validate_hmac_signature_rejects_missing_headers():
     request = MagicMock()
     request.headers = Headers({})
     request.state = SimpleNamespace(request_id='r1')
-    assert await validate_hmac_signature(request, AsyncMock(), _cipher(False)) is False
+    assert (
+        await validate_hmac_signature(request, _lookup(AsyncMock(), _cipher(False)))
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -186,7 +207,10 @@ async def test_validate_hmac_signature_does_not_log_an_unknown_client_key(caplog
     repo.find_one = AsyncMock(return_value=None)
 
     with caplog.at_level(logging.DEBUG):
-        assert await validate_hmac_signature(request, repo, _cipher(False)) is False
+        assert (
+            await validate_hmac_signature(request, _lookup(repo, _cipher(False)))
+            is False
+        )
 
     assert client_key not in caplog.text
     assert f'abcd... ({len(client_key)} chars)' in caplog.text
@@ -449,24 +473,14 @@ def _middleware(
         'session_repository': session_repository or AsyncMock(),
         'cache_manager': cache_manager or add_async_cache_methods(MagicMock()),
     }
-    authenticate = middleware.authenticator.authenticate
-    validate_session_token = authenticator_module.validate_session_token
 
-    async def authenticate_with_deps(request):
-        original = authenticator_module.validate_session_token
-        authenticator_module.validate_session_token = (
-            lambda req, token: validate_session_token(req, token, **session_deps)
-        )
-        try:
-            return await authenticate(
-                request,
-                auth_secrets_repository=auth_secrets_repository or AsyncMock(),
-                secret_cipher=secret_cipher or _cipher(False),
-            )
-        finally:
-            authenticator_module.validate_session_token = original
+    async def validate_session(request, token):
+        return await validate_session_token(request, token, **session_deps)
 
-    middleware.authenticator.authenticate = authenticate_with_deps
+    middleware.authenticator.validate_session_token = validate_session
+    middleware.authenticator.find_hmac_secret = _lookup(
+        auth_secrets_repository or AsyncMock(), secret_cipher or _cipher(False)
+    )
     return middleware
 
 
@@ -682,7 +696,7 @@ async def _must_not_reach_the_route(_req):
 async def test_busy_kms_pool_answers_503(monkeypatch):
     # Retry-After comes from the configured queue wait, not from the exception.
     monkeypatch.setattr(
-        'user_management_module.authorization.require_auth.retry_after_seconds',
+        'floware.authorization.middleware.retry_after_seconds',
         lambda: 10,
     )
     deps = _jwt_deps()
