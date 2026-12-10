@@ -5,6 +5,7 @@ import BulkUploadDialog, { MAX_BULK_UPLOAD_FILES } from '@app/components/BulkUpl
 import { EmptyStateCard } from '@app/components/EmptyCard';
 import { ErrorBanner } from '@app/components/Banner';
 import { Button } from '@wavefront/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@wavefront/ui/table';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { useNotifyStore } from '@app/store';
@@ -14,6 +15,8 @@ import { useMemo, useState } from 'react';
 import { getDynamicQueryIdFromFileName, parseUploadedDynamicQuery } from './dynamic-query-utils';
 
 type QueryCrudAction = 'view' | 'edit' | 'create' | 'delete' | 'execute';
+
+const PAGE_SIZES = [10, 25, 50];
 
 const DynamicQueries = ({
   dynamicQueries,
@@ -41,6 +44,8 @@ const DynamicQueries = ({
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [bulkError, setBulkError] = useState('');
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
+  const [page, setPage] = useState(0);
   const { notifySuccess, notifyError } = useNotifyStore();
 
   const filteredQueries = useMemo(() => {
@@ -51,6 +56,18 @@ const DynamicQueries = ({
       return query.version.toLowerCase().includes(term) || query.file.toLowerCase().includes(term) || id.includes(term);
     });
   }, [dynamicQueries, searchTerm]);
+
+  // Paged here, not by the API: search and the bulk dialogs need every query.
+  const pageCount = Math.max(1, Math.ceil(filteredQueries.length / pageSize));
+  // Clamped so deleting the last query on the last page doesn't leave an empty page.
+  const currentPage = Math.min(page, pageCount - 1);
+  const firstShown = currentPage * pageSize;
+  const pageQueries = filteredQueries.slice(firstShown, firstShown + pageSize);
+
+  const handleSearchChange = (value: string) => {
+    setSearchTerm(value);
+    setPage(0);
+  };
 
   const setOnly = (key: QueryCrudAction, filePath: string) => {
     setQueryCrud({
@@ -86,7 +103,7 @@ const DynamicQueries = ({
     <div className="flex h-full min-h-0 flex-col overflow-hidden max-md:overflow-y-auto">
       <ListHeader
         className="md:justify-end"
-        search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search queries' }}
+        search={{ value: searchTerm, onChange: handleSearchChange, placeholder: 'Search queries' }}
         secondary={[
           {
             label: 'Download',
@@ -113,67 +130,111 @@ const DynamicQueries = ({
           />
         </div>
       ) : (
-        <div className="frost-table-panel ring-frost-border min-h-0 flex-1 overflow-auto rounded-xl border ring-1 max-md:flex-none">
-          <Table cards>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Version</TableHead>
-                <TableHead>ID</TableHead>
-                <TableHead>File</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredQueries.map((query) => {
-                const queryId = getDynamicQueryIdFromFileName(query.file);
-                return (
-                  <TableRow
-                    key={query.full_path}
-                    className="cursor-pointer"
-                    onClick={() => setOnly('view', query.file)}
-                  >
-                    <TableCell className="whitespace-nowrap">{query.version}</TableCell>
-                    <TableCell className="max-w-[240px]" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center gap-1">
-                        <span className="truncate font-mono text-xs" title={queryId}>
-                          {queryId}
-                        </span>
-                        <Button variant="ghost" size="sm" title="Copy ID" onClick={() => void handleCopyId(queryId)}>
-                          <Copy className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-[360px] truncate" title={query.file}>
-                      {query.file}
-                    </TableCell>
-                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-2">
-                        <Button variant="outline" size="sm" onClick={() => setOnly('execute', query.file)}>
-                          Execute
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Download"
-                          loading={downloadingFile === query.file}
-                          onClick={() => void handleDownload(query)}
-                        >
-                          <Download className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="sm" title="Edit" onClick={() => setOnly('edit', query.file)}>
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="sm" title="Delete" onClick={() => setOnly('delete', query.file)}>
-                          <Trash2 className="h-4 w-4 text-red-600" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
+        <>
+          <div className="frost-table-panel ring-frost-border min-h-0 flex-1 overflow-auto rounded-xl border ring-1 max-md:flex-none">
+            <Table cards>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Version</TableHead>
+                  <TableHead>ID</TableHead>
+                  <TableHead>File</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pageQueries.map((query) => {
+                  const queryId = getDynamicQueryIdFromFileName(query.file);
+                  return (
+                    <TableRow
+                      key={query.full_path}
+                      className="cursor-pointer"
+                      onClick={() => setOnly('view', query.file)}
+                    >
+                      <TableCell className="whitespace-nowrap">{query.version}</TableCell>
+                      <TableCell className="max-w-[240px]" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-1">
+                          <span className="truncate font-mono text-xs" title={queryId}>
+                            {queryId}
+                          </span>
+                          <Button variant="ghost" size="sm" title="Copy ID" onClick={() => void handleCopyId(queryId)}>
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-[360px] truncate" title={query.file}>
+                        {query.file}
+                      </TableCell>
+                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-2">
+                          <Button variant="outline" size="sm" onClick={() => setOnly('execute', query.file)}>
+                            Execute
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Download"
+                            loading={downloadingFile === query.file}
+                            onClick={() => void handleDownload(query)}
+                          >
+                            <Download className="h-4 w-4" />
+                          </Button>
+                          <Button variant="ghost" size="sm" title="Edit" onClick={() => setOnly('edit', query.file)}>
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Delete"
+                            onClick={() => setOnly('delete', query.file)}
+                          >
+                            <Trash2 className="h-4 w-4 text-red-600" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="frost-text-muted flex shrink-0 flex-wrap items-center justify-between gap-3 pt-3 text-sm">
+            <span className="tabular-nums">
+              {firstShown + 1}–{firstShown + pageQueries.length} of {filteredQueries.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <Select
+                value={String(pageSize)}
+                onValueChange={(value) => {
+                  setPageSize(Number(value));
+                  setPage(0);
+                }}
+              >
+                <SelectTrigger className="h-8 w-auto gap-1.5 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PAGE_SIZES.map((size) => (
+                    <SelectItem key={size} value={String(size)}>
+                      {size} per page
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={currentPage >= pageCount - 1}
+                onClick={() => setPage(currentPage + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        </>
       )}
 
       <BulkDownloadDialog
