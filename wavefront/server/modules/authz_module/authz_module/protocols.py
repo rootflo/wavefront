@@ -89,7 +89,8 @@ class RowAccess:
     """Which rows of a datasource a principal may read.
 
     Either every row (``unrestricted``), or only the rows that match every
-    filter. Neither means no rows at all: callers refuse the query.
+    filter. No filters, or a filter with no values, means no rows at all:
+    callers refuse the query.
     """
 
     unrestricted: bool = False
@@ -105,7 +106,10 @@ class RowAccess:
 
     @property
     def denied(self) -> bool:
-        return not self.unrestricted and not self.filters
+        # Filters all apply, so one that allows no value allows no row.
+        if self.unrestricted:
+            return False
+        return not self.filters or any(not f.values for f in self.filters)
 
 
 @dataclass(frozen=True)

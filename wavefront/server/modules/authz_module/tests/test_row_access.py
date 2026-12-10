@@ -81,6 +81,12 @@ async def test_no_filters_means_no_rows():
     assert (await access(Authorizer())).denied
 
 
+async def test_a_filter_with_no_values_means_no_rows():
+    result = await access(Authorizer(filters=[REGION, RowFilter('branch', ())]))
+    assert result.denied
+    assert not RowAccess(unrestricted=True, filters=(RowFilter('x', ()),)).denied
+
+
 async def test_base_authorizer_grants_no_rows():
     assert await BaseAuthorizer().row_filters(ALICE, DATASOURCE, None) == []
 
