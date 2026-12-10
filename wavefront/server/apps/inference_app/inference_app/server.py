@@ -14,6 +14,11 @@ import uvicorn
 # ruff: noqa: E402
 load_dotenv()
 
+from common_module.error_reporting import (
+    ErrorReportingSettings,
+    configure_error_reporting,
+    shutdown_error_reporting,
+)
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
 
@@ -26,11 +31,25 @@ config = application_container.config()
 runtime = application_container.common.runtime_settings()
 environment = runtime.app_env
 
+# Sentry, errors only. Started before the app is built so the FastAPI
+# integration sees it; off while [sentry] dsn is empty.
+configure_error_reporting(
+    ErrorReportingSettings.from_config(
+        config, default_service_name=config['env_config']['app_name']
+    ),
+    frameworks=('fastapi',),
+)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    start_models(application_container)
-    yield
+    try:
+        start_models(application_container)
+        yield
+    finally:
+        # Sends pending Sentry events, waiting up to 2s. Blocking is fine here:
+        # serving has stopped (or never started, if model loading failed).
+        shutdown_error_reporting()
 
 
 # The interactive docs and the OpenAPI schema are off everywhere except dev,

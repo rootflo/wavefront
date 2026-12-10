@@ -70,10 +70,10 @@ class ConsoleAuthenticator:
         try:
             decoded = await token_service.decode_token_async(token)
         except ValueError as e:
-            logger.error(f'Token validation error: {e}')
+            logger.warning(f'Token validation error: {e}')
             raise AuthenticationError('Invalid token format')
         except jwt.ExpiredSignatureError as exc:
-            logger.error(f'ExpiredSignatureError in require_auth middleware: {exc}')
+            logger.warning(f'ExpiredSignatureError in require_auth middleware: {exc}')
             raise AuthenticationError(TOKEN_EXPIRED)
         except jwt.InvalidTokenError as exc:
             # Malformed token, wrong algorithm, issuer or audience: the caller's
@@ -84,20 +84,20 @@ class ConsoleAuthenticator:
             raise AuthenticationError('Invalid token')
 
         if 'session_id' not in decoded:
-            logger.error('Invalid token: missing session_id')
+            logger.warning('Invalid token: missing session_id')
             raise AuthenticationError('Invalid token: session not found')
 
         if 'role_id' not in decoded or decoded['role_id'] != AUTH_ROLE_ID:
-            logger.error('Invalid token: Not the console user')
+            logger.warning('Invalid token: Not the console user')
             raise AuthenticationError('Invalid token: Not the console user')
 
         session = await session_repository.find_one(id=decoded['session_id'])
         if not session:
-            logger.error('Invalid session: session not found in database')
+            logger.warning('Invalid session: session not found in database')
             raise AuthenticationError('Invalid session')
 
         if str(session.user_id) != decoded['user_id']:
-            logger.error('Invalid session: session does not belong to user')
+            logger.warning('Invalid session: session does not belong to user')
             raise AuthenticationError('Invalid session')
 
         return Principal(
@@ -185,7 +185,7 @@ class RequireAuthMiddleware(AuthzMiddleware):
                 headers={'Retry-After': str(retry_after_seconds())},
             )
         except jwt.ExpiredSignatureError as exc:
-            logger.error(f'ExpiredSignatureError in require_auth middleware: {exc}')
+            logger.warning(f'ExpiredSignatureError in require_auth middleware: {exc}')
             return render_error(status.HTTP_401_UNAUTHORIZED, TOKEN_EXPIRED)
         except jwt.InvalidTokenError as exc:
             logger.warning(

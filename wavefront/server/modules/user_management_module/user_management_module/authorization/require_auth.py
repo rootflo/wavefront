@@ -148,7 +148,7 @@ class RequireAuthMiddleware(AuthzMiddleware):
             )
         except jwt.ExpiredSignatureError as exc:
             request_id = getattr(request.state, 'request_id', get_current_request_id())
-            logger.error(
+            logger.warning(
                 f'ExpiredSignatureError in require_auth middleware: {exc} '
                 f'[Request ID: {request_id}]'
             )

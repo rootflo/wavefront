@@ -251,6 +251,9 @@ class DatasourceAuditService:
                     occurred_at=occurred_at,
                     batch_id=batch_id,
                     records=records,
+                    # Stored meta drops these as duplicates of `changes`; the feed
+                    # needs them back for any table whose `changes` it trims.
+                    patches=[entry.meta.get('patch') for entry in recordable],
                 )
             )
 
@@ -281,6 +284,7 @@ class DatasourceAuditService:
         occurred_at: datetime,
         batch_id: uuid.UUID,
         records: List[DatasourceAuditLog],
+        patches: Sequence[Optional[Dict[str, Any]]],
     ) -> Optional[Tuple[str, Dict[str, Any]]]:
         """Build the feed payload, or None if there is nothing to publish.
 
@@ -301,6 +305,7 @@ class DatasourceAuditService:
                 occurred_at=occurred_at,
                 batch_id=batch_id,
                 records=records,
+                patches=patches,
             )
         except Exception as e:
             logger.error(f'Failed to build datasource change notification: {e}')
@@ -327,6 +332,10 @@ class DatasourceAuditService:
         audit_filter, filter_truncated = self._clip_filter(entry.filter)
 
         meta = dict(entry.meta)
+        # The stored rows already show the patched values; keep the patch only
+        # when no row was stored to show them.
+        if changes and changes.get('rows'):
+            meta.pop('patch', None)
         if truncation_reason:
             meta['truncation_reason'] = truncation_reason
         if filter_truncated:

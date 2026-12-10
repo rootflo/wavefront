@@ -31,6 +31,10 @@ class DatabaseClient:
             pool_timeout=int(db_config.pool_timeout),
             pool_recycle=int(db_config.pool_recycle),
             pool_pre_ping=True,
+            # Keep bound values (emails, tokens, document text) out of
+            # StatementError messages, which reach logs and Sentry. Scrubbing
+            # catches known patterns only; this keeps them out altogether.
+            hide_parameters=True,
         )
         self.session: async_sessionmaker[AsyncSession] = async_sessionmaker(
             autocommit=False, bind=self._engine

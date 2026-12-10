@@ -1134,7 +1134,7 @@ async def update_rows_json(
     it in the body spares the caller from URL-encoding the quotes and spaces in
     `id eq '...'`.
 
-    Currently only Postgres supports this; other datasource types return 501.
+    Supported on Postgres, BigQuery, Redshift and MSSQL; file storage datasources are rejected.
     """
     if not update_rows_json_payload.filter.strip():
         return JSONResponse(
