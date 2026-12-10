@@ -10,11 +10,8 @@ Accepts, in this order -- the order the request middleware has always used:
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import re
-import time
 from collections.abc import Sequence
 from typing import Optional
 
@@ -22,6 +19,17 @@ import jwt
 from auth_module.auth_container import AuthContainer
 from auth_module.services.token_service import TokenService
 from authz_module import AuthenticationError, Principal, PrincipalType
+from authz_module.authn import (
+    XFCC_HEADER,
+    bearer_token,
+    grant_secret_access,
+    hmac_signature_matches,
+    hmac_timestamp_is_fresh,
+    passthrough_matches,
+    peer_spiffe_id,
+    revoke_secret_access,
+    spiffe_namespace_prefixes,
+)
 from authz_module.principal import service_principal, user_principal
 from common_module.log.logger import logger
 from common_module.common_container import CommonContainer
@@ -52,7 +60,7 @@ def _request_id(request: Request) -> str:
 
 def mtls_principal_prefixes(namespaces: Sequence[str]) -> tuple[str, ...]:
     """SPIFFE ID prefixes a caller in one of ``namespaces`` presents."""
-    return tuple(f'spiffe://cluster.local/ns/{namespace}' for namespace in namespaces)
+    return spiffe_namespace_prefixes(namespaces)
 
 
 def matches_dynamic_route(path: str, route_pattern: str) -> bool:
@@ -135,7 +143,7 @@ def validate_passthrough_auth(
             'passthrough is not configured', status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
-    if passthrough != passthrough_secret:
+    if not passthrough_matches(passthrough, passthrough_secret):
         logger.warning(
             f'Invalid passthrough secret provided [Request ID: {_request_id(request)}]'
         )
@@ -147,35 +155,17 @@ def validate_passthrough_auth(
 def validate_mtls_auth(
     request: Request, allowed_principal_prefixes: tuple[str, ...]
 ) -> Principal | None:
-    """The service principal for an allowed SPIFFE ID in X-Forwarded-Client-Cert."""
-    try:
-        xfcc = request.headers.get('X-Forwarded-Client-Cert')
-        if not xfcc:
-            return None
+    """The service principal for an allowed SPIFFE ID in X-Forwarded-Client-Cert.
 
-        # Extract SPIFFE ID from URI field or use the whole header if it's a SPIFFE ID.
-        # The sidecar appends the peer it authenticated as the last entry; earlier
-        # entries arrived as request headers and can be forged.
-        spiffe_id = None
-        uris = re.findall(r'URI=(spiffe://[^;,"]+)', xfcc)
-        if uris:
-            spiffe_id = uris[-1]
-        elif xfcc.startswith('spiffe://'):
-            spiffe_id = xfcc
+    Only the peer the sidecar appended (the header's last element) counts; see
+    ``authz_module.authn.mtls``.
+    """
+    xfcc = request.headers.get(XFCC_HEADER)
+    if not xfcc:
+        return None
 
-        if spiffe_id:
-            if not spiffe_id.startswith(
-                tuple(f'{prefix}/' for prefix in allowed_principal_prefixes)
-            ):
-                logger.warning(f'Invalid mTLS authentication. Principal: {spiffe_id}')
-                return None
-
-            logger.info(
-                f'Valid mTLS authentication. Principal: {spiffe_id} '
-                f'[Request ID: {_request_id(request)}]'
-            )
-            return mtls_principal(spiffe_id)
-
+    spiffe_id = peer_spiffe_id(xfcc)
+    if spiffe_id is None:
         # Not the raw header: it carries the client certificate's identity.
         logger.warning(
             f'mTLS header present but no valid principal found '
@@ -183,12 +173,15 @@ def validate_mtls_auth(
         )
         return None
 
-    except Exception as e:
-        logger.error(
-            f'Error validating mTLS authentication: {str(e)} '
-            f'[Request ID: {_request_id(request)}]'
-        )
+    if not spiffe_id.startswith(allowed_principal_prefixes):
+        logger.warning(f'Invalid mTLS authentication. Principal: {spiffe_id}')
         return None
+
+    logger.info(
+        f'Valid mTLS authentication. Principal: {spiffe_id} '
+        f'[Request ID: {_request_id(request)}]'
+    )
+    return mtls_principal(spiffe_id)
 
 
 async def validate_hmac_signature(
@@ -212,12 +205,10 @@ async def validate_hmac_signature(
 
         # Validate timestamp to prevent replay attacks (5 minute window)
         try:
-            request_timestamp = int(timestamp)
-            current_timestamp = int(time.time())
-            if abs(current_timestamp - request_timestamp) > 300:
+            if not hmac_timestamp_is_fresh(timestamp):
                 logger.warning(
-                    f'Request timestamp too old or in future: {timestamp}, '
-                    f'current: {current_timestamp} [Request ID: {_request_id(request)}]'
+                    f'Request timestamp too old or in future: {timestamp} '
+                    f'[Request ID: {_request_id(request)}]'
                 )
                 return False
         except ValueError:
@@ -260,15 +251,8 @@ async def validate_hmac_signature(
                 )
                 return False
 
-        message_to_sign = f'{nonce}:{timestamp}'
         client_secret = await secret_cipher.areveal(auth_secret.client_secret)
-        expected_signature = hmac.new(
-            client_secret.encode('utf-8'),
-            message_to_sign.encode('utf-8'),
-            hashlib.sha256,
-        ).hexdigest()
-
-        if not hmac.compare_digest(signature, expected_signature):
+        if not hmac_signature_matches(signature, client_secret, nonce, timestamp):
             logger.warning(
                 f'Invalid HMAC signature [Request ID: {_request_id(request)}]'
             )
@@ -398,22 +382,20 @@ class FlowareAuthenticator:
     ) -> Principal | None:
         # Whether the caller may receive plaintext secrets (?include_secrets=true).
         # Only internal service callers (mTLS, or passthrough outside production).
-        request.state.secret_access = False
+        revoke_secret_access(request)
 
         authorization = request.headers.get('Authorization')
-        token = None
-        if authorization and authorization.startswith('Bearer '):
-            token = authorization.split(' ')[1]
+        token = bearer_token(request.headers)
 
         if self.app_env != 'production' and request.headers.get(
             RootfloHeaders.PASSTHROUGH
         ):
             principal = validate_passthrough_auth(request, self.passthrough_secret)
-            request.state.secret_access = True
+            grant_secret_access(request)
             return principal
 
         # mTLS only when the caller presents neither a token nor HMAC headers.
-        mtls_header = request.headers.get('X-Forwarded-Client-Cert')
+        mtls_header = request.headers.get(XFCC_HEADER)
         if mtls_header and not token and not is_request_hmac(request.headers):
             logger.info('mTLS authentication attempt')
             principal = validate_mtls_auth(
@@ -424,7 +406,7 @@ class FlowareAuthenticator:
                 raise AuthenticationError(
                     'Invalid mTLS authentication', status.HTTP_403_FORBIDDEN
                 )
-            request.state.secret_access = True
+            grant_secret_access(request)
             return principal
 
         if not authorization and matches_any_route(

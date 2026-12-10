@@ -1,11 +1,5 @@
-from fastapi import HTTPException, Request, status
+"""Moved to ``authz_module.authn``; kept so existing imports keep working."""
 
+from authz_module.authn.secret_access import require_secret_access
 
-def require_secret_access(request: Request) -> None:
-    """Allow plaintext secrets only for callers the auth middleware marked as
-    internal services (mTLS, or passthrough outside production)."""
-    if not getattr(request.state, 'secret_access', False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail='Secrets are only returned to internal services',
-        )
+__all__ = ['require_secret_access']

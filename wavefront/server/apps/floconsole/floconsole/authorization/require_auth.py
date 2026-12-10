@@ -18,6 +18,7 @@ from authz_module import (
     install,
     load_provider,
 )
+from authz_module.authn import bearer_token
 from authz_module.default import DefaultAuthorizer
 from authz_module.middleware import AuthzMiddleware
 from common_module.blocking_io import BlockingPoolBusyError, retry_after_seconds
@@ -60,10 +61,7 @@ class ConsoleAuthenticator:
             ApplicationContainer.session_repository
         ],
     ) -> Principal | None:
-        authorization = request.headers.get('Authorization')
-        token = None
-        if authorization and authorization.startswith('Bearer '):
-            token = authorization.split(' ')[1]
+        token = bearer_token(request.headers)
         if token is None:
             return None
 

@@ -305,7 +305,7 @@ class TestRequireAuthMiddlewareConfig:
         )
 
         assert middleware.mtls_allowed_principal_prefixes == (
-            'spiffe://cluster.local/ns/team-a',
+            'spiffe://cluster.local/ns/team-a/',
         )
 
     def test_instances_do_not_share_settings(self):
@@ -355,12 +355,31 @@ def test_validate_mtls_auth_ignores_a_spoofed_first_xfcc_entry():
     assert validate_mtls_auth(request, CLIENT_APPS_PREFIXES) is None
 
 
-def test_validate_mtls_auth_accepts_a_bare_spiffe_header():
+def test_validate_mtls_auth_rejects_a_bare_spiffe_header():
+    # The sidecar always appends a key=value element; a bare ID is not one.
     request = _xfcc_request('spiffe://cluster.local/ns/client-applications/sa/app')
 
-    principal = validate_mtls_auth(request, CLIENT_APPS_PREFIXES)
-    assert principal is not None
-    assert principal.user_id == 'service'
+    assert validate_mtls_auth(request, CLIENT_APPS_PREFIXES) is None
+
+
+def test_validate_mtls_auth_ignores_a_forged_entry_when_the_last_has_no_uri():
+    # The forged identity is the only URI in the header, but it is not in the
+    # sidecar's (last) element, so it must not be taken as the caller.
+    request = _xfcc_request(
+        'URI=spiffe://cluster.local/ns/client-applications/sa/forged,'
+        'By=spiffe://cluster.local/ns/floware/sa/floware;Hash=abc'
+    )
+
+    assert validate_mtls_auth(request, CLIENT_APPS_PREFIXES) is None
+
+
+def test_validate_mtls_auth_ignores_a_uri_inside_a_quoted_subject():
+    request = _xfcc_request(
+        'By=spiffe://cluster.local/ns/floware/sa/floware;'
+        'Subject="CN=x,URI=spiffe://cluster.local/ns/client-applications/sa/forged"'
+    )
+
+    assert validate_mtls_auth(request, CLIENT_APPS_PREFIXES) is None
 
 
 @pytest.mark.parametrize(
