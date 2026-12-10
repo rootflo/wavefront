@@ -10,6 +10,7 @@ from user_management_module.utils import user_utils
 from datasource import PostgresConfig
 from datasource.executor import DatasourceBusyError
 from datasource.types import DataSourceType
+from db_repo_module.models.resource import Resource
 
 from common_module.response_formatter import ResponseFormatter
 from plugins_module.controllers import datasource_controller
@@ -67,7 +68,6 @@ async def _execute(cache_manager):
         dynamic_query_params=None,
         response_formatter=ResponseFormatter(),
         dynamic_query_yaml_service=query_service,
-        user_service=MagicMock(),
         cache_manager=cache_manager,
         force_fetch=1,
     )
@@ -111,7 +111,6 @@ async def _export(cache_manager, query_service=None):
         dynamic_query_params=None,
         response_formatter=ResponseFormatter(),
         dynamic_query_yaml_service=query_service,
-        user_service=MagicMock(),
         cloud_storage_manager=MagicMock(),
         config={'storage': {'application_bucket': 'bucket'}},
         cache_manager=cache_manager,
@@ -157,3 +156,48 @@ async def test_busy_yaml_lookup_gives_the_rate_limit_slot_back(plugin):
         await _export(cache_manager, query_service)
 
     cache_manager.remove.assert_called_once_with('dynamic_query_export_rate:u')
+
+
+def _data(key: str, value: str) -> Resource:
+    return Resource(key=key, value=value, scope='data')
+
+
+@pytest.fixture
+def non_admin(plugin):
+    """The caller is no admin; their DATA resources come from ``resources``."""
+    resources = []
+    with (
+        patch.object(user_utils, 'check_is_admin', AsyncMock(return_value=False)),
+        patch.object(
+            legacy_resolver, '_data_resources', AsyncMock(return_value=resources)
+        ),
+    ):
+        yield resources
+
+
+@pytest.mark.asyncio
+async def test_non_admin_queries_run_with_their_row_filter(plugin, non_admin):
+    non_admin += [
+        _data('region', 'north'),
+        _data('branch', 'b1'),
+        _data('region', 'south'),
+    ]
+    plugin.execute_dynamic_query = AsyncMock(return_value={'a': OK})
+
+    response = await _execute(MagicMock())
+
+    assert response.status_code == 200
+    rls_filter = plugin.execute_dynamic_query.await_args.args[1]
+    assert rls_filter == (
+        "(region eq 'north')$or(region eq 'south') $and (branch eq 'b1')"
+    )
+
+
+@pytest.mark.asyncio
+async def test_non_admin_without_data_resources_is_refused(plugin, non_admin):
+    plugin.execute_dynamic_query = AsyncMock(return_value={'a': OK})
+
+    response = await _execute(MagicMock())
+
+    assert response.status_code == 403
+    plugin.execute_dynamic_query.assert_not_called()

@@ -26,11 +26,11 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-03T07:47:42.333209Z"
+exclude-newer = "2026-12-03T11:38:25.925172Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
-flo-ai = { timestamp = "2026-12-10T07:47:42.333472Z", span = "PT0S" }
+flo-ai = { timestamp = "2026-12-10T11:38:25.925188Z", span = "PT0S" }
 
 [manifest]
 members = [
@@ -5128,13 +5128,13 @@ dependencies = [
     { name = "flo-cloud" },
     { name = "flo-lib" },
     { name = "mailer" },
-    { name = "user-management-module" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "user-management-module" },
 ]
 
 [package.metadata]
@@ -5149,13 +5149,13 @@ requires-dist = [
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "mailer", editable = "plugins/mailer" },
-    { name = "user-management-module", editable = "modules/user_management_module" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=9.0.3,<10.0.0" },
     { name = "pytest-asyncio", specifier = ">=1.0.0,<2.0.0" },
+    { name = "user-management-module", editable = "modules/user_management_module" },
 ]
 
 [[package]]

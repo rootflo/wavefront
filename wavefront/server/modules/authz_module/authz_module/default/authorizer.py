@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, Sequence
 
 from authz_module.actions import get_action
 from authz_module.context import RequestContext
 from authz_module.legacy import LegacyRule
 from authz_module.principal import Principal
-from authz_module.protocols import BaseAuthorizer, Decision
+from authz_module.protocols import BaseAuthorizer, Decision, RowFilter
 from authz_module.resource import ResourceRef
 
 
@@ -29,6 +29,12 @@ class LegacyResolver(Protocol):
 
     def flag_enabled(self, flag: str) -> bool: ...
 
+    async def row_filters(
+        self, principal: Principal, datasource: ResourceRef
+    ) -> Sequence[RowFilter]:
+        """The rows of ``datasource`` the principal may read; none when empty."""
+        ...
+
 
 class DenyingResolver:
     """A resolver that answers no to everything."""
@@ -48,6 +54,9 @@ class DenyingResolver:
     def flag_enabled(self, flag):
         return False
 
+    async def row_filters(self, principal, datasource):
+        return []
+
 
 class DefaultAuthorizer(BaseAuthorizer):
     def __init__(self, resolver: LegacyResolver):
@@ -65,6 +74,16 @@ class DefaultAuthorizer(BaseAuthorizer):
         # No reason on a denial: the route's own message (the one its inline
         # check used to return) is what callers have always seen.
         return Decision(allowed)
+
+    async def row_filters(
+        self,
+        principal: Principal,
+        datasource: ResourceRef,
+        ctx: RequestContext,
+    ) -> list[RowFilter]:
+        if principal.is_anonymous:
+            return []
+        return list(await self.resolver.row_filters(principal, datasource))
 
     async def evaluate(
         self,

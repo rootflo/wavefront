@@ -25,6 +25,7 @@ from authz_module.protocols import (
     AuthenticationError,
     Decision,
     DecisionEvent,
+    RowAccess,
 )
 from authz_module.provider import provider_for
 from authz_module.resource import ResourceRef, ResourceResolver, resource_type_of
@@ -153,6 +154,22 @@ async def ensure_allowed(
     decision = await decide(principal_of(conn), action, resource, conn=conn)
     if not decision.allowed:
         raise AccessDenied(decision, action)
+
+
+async def row_access(
+    conn: HTTPConnection, datasource: ResourceRef, *, unrestricted_action: str
+) -> RowAccess:
+    """Which rows of ``datasource`` the request's principal may read.
+
+    Every row when they may perform ``unrestricted_action``; otherwise the rows
+    the provider's filters allow, which may be none (``RowAccess.denied``).
+    """
+    if await is_allowed(conn, unrestricted_action, datasource):
+        return RowAccess.all_rows()
+    filters = await provider_for(conn).authorizer.row_filters(
+        principal_of(conn), datasource, RequestContext.from_connection(conn)
+    )
+    return RowAccess.only(filters)
 
 
 async def _enforce(conn: HTTPConnection, declaration: RouteAuthz) -> Principal:

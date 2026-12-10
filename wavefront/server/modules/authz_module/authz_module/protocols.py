@@ -77,6 +77,38 @@ class DataQuery:
 
 
 @dataclass(frozen=True)
+class RowFilter:
+    """Rows whose ``field`` equals one of ``values``."""
+
+    field: str
+    values: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RowAccess:
+    """Which rows of a datasource a principal may read.
+
+    Either every row (``unrestricted``), or only the rows that match every
+    filter. Neither means no rows at all: callers refuse the query.
+    """
+
+    unrestricted: bool = False
+    filters: tuple[RowFilter, ...] = ()
+
+    @classmethod
+    def all_rows(cls) -> 'RowAccess':
+        return cls(unrestricted=True)
+
+    @classmethod
+    def only(cls, filters: Sequence[RowFilter]) -> 'RowAccess':
+        return cls(filters=tuple(filters))
+
+    @property
+    def denied(self) -> bool:
+        return not self.unrestricted and not self.filters
+
+
+@dataclass(frozen=True)
 class DecisionEvent:
     principal: Principal
     action: str
@@ -125,11 +157,25 @@ class Authorizer(Protocol):
         self, principal: Principal, query: DataQuery, ctx: RequestContext
     ) -> DataQuery: ...
 
+    async def row_filters(
+        self, principal: Principal, datasource: ResourceRef, ctx: RequestContext
+    ) -> Sequence[RowFilter]:
+        """The filters that limit which rows of ``datasource`` the principal reads.
+
+        Asked only when the principal may not read every row. An empty answer
+        means no rows.
+        """
+        ...
+
     async def record(self, event: DecisionEvent) -> None: ...
 
 
 class BaseAuthorizer:
-    """Hook defaults: allow everything, change nothing, record nothing."""
+    """Hook defaults: allow everything, change nothing, record nothing.
+
+    Row filters are the exception: none by default, so a principal who may not
+    read every row reads none until the provider says otherwise.
+    """
 
     async def authorize(self, principal, action, resource, ctx) -> Decision:
         raise NotImplementedError
@@ -142,6 +188,9 @@ class BaseAuthorizer:
 
     async def before_query(self, principal, query, ctx) -> DataQuery:
         return query
+
+    async def row_filters(self, principal, datasource, ctx) -> list[RowFilter]:
+        return []
 
     async def record(self, event: DecisionEvent) -> None:
         return None
