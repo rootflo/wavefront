@@ -6,6 +6,7 @@ WORKSPACE_PACKAGES: list[str] = [
     'agents_module',
     'api_services_module',
     'auth_module',
+    'authz_module',
     'authenticator',
     'call_processing',
     'celery_worker',

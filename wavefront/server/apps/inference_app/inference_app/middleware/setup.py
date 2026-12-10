@@ -7,6 +7,7 @@ from starlette.middleware import _MiddlewareFactory
 
 from common_module.error_reporting import ErrorReportingContextMiddleware
 from common_module.middleware.request_id_middleware import RequestIdMiddleware
+from inference_app.authorization import InferenceAuthMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
 
 
@@ -20,6 +21,7 @@ def add_middlewares(
     # Order matters: last added runs first on incoming requests.
     # Innermost, so the request id is already set when it tags Sentry events.
     app.add_middleware(_middleware(ErrorReportingContextMiddleware))
+    app.add_middleware(_middleware(InferenceAuthMiddleware))
     app.add_middleware(_middleware(RequestIdMiddleware))
     # Strict default-src 'none' CSP plus the rest of the security headers; /docs
     # and /redoc get their own relaxed policy when APP_ENV=dev.

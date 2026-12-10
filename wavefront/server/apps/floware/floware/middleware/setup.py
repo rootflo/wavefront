@@ -31,7 +31,7 @@ def add_middlewares(
     #     -> ErrorReportingContext -> Baggage
     # BaggageMiddleware and ErrorReportingContextMiddleware are added first
     # (innermost) so they run after RequireAuthMiddleware has set
-    # request.state.session and RequestIdMiddleware has set the request-id
+    # request.state.principal and RequestIdMiddleware has set the request-id
     # context var.
     app.add_middleware(_middleware(BaggageMiddleware))
     app.add_middleware(_middleware(ErrorReportingContextMiddleware))
