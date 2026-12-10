@@ -7,6 +7,7 @@ from ..executor import (
     run_blocking_batch,
 )
 from ..types import DataSourceABC
+from flo_cloud.postgres import RowMutationResult
 from flo_cloud.aws.redshift import RedshiftClient as AWSRedshiftClient
 from .config import RedshiftConfig
 
@@ -70,6 +71,19 @@ class RedshiftPlugin(DataSourceABC):
 
     def insert_rows_json(self, table_name: str, data: List[Dict[str, Any]]) -> None:
         self.client.insert_rows_json(f'{self.db_name}.{table_name}', data)
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Dict[str, Any],
+        capture: bool = False,
+        capture_limit: Optional[int] = None,
+    ) -> RowMutationResult:
+        return self.client.update_rows_json(
+            f'{self.db_name}.{table_name}', data, where_clause, params
+        )
 
     async def execute_query(
         self, query: str, use_legacy_sql: bool = False, dry_run: bool = False, **kwargs

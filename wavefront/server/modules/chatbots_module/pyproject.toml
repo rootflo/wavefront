@@ -13,7 +13,7 @@ dependencies = [
     "db-repo-module",
     "llm-inference-config-module",
     "user-management-module",
-    "flo-ai==1.1.21",
+    "flo-ai==1.1.22",
 ]
 
 [tool.uv.sources]

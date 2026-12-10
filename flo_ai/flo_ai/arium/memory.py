@@ -77,6 +77,8 @@ class MessageMemoryItem:
 
         tagged = copy.copy(result)
         tagged.metadata = {**metadata, 'node': node}
+        # Still the same message to a revisited agent that holds the original.
+        tagged._retagged_from = result._retagged_from or result
         return tagged
 
     def to_dict(self) -> Dict[str, Any]:
@@ -183,6 +185,12 @@ class BaseMemory(ABC, Generic[T]):
         """Get a plan by ID (override in subclasses that support plans)"""
         return None
 
+    def forget_everything(self) -> None:
+        """Empty the memory in place; Arium calls this after every run."""
+        raise NotImplementedError(
+            f'{type(self).__name__} does not implement forget_everything'
+        )
+
 
 class MessageMemory:
     def __init__(self):
@@ -206,6 +214,11 @@ class MessageMemory:
         include = set[str](include_nodes)
         return [m for m in self.messages if m.node in include]
 
+    def forget_everything(self) -> None:
+        # Rebound, not cleared: a finished run returns the old list.
+        self.messages = []
+        self._node_occurrences = {}
+
 
 class PlanAwareMemory(BaseMemory[Dict[str, Any]]):
     """Enhanced memory that supports both messages and execution plans"""
@@ -227,6 +240,13 @@ class PlanAwareMemory(BaseMemory[Dict[str, Any]]):
         return [
             m for m in self.messages if isinstance(m, dict) and m.get('node') in include
         ]
+
+    def forget_everything(self) -> None:
+        # Rebound, not cleared: a finished run returns the old list.
+        self.messages = []
+        self.plans = {}
+        self.current_plan_id = None
+        self._node_occurrences = {}
 
     # Plan management methods
     def add_plan(self, plan: ExecutionPlan):

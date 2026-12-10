@@ -128,6 +128,10 @@ class FlowareProxyService:
             'Content-Type', 'application/json'
         )
 
+        # Overrides the browser's value: floconsole gzips for the browser itself,
+        # so compressing on this internal hop would only be undone here.
+        headers['accept-encoding'] = 'identity'
+
         # Step 4: Add passthrough header for non-production environments
         if self.app_env != 'production' and self.passthrough_secret:
             headers[RootfloHeaders.PASSTHROUGH] = self.passthrough_secret
@@ -157,12 +161,18 @@ class FlowareProxyService:
             # Enter the stream context to get response metadata
             response = await stream_context.__aenter__()
 
-            # Extract headers and status before streaming
+            # Extract headers and status before streaming. aiter_bytes yields the
+            # body already decoded, so floware's content-encoding no longer applies.
             response_headers = {
                 key: value
                 for key, value in response.headers.items()
                 if key.lower()
-                not in ['content-length', 'transfer-encoding', 'connection']
+                not in [
+                    'content-length',
+                    'transfer-encoding',
+                    'connection',
+                    'content-encoding',
+                ]
             }
             status_code = response.status_code
 
@@ -196,7 +206,8 @@ class FlowareProxyService:
                 params=query_params,
             )
 
-            # Return floware response directly - let floware handle JSON formatting
+            # Return floware response directly - let floware handle JSON formatting.
+            # response.content is already decoded, so content-encoding is dropped.
             return Response(
                 content=response.content,
                 status_code=response.status_code,
@@ -204,6 +215,11 @@ class FlowareProxyService:
                     key: value
                     for key, value in response.headers.items()
                     if key.lower()
-                    not in ['content-length', 'transfer-encoding', 'connection']
+                    not in [
+                        'content-length',
+                        'transfer-encoding',
+                        'connection',
+                        'content-encoding',
+                    ]
                 },
             )

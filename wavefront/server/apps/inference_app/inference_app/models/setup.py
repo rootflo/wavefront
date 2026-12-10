@@ -11,6 +11,11 @@ from inference_app.models.model_sync import (
 )
 
 
+def _storage_account_url(config: dict) -> str | None:
+    """``storage.account_url`` (Azure only), or None when unset."""
+    return (config.get('storage') or {}).get('account_url') or None
+
+
 def start_models(container: ApplicationContainer) -> None:
     """Sync/preload embeddings (or mocks) using ``container.config``."""
     config = container.config()
@@ -39,8 +44,9 @@ def start_real_models(container: ApplicationContainer) -> None:
     # Imported here: these need torch, which mock mode runs without
     from inference_app.service.image_embedding import ImageEmbedding
 
-    models = container.config()['models']
-    cloud_provider = container.config()['cloud']['platform']
+    config = container.config()
+    models = config['models']
+    cloud_provider = config['cloud']['platform']
 
     logger.info('Syncing embedding models from cloud storage...')
     clip_dir, dino_dir = sync_embedding_models(
@@ -48,6 +54,7 @@ def start_real_models(container: ApplicationContainer) -> None:
         dino_uri=models['dinov3_vitl16_uri'],
         cache_dir=models['cache_dir'],
         cloud_provider=cloud_provider,
+        account_url=_storage_account_url(config),
     )
     logger.info('Cloud sync complete. Preloading ML models...')
     container.image_embedding.override(
@@ -70,6 +77,7 @@ def load_text_embedding_model(container: ApplicationContainer):
             bge_m3_uri=models['bge_m3_uri'],
             cache_dir=models['cache_dir'],
             cloud_provider=config['cloud']['platform'],
+            account_url=_storage_account_url(config),
         ),
         max_length=int(config['inference']['max_text_embedding_tokens']),
     )

@@ -33,6 +33,8 @@ class _StubLlm:
     api_key = 'stub-key'
     temperature = 0.5
     kwargs: dict = {}
+    rate_limit_max_wait = None
+    rate_limit_retries = None
 
 
 def _chatbot(namespace='acme', name='support-bot'):

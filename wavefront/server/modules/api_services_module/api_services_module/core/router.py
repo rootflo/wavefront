@@ -13,6 +13,7 @@ from .proxy import ApiProxy
 from .manager import ApiServicesManager
 from ..config.registry import ServiceRegistry
 from ..config.parser import ServiceDefinitionParser
+from ..models.service import ProxyResponse
 from fastapi.responses import JSONResponse
 from fastapi import status
 
@@ -169,6 +170,9 @@ class ProxyRouter:
             A function node hands the tool everything it collected — upstream
             outputs, workflow variables — so when the API declares a payload
             schema only those fields are sent, rather than workflow state.
+
+            Its callers parse the JSON envelope, so text sent as an attachment
+            and 204s come back in it; only binary replies go back raw.
             """
             proxy_response = await self.proxy.process_request(
                 service_id=service_id,
@@ -181,9 +185,16 @@ class ProxyRouter:
                 headers=body.headers,
                 body=body.payload,
                 restrict_payload_to_schema=True,
+                wrap_text_attachments=True,
             )
             if isinstance(proxy_response, Response):
-                return proxy_response
+                if proxy_response.status_code != 204:
+                    return proxy_response  # binary: the bytes as sent
+                proxy_response = ProxyResponse.success(
+                    data=None,
+                    message='Request processed successfully',
+                    http_status_code=204,
+                )
             # A 204 can't carry the JSON envelope the caller parses
             status_code = proxy_response.http_status_code
             response.status_code = 200 if status_code == 204 else status_code
@@ -457,6 +468,10 @@ class ProxyRouter:
                     body=body,
                     trace=trace,
                 )
+
+                # A raw passthrough carries its own status and headers
+                if isinstance(proxy_response, Response):
+                    return proxy_response
 
                 # Set response status code
                 response.status_code = proxy_response.http_status_code

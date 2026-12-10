@@ -124,7 +124,8 @@ def validate_passthrough_auth(
     the header does not match it.
     """
     passthrough = request.headers.get(RootfloHeaders.PASSTHROUGH)
-    logger.info(f'PASSTHROUGH header present: {passthrough}')
+    # Never log the value: the header carries the shared secret.
+    logger.info(f'PASSTHROUGH header present: {passthrough is not None}')
 
     if not passthrough_secret:
         logger.error(
@@ -135,7 +136,7 @@ def validate_passthrough_auth(
         )
 
     if passthrough != passthrough_secret:
-        logger.error(
+        logger.warning(
             f'Invalid passthrough secret provided [Request ID: {_request_id(request)}]'
         )
         raise AuthenticationError('Invalid passthrough secret')
@@ -166,7 +167,7 @@ def validate_mtls_auth(
             if not spiffe_id.startswith(
                 tuple(f'{prefix}/' for prefix in allowed_principal_prefixes)
             ):
-                logger.error(f'Invalid mTLS authentication. Principal: {spiffe_id}')
+                logger.warning(f'Invalid mTLS authentication. Principal: {spiffe_id}')
                 return None
 
             logger.info(
@@ -175,9 +176,10 @@ def validate_mtls_auth(
             )
             return mtls_principal(spiffe_id)
 
+        # Not the raw header: it carries the client certificate's identity.
         logger.warning(
-            f'mTLS header present but no valid principal found: {xfcc} '
-            f'[Request ID: {_request_id(request)}]'
+            f'mTLS header present but no valid principal found '
+            f'({len(xfcc)} chars) [Request ID: {_request_id(request)}]'
         )
         return None
 
@@ -228,7 +230,9 @@ async def validate_hmac_signature(
         auth_secret = await auth_secrets_repository.find_one(client_key=client_key)
         if not auth_secret:
             logger.warning(
-                f'Invalid client_key: {client_key} [Request ID: {_request_id(request)}]'
+                # A prefix is enough to tell which client is misconfigured.
+                f'Invalid client_key: {(client_key or "")[:4]}... '
+                f'({len(client_key or "")} chars) [Request ID: {_request_id(request)}]'
             )
             return False
 
@@ -295,7 +299,7 @@ async def validate_session_token(
     try:
         decoded = await token_service.decode_token_async(token)
     except jwt.ExpiredSignatureError as exc:
-        logger.error(
+        logger.warning(
             f'ExpiredSignatureError in require_auth middleware: {exc} '
             f'[Request ID: {_request_id(request)}]'
         )
@@ -310,7 +314,7 @@ async def validate_session_token(
         raise AuthenticationError('Invalid token')
 
     if 'session_id' not in decoded:
-        logger.error(
+        logger.warning(
             f'Invalid token: missing session_id [Request ID: {_request_id(request)}]'
         )
         raise AuthenticationError('Invalid token: session not found')
@@ -341,7 +345,7 @@ async def validate_session_token(
     except json.JSONDecodeError:
         session_data = None
     if not session_data or session_data.get('user_id') != decoded['user_id']:
-        logger.error(
+        logger.warning(
             "Invalid session: not found or not this user's "
             f'[Request ID: {_request_id(request)}]'
         )
@@ -411,12 +415,12 @@ class FlowareAuthenticator:
         # mTLS only when the caller presents neither a token nor HMAC headers.
         mtls_header = request.headers.get('X-Forwarded-Client-Cert')
         if mtls_header and not token and not is_request_hmac(request.headers):
-            logger.info(f'mTLS authentication by {mtls_header}')
+            logger.info('mTLS authentication attempt')
             principal = validate_mtls_auth(
                 request, self.mtls_allowed_principal_prefixes
             )
             if principal is None:
-                logger.error(f'Invalid mTLS authentication for {request.url.path}')
+                logger.warning(f'Invalid mTLS authentication for {request.url.path}')
                 raise AuthenticationError(
                     'Invalid mTLS authentication', status.HTTP_403_FORBIDDEN
                 )
@@ -429,7 +433,7 @@ class FlowareAuthenticator:
             if not await validate_hmac_signature(
                 request, auth_secrets_repository, secret_cipher
             ):
-                logger.error(
+                logger.warning(
                     f'HMAC validation failed for {request.url.path} '
                     f'[Request ID: {_request_id(request)}]'
                 )
@@ -437,7 +441,7 @@ class FlowareAuthenticator:
             return hmac_principal(request.headers.get(RootfloHeaders.CLIENT_KEY))
 
         if not token:
-            logger.error(
+            logger.warning(
                 f'Token missing in request for {request.url.path} '
                 f'[Request ID: {_request_id(request)}]'
             )
