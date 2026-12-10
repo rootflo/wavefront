@@ -56,7 +56,7 @@ Variables passed with a run (`"variables": {...}`) are available to every node, 
 | Limit | Default | Notes |
 |---|---|---|
 | Node executions per run | 35 | Protects against loops. Set with the server environment variable `FLO_AI_MAX_ITERATIONS` (allowed 5–60) |
-| A function's execution time | 3 seconds | Functions are for fast, deterministic work; a longer run fails with *"The script exceeded the 3 second timeout limit"* |
+| A function's execution time | 5 seconds by default (`HERMES_EXECUTION_TIMEOUT_SECONDS`) | Functions are for fast, deterministic work; a longer run fails with *"The script exceeded the 5 second timeout limit"* |
 | Synchronous API call | your HTTP client's and proxy's timeouts | Use [background runs](/wavefront/running-workflows) for anything that can take more than a minute |
 
 ## Failure

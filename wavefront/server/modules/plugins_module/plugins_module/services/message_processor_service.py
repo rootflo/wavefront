@@ -4,6 +4,8 @@ YAML files are stored directly in buckets, and only the file URL is stored in th
 """
 
 import contextlib
+import json
+from pathlib import Path
 
 import yaml
 from typing import Dict, Any, Optional, List
@@ -52,22 +54,81 @@ environment:
 """
 
 
+_DEFAULT_EXECUTION_TIMEOUT_SECONDS = 10
+# Hermes enforces the execution timeout itself; this covers process start and transport.
+_HTTP_TIMEOUT_HEADROOM_SECONDS = 5
+
+
+def load_flo_actions_sdk(
+    flo_actions_dir: str,
+    floware_base_url: Optional[str],
+    app_env: Optional[str],
+    passthrough_secret: Optional[str],
+) -> Dict[str, Any]:
+    """The `sdk` hermes needs to give processors a `flo_actions` client.
+
+    Hermes keeps base_url, headers and routes on its side of the sandbox and
+    forwards only the listed routes, so processor code never holds credentials.
+    """
+    if not floware_base_url:
+        raise ValueError('floware_base_url is required when flo_actions_dir is set')
+    root = Path(flo_actions_dir)
+    code = (root / 'bundle' / 'flo_actions.js').read_text(encoding='utf-8')
+    routes = json.loads((root / 'routes.json').read_text(encoding='utf-8'))
+    headers = {}
+    # Production ignores X-Passthrough; there the mesh's mTLS identifies hermes.
+    if app_env != 'production' and passthrough_secret:
+        headers['X-Passthrough'] = passthrough_secret
+    return {
+        'name': 'flo_actions',
+        'code': code,
+        'base_url': floware_base_url.rstrip('/'),
+        'headers': headers,
+        'routes': routes,
+    }
+
+
 class HermesClient:
-    def __init__(self, hermes_url: str):
+    def __init__(
+        self,
+        hermes_url: str,
+        execution_timeout_seconds: Optional[int | str] = None,
+        floware_base_url: Optional[str] = None,
+        app_env: Optional[str] = None,
+        passthrough_secret: Optional[str] = None,
+        flo_actions_dir: Optional[str] = None,
+    ):
         self.hermes_url = hermes_url
+        self.execution_timeout_seconds = (
+            _DEFAULT_EXECUTION_TIMEOUT_SECONDS
+            if execution_timeout_seconds in (None, '')
+            else int(execution_timeout_seconds)
+        )
+        if self.execution_timeout_seconds <= 0:
+            raise ValueError('execution_timeout_seconds must be greater than 0')
+        self.sdk = (
+            load_flo_actions_sdk(
+                flo_actions_dir, floware_base_url, app_env, passthrough_secret
+            )
+            if flo_actions_dir
+            else None
+        )
 
     async def execute_code(
         self, code: str, type: str, input: Dict[str, Any]
     ) -> Dict[str, Any]:
-        async with http.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f'{self.hermes_url}/execute',
-                json={
-                    'code': code,
-                    'type': type,
-                    'input': input,
-                },
-            )
+        payload = {
+            'code': code,
+            'type': type,
+            'input': input,
+            'timeout_seconds': self.execution_timeout_seconds,
+        }
+        if self.sdk is not None:
+            payload['sdk'] = self.sdk
+        async with http.AsyncClient(
+            timeout=self.execution_timeout_seconds + _HTTP_TIMEOUT_HEADROOM_SECONDS
+        ) as client:
+            resp = await client.post(f'{self.hermes_url}/execute', json=payload)
         resp_json = resp.json()
         if resp.status_code != 200:
             raise Exception(resp_json['details'])
@@ -88,12 +149,24 @@ class MessageProcessorService:
         bucket_name: Optional[str] = None,
         cache_manager: Optional[CacheManager] = None,
         yaml_cache_seconds: Optional[int | str] = None,
+        hermes_execution_timeout_seconds: Optional[int | str] = None,
+        flo_actions_dir: Optional[str] = None,
+        floware_base_url: Optional[str] = None,
+        app_env: Optional[str] = None,
+        passthrough_secret: Optional[str] = None,
     ):
         self.cloud_storage_manager = cloud_storage_manager
         self.message_processor_repository = message_processor_repository
         self.bucket_name = bucket_name
         self.prefix = 'message_processors/v1'
-        self.hermes_client = HermesClient(hermes_url=hermes_url)
+        self.hermes_client = HermesClient(
+            hermes_url=hermes_url,
+            execution_timeout_seconds=hermes_execution_timeout_seconds,
+            floware_base_url=floware_base_url,
+            app_env=app_env,
+            passthrough_secret=passthrough_secret,
+            flo_actions_dir=flo_actions_dir,
+        )
         # Every write goes through this service, so it keeps the cached YAML
         # current; the TTL bounds staleness if a cache write fails. 0 = off.
         self.yaml_cache_seconds = (

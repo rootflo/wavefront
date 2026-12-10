@@ -45,7 +45,7 @@ kubectl logs <api-pod> --since=10m | grep -A20 '<request-id>'
 | A change seems to have no effect | It was saved as a new version but not promoted | Promote it (**Versions → Promote**). See [Versions](/wavefront/versions) |
 | The run's result is "Inserted 1 row(s) …" instead of your result | The last node was the insert | End with a [`passthrough`](/wavefront/function-nodes#passthrough) node |
 | A `field_match` router always takes the default | The field is missing from the previous node's output, or YAML turned a `yes`/`no`/`on`/`off` key into a boolean | Check the previous node's output; quote such keys in `routes` |
-| `The script exceeded the 3 second timeout limit` | A function took longer than 3 seconds | Functions are for quick, deterministic work; move heavy work elsewhere |
+| `The script exceeded the 5 second timeout limit` | A function took longer than its time limit (5 seconds by default) | Functions are for quick, deterministic work; move heavy work elsewhere |
 | A function's `fetch` fails with *Requires net access* | Functions have no network access | Load data in earlier nodes and pass it in |
 | The workflow returned a string instead of an object | `output_json_enabled` defaults to `false` for workflows | Send `"output_json_enabled": true`, or parse `result` |
 | A background run stays `pending` or `in_progress` forever | The worker failed while setting up the run ([#451](https://github.com/rootflo/wavefront/issues/451)), often because of missing environment variables | Check the worker log; see [Operations](/operations/environment). Give polling a deadline |

@@ -55,6 +55,11 @@ COPY wavefront/server/plugins/mailer /app/plugins/mailer
 
 COPY wavefront/server/apps/floware /app/apps/floware
 
+# Sent to flo-hermes so message processors get the flo_actions client
+COPY flo_actions/bundle/flo_actions.js /app/flo_actions/bundle/flo_actions.js
+COPY flo_actions/routes.json /app/flo_actions/routes.json
+ENV FLO_ACTIONS_DIR=/app/flo_actions
+
 COPY wavefront/server/scripts/floware-init.sh /app/scripts/floware-init.sh
 RUN chmod +x /app/scripts/floware-init.sh
 

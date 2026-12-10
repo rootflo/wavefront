@@ -1,0 +1,17 @@
+{
+  "name": "@rootflo/flo-actions",
+  "version": "0.1.0",
+  "exports": "./src/mod.ts",
+  "tasks": {
+    "build": "deno bundle --quiet src/mod.ts -o bundle/flo_actions.js",
+    "check": "deno check src/ tests/",
+    "test": "deno test tests/"
+  },
+  "fmt": {
+    "singleQuote": true,
+    "lineWidth": 100
+  },
+  "compilerOptions": {
+    "strict": true
+  }
+}
