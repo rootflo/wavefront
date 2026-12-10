@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
-from user_management_module.authorization.secret_access import require_secret_access
+from authz_module.authn import require_secret_access
 from voice_agents_module.models.stt_schemas import (
     CreateSttConfigPayload,
     UpdateSttConfigPayload,

@@ -16,7 +16,7 @@ from llm_inference_config_module.models.schemas import (
 from llm_inference_config_module.services.llm_inference_config_service import (
     LlmInferenceConfigService,
 )
-from user_management_module.authorization.secret_access import require_secret_access
+from authz_module.authn import require_secret_access
 
 llm_inference_config_router = APIRouter()
 
