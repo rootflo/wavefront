@@ -21,22 +21,12 @@ from common_module.security.public_key_cache import PublicKeyUnavailableError
 from fastapi import status
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
-
-from user_management_module.authorization.authenticator import (
-    BASE_HMAC_APIS,
-    TOKEN_EXPIRED,
-    FlowareAuthenticator,
-    is_request_hmac,
-    matches_any_route,
-    matches_dynamic_route,
-    mtls_principal_prefixes,
-    validate_hmac_signature,
-    validate_mtls_auth,
-    validate_passthrough_auth,
-)
 from user_management_module.authorization.legacy_resolver import (
     FlowareLegacyResolver,
 )
+from user_management_module.authorization.session import TOKEN_EXPIRED
+
+from floware.authorization.authenticator import FlowareAuthenticator
 
 # Framework routes that cannot declare anything themselves.
 PUBLIC_PATHS = ('/', '/docs', '/openapi.json')
@@ -162,19 +152,3 @@ class RequireAuthMiddleware(AuthzMiddleware):
                 f'[Request ID: {request_id}]'
             )
             return render_error(status.HTTP_401_UNAUTHORIZED, 'Invalid token')
-
-
-__all__ = [
-    'BASE_HMAC_APIS',
-    'PUBLIC_PATHS',
-    'RequireAuthMiddleware',
-    'default_provider',
-    'is_request_hmac',
-    'matches_any_route',
-    'matches_dynamic_route',
-    'mtls_principal_prefixes',
-    'render_error',
-    'validate_hmac_signature',
-    'validate_mtls_auth',
-    'validate_passthrough_auth',
-]

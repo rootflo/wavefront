@@ -1,4 +1,4 @@
-from authz_module import Legacy, from_path, public_route, requires
+from authz_module import Legacy, from_path, principal_of, public_route, requires
 from typing import Optional
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
@@ -28,7 +28,6 @@ from plugins_module.utils.email_helper import (
     SendEmailPayload,
     is_allowed_client_redirect,
 )
-from user_management_module.utils.user_utils import get_current_user
 
 email_connection_router = APIRouter(prefix='/v1/email-connections', tags=['email'])
 
@@ -194,7 +193,8 @@ async def create_email_connection(
             )
 
     try:
-        _, user_id, session_id = get_current_user(request)
+        principal = principal_of(request)
+        user_id, session_id = principal.id, principal.session_id
         connection, consent_url = await email_connection_service.create_connection(
             name=payload.name,
             provider=payload.provider,
@@ -358,7 +358,8 @@ async def authorize_email_connection(
             )
 
     try:
-        _, user_id, session_id = get_current_user(request)
+        principal = principal_of(request)
+        user_id, session_id = principal.id, principal.session_id
         url = await email_connection_service.build_authorize_url(
             connection_id,
             payload.capabilities,

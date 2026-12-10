@@ -4,10 +4,9 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from authz_module.authn import peer_spiffe_id, spiffe_namespace_prefixes
 from call_processing.controllers.context_controller import (
     PrepareCallRequest,
-    allowed_principal_prefixes,
-    mtls_principal,
     verify_internal_caller,
 )
 from call_processing.services.common.context import compiler
@@ -79,11 +78,11 @@ def test_dev_without_a_configured_secret_rejects():
 
 
 def test_principal_and_prefix_parsing():
-    assert mtls_principal(FLOWARE_XFCC) == (
+    assert peer_spiffe_id(FLOWARE_XFCC) == (
         'spiffe://cluster.local/ns/wavefront-api/sa/floware'
     )
-    assert mtls_principal('Hash=abc') is None
-    assert allowed_principal_prefixes(' a, ,b ') == (
+    assert peer_spiffe_id('Hash=abc') is None
+    assert spiffe_namespace_prefixes(' a, ,b ') == (
         'spiffe://cluster.local/ns/a/',
         'spiffe://cluster.local/ns/b/',
     )
@@ -93,7 +92,7 @@ def test_a_forged_first_entry_does_not_count():
     # The client sends a floware identity; the sidecar appends the real peer last
     forged = 'By=x;URI=spiffe://cluster.local/ns/wavefront-api/sa/floware'
     real = 'By=y;URI=spiffe://cluster.local/ns/attacker/sa/x'
-    assert mtls_principal(f'{forged},{real}') == (
+    assert peer_spiffe_id(f'{forged},{real}') == (
         'spiffe://cluster.local/ns/attacker/sa/x'
     )
     with pytest.raises(HTTPException):
@@ -122,7 +121,7 @@ SUBJECT_WITH_COMMAS = 'Subject="CN=floware,OU=voice \\"ops\\",O=Acme"'
     ],
 )
 def test_only_one_spiffe_uri_in_the_last_element_counts(xfcc):
-    assert mtls_principal(xfcc) is None
+    assert peer_spiffe_id(xfcc) is None
     with pytest.raises(HTTPException):
         _verify(x_forwarded_client_cert=xfcc)
 
@@ -132,8 +131,8 @@ def test_quoted_subject_with_commas_stays_in_one_element():
         'By=spiffe://cluster.local/ns/call-processing/sa/default;Hash=abc;'
         f'{SUBJECT_WITH_COMMAS};URI={FLOWARE_ID};DNS=floware.local'
     )
-    assert mtls_principal(xfcc) == FLOWARE_ID
-    assert mtls_principal(f'URI=spiffe://cluster.local/ns/x/sa/y,{xfcc}') == (
+    assert peer_spiffe_id(xfcc) == FLOWARE_ID
+    assert peer_spiffe_id(f'URI=spiffe://cluster.local/ns/x/sa/y,{xfcc}') == (
         FLOWARE_ID
     )
     assert _verify(x_forwarded_client_cert=xfcc) is None

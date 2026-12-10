@@ -1,4 +1,4 @@
-from authz_module import Legacy, define_action, is_allowed, requires
+from authz_module import Legacy, define_action, is_allowed, principal_of, requires
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -9,9 +9,6 @@ from dependency_injector.wiring import Provide, inject
 from product_analysis_module.models.product_analysis import (
     CreateProductAnalysisPayload,
     ProductAnalysis,
-)
-from user_management_module.utils.user_utils import (
-    get_current_user,
 )
 from product_analysis_module.product_analysis_container import ProductAnalysisContainer
 from product_analysis_module.product_analysis_service import ProductAnalysisService
@@ -77,8 +74,9 @@ async def _authorize_login_stats(
     the groups they belong to, so a manager in no group sees nobody rather than
     everybody.
     """
-    _, user_id, _ = get_current_user(request)
-    if not user_id:
+    principal = principal_of(request)
+    user_id = principal.id
+    if principal.is_anonymous:
         return None, _access_denied(response_formatter)
 
     # Reaching here already took analytics:GetLoginStats (managers and admins).
@@ -117,8 +115,13 @@ async def create_product_analysis(
     This endpoint is used to create a product analysis event.
     """
 
-    user_role, user_id, session_id = get_current_user(request)
-    if not user_id:
+    principal = principal_of(request)
+    user_role, user_id, session_id = (
+        principal.role_id,
+        principal.id,
+        principal.session_id,
+    )
+    if principal.is_anonymous:
         return _access_denied(response_formatter)
 
     # Create ProductAnalysis object from the payload with server-added fields
@@ -175,8 +178,8 @@ async def get_product_analysis(
     """
     This endpoint is used to get the product analysis events if the user is an admin.
     """
-    _, user_id, _ = get_current_user(request)
-    if not user_id:
+    principal = principal_of(request)
+    if principal.is_anonymous:
         return _access_denied(response_formatter)
 
     product_analysis = await product_analysis_service.get_product_analysis()

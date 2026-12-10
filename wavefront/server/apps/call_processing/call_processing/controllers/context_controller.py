@@ -19,6 +19,12 @@ from typing import Dict, Optional
 from uuid import UUID
 
 from authz_module import Legacy, requires
+from authz_module.authn import (
+    allowed_spiffe_id,
+    passthrough_matches,
+    peer_spiffe_id,
+    spiffe_namespace_prefixes,
+)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -39,59 +45,6 @@ MAX_CONTEXT_BYTES = 2048
 _CONTEXT_KEY = re.compile(r'^[a-z0-9_]{1,40}$')
 
 
-def allowed_principal_prefixes(namespaces: Optional[str]) -> tuple:
-    """SPIFFE ID prefixes for a comma-separated namespace list (as floware).
-
-    The trailing '/' stops namespace ``api`` from also admitting ``api-evil``.
-    """
-    names = [n.strip() for n in (namespaces or '').split(',') if n.strip()]
-    return tuple(f'spiffe://cluster.local/ns/{name}/' for name in names)
-
-
-def _split_unquoted(text: str, sep: str) -> Optional[list]:
-    """Split on ``sep`` outside double quotes; None if a quote is left open.
-
-    XFCC quotes Subject values, which can hold commas, and escapes quotes
-    inside them as ``\\"``.
-    """
-    parts, start, quoted, escaped = [], 0, False, False
-    for i, ch in enumerate(text):
-        if escaped:
-            escaped = False
-        elif quoted and ch == '\\':
-            escaped = True
-        elif ch == '"':
-            quoted = not quoted
-        elif ch == sep and not quoted:
-            parts.append(text[start:i])
-            start = i + 1
-    if quoted:
-        return None
-    parts.append(text[start:])
-    return parts
-
-
-def mtls_principal(xfcc: Optional[str]) -> Optional[str]:
-    """The SPIFFE ID of the peer the sidecar authenticated, if any.
-
-    The sidecar appends that peer as the last ``X-Forwarded-Client-Cert``
-    element; earlier elements arrived as request headers and can be forged.
-    Only the last element counts, and it must carry exactly one SPIFFE URI.
-    """
-    elements = _split_unquoted(xfcc or '', ',')
-    if not elements:
-        return None
-    pairs = _split_unquoted(elements[-1], ';') or []
-    uris = [
-        value.strip().strip('"')
-        for key, _, value in (pair.partition('=') for pair in pairs)
-        if key.strip().lower() == 'uri'
-    ]
-    if len(uris) != 1 or not uris[0].startswith('spiffe://'):
-        return None
-    return uris[0]
-
-
 @inject
 def verify_internal_caller(
     x_passthrough: Optional[str] = Header(None),
@@ -106,17 +59,17 @@ def verify_internal_caller(
 ) -> None:
     """Only floware may call: mTLS identity in production, passthrough elsewhere."""
     if (app_env or 'production') == 'production':
-        prefixes = allowed_principal_prefixes(mtls_allowed_namespaces)
-        principal = mtls_principal(x_forwarded_client_cert)
-        if prefixes and principal and principal.startswith(prefixes):
+        prefixes = spiffe_namespace_prefixes(mtls_allowed_namespaces)
+        if allowed_spiffe_id(x_forwarded_client_cert, prefixes):
             return
         logger.warning(
-            f'Rejected /calls/prepare: principal {principal!r} not in '
+            f'Rejected /calls/prepare: principal '
+            f'{peer_spiffe_id(x_forwarded_client_cert)!r} not in '
             f'allowed namespaces ({len(prefixes)} configured)'
         )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
 
-    if passthrough_secret and x_passthrough == passthrough_secret:
+    if passthrough_matches(x_passthrough, passthrough_secret):
         return
     logger.warning('Rejected /calls/prepare: missing or wrong X-Passthrough')
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)

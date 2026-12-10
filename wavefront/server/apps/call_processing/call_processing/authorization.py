@@ -15,13 +15,13 @@ from authz_module import (
     load_provider,
     service_principal,
 )
+from authz_module.authn import PASSTHROUGH_HEADER, passthrough_matches
 from authz_module.default import DefaultAuthorizer, DenyingResolver
 from authz_module.middleware import AuthzMiddleware
 from common_module.log.logger import logger
 from fastapi import status
 from starlette.requests import HTTPConnection
 
-PASSTHROUGH_HEADER = 'X-Passthrough'
 PUBLIC_PATHS = ('/docs', '/openapi.json', '/redoc')
 
 
@@ -45,7 +45,7 @@ class CallProcessingAuthenticator:
             logger.warning('Missing X-Passthrough header')
             raise AuthenticationError('Missing X-Passthrough header')
 
-        if passthrough != self.passthrough_secret:
+        if not passthrough_matches(passthrough, self.passthrough_secret):
             logger.warning('Invalid X-Passthrough header')
             raise AuthenticationError('Invalid authentication credentials')
 

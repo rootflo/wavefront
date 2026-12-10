@@ -89,7 +89,6 @@ from user_management_module.services.user_service import UserService
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_cloud.exceptions import CloudStorageFileNotFoundError
 from fastapi import HTTPException
-from user_management_module.utils.user_utils import get_current_user
 from plugins_module.services.dynamic_query_service import DynamicQueryService
 from ..utils.helper import (
     generate_cache_key,
@@ -1491,7 +1490,7 @@ async def execute_dynamic_query(
     cache_manager: CacheManager = Depends(Provide[PluginsContainer.cache_manager]),
     force_fetch: int = Query(0),
 ):
-    _, user_id, _ = get_current_user(request)
+    user_id = principal_of(request).id
     datasource_type, datasource_config = await get_datasource_config(datasource_id)
     if not datasource_config:
         return JSONResponse(
@@ -1629,7 +1628,7 @@ async def export_dynamic_query_csv(
     force_fetch: int = Query(0),
 ):
     """Execute the dynamic query and return results as a downloadable CSV file."""
-    _, user_id, _ = get_current_user(request)
+    user_id = principal_of(request).id
 
     # Block multiple exports per user within a 2-minute window (Redis)
     export_rate_key = f'dynamic_query_export_rate:{user_id}'

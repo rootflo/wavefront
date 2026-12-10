@@ -11,7 +11,7 @@ from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
 from common_module.runtime_settings import RuntimeSettings
 from common_module.telemetry import BaggageMiddleware, instrument_fastapi
-from user_management_module.authorization.require_auth import RequireAuthMiddleware
+from floware.authorization import RequireAuthMiddleware
 
 
 def _middleware(cls: type[Any]) -> _MiddlewareFactory[Any]:
