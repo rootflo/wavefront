@@ -11,6 +11,7 @@ from authz_module.dependencies import (
     principal_of,
     public_route,
     requires,
+    row_access,
 )
 from authz_module.legacy import Legacy, LegacyRule
 from authz_module.loader import load_provider
@@ -31,6 +32,8 @@ from authz_module.protocols import (
     DataQuery,
     Decision,
     DecisionEvent,
+    RowAccess,
+    RowFilter,
 )
 from authz_module.provider import AuthzProvider, install
 from authz_module.resource import ResourceRef, from_path
@@ -57,6 +60,8 @@ __all__ = [
     'RequestContext',
     'ResourceRef',
     'RouteAuthz',
+    'RowAccess',
+    'RowFilter',
     'all_actions',
     'current_principal',
     'current_principal_dependency',
@@ -71,6 +76,7 @@ __all__ = [
     'principal_of',
     'public_route',
     'requires',
+    'row_access',
     'service_principal',
     'user_principal',
 ]

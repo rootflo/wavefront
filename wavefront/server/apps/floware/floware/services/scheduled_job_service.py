@@ -27,9 +27,10 @@ from db_repo_module.models.user_role import UserRole
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from plugins_module.services.dynamic_query_service import DynamicQueryService
 from plugins_module.services.datasource_services import (
-    fetch_data_filters,
     get_datasource_config,
+    row_filter_expression,
 )
+from user_management_module.authorization.legacy_resolver import data_row_filters
 from plugins_module.services.email_connection_service import (
     EmailConnectionError,
     EmailConnectionService,
@@ -588,8 +589,7 @@ class ScheduledJobService:
         )
         if len(rls_filters) == 0:
             raise ValueError(f'Data access not set for non-admin user {user_id}')
-        additional_filters = fetch_data_filters(rls_filters)
-        return f"{' $and '.join(additional_filters)}"
+        return row_filter_expression(data_row_filters(rls_filters))
 
     async def _fetch_dynamic_query_rows(
         self,

@@ -78,6 +78,9 @@ class StubResolver:
     async def has_resource_scope(self, principal, scope):
         return f'scope:{scope}' in self._roles(principal)
 
+    async def row_filters(self, principal, datasource):
+        return []
+
     def flag_enabled(self, flag):
         # Flags are per deployment, not per caller: on only for the principal
         # that carries them, so one matrix shows both settings.

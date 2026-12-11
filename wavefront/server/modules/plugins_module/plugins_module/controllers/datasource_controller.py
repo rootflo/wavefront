@@ -5,8 +5,8 @@ from authz_module import (
     ResourceRef,
     principal_of,
     define_action,
+    row_access,
     from_path,
-    is_allowed,
     requires,
 )
 from authz_module import hooks as authz_hooks
@@ -42,7 +42,6 @@ from common_module.feature.feature_flag import (
 from common_module.response_formatter import ResponseFormatter
 from common_module.security.secret_cipher import SecretCipher
 from common_module.utils.serializer import serialize_values
-from db_repo_module.models.resource import ResourceScope
 from db_repo_module.models.datasource import Datasource
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from db_repo_module.cache.cache_manager import CacheManager
@@ -64,8 +63,8 @@ from datasource.executor import DatasourceBusyError, run_blocking
 from datasource.file_storage.config import normalize_storage_path
 from datasource.types import DataSourceType, QueryResult, TableListResult
 from plugins_module.services.datasource_services import (
-    fetch_data_filters,
     get_datasource_config,
+    row_filter_expression,
     validate_datasource_payload,
 )
 from plugins_module.utils.helper import (
@@ -84,8 +83,6 @@ from plugins_module.services.datasource_audit_service import (
     DatasourceAuditService,
 )
 from plugins_module.plugins_container import PluginsContainer
-from user_management_module.user_container import UserContainer
-from user_management_module.services.user_service import UserService
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_cloud.exceptions import CloudStorageFileNotFoundError
 from fastapi import HTTPException
@@ -174,6 +171,34 @@ def _file_storage_unsupported(response_formatter: ResponseFormatter) -> JSONResp
             'This operation is not supported for file storage datasources'
         ),
     )
+
+
+def _no_data_access(response_formatter: ResponseFormatter) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_403_FORBIDDEN,
+        content=response_formatter.buildErrorResponse(
+            'Data access not set for non-admin user'
+        ),
+    )
+
+
+async def _row_filter(
+    request: Request,
+    datasource_id: str,
+    unrestricted_action: str,
+    response_formatter: ResponseFormatter,
+) -> tuple[str | None, JSONResponse | None]:
+    """The row filter to apply (None for every row), or the 403 to return."""
+    access = await row_access(
+        request,
+        ResourceRef('datasource', str(datasource_id)),
+        unrestricted_action=unrestricted_action,
+    )
+    if access.denied:
+        return None, _no_data_access(response_formatter)
+    if access.unrestricted:
+        return None, None
+    return row_filter_expression(access.filters), None
 
 
 async def _before_query(
@@ -655,7 +680,6 @@ async def query_datasource(
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
-    user_service: UserService = Depends(Provide[UserContainer.user_service]),
     query_filter: str | None = Query(None, alias='$filter'),
     projection: str | None = Query('*', alias='$select'),
     expand: str | None = Query(None, alias='$expand'),
@@ -665,32 +689,17 @@ async def query_datasource(
     offset: int | None = 0,
     limit: int | None = 10,
 ):
-    user_id = request.state.principal.id
-
-    rls_filters = []
     filter = query_filter
-    if not await is_allowed(
+    access = await row_access(
         request,
-        'datasources:QueryWithoutRowFilters',
         ResourceRef('datasource', str(datasource_id)),
-    ):
-        rls_filters = await user_service.get_user_resources(
-            user_id=user_id, scope=ResourceScope.DATA
-        )
-
-        if len(rls_filters) == 0:
-            return JSONResponse(
-                status_code=status.HTTP_403_FORBIDDEN,
-                content=response_formatter.buildErrorResponse(
-                    'Data access not set for non-admin user'
-                ),
-            )
-
-        rls_filters = fetch_data_filters(rls_filters)
-        if query_filter:
-            filter = f"{query_filter} $and ({' $and '.join(rls_filters)})"
-        else:
-            filter = f"{ ' $and '.join(rls_filters)}"
+        unrestricted_action='datasources:QueryWithoutRowFilters',
+    )
+    if access.denied:
+        return _no_data_access(response_formatter)
+    if not access.unrestricted:
+        rls_filter = row_filter_expression(access.filters)
+        filter = f'{query_filter} $and ({rls_filter})' if query_filter else rls_filter
 
     datasource_type, datasource_config = await get_datasource_config(datasource_id)
     if not datasource_config:
@@ -1486,11 +1495,9 @@ async def execute_dynamic_query(
     dynamic_query_yaml_service: DynamicQueryService = Depends(
         Provide[PluginsContainer.dynamic_query_service]
     ),
-    user_service: UserService = Depends(Provide[UserContainer.user_service]),
     cache_manager: CacheManager = Depends(Provide[PluginsContainer.cache_manager]),
     force_fetch: int = Query(0),
 ):
-    user_id = principal_of(request).id
     datasource_type, datasource_config = await get_datasource_config(datasource_id)
     if not datasource_config:
         return JSONResponse(
@@ -1520,27 +1527,17 @@ async def execute_dynamic_query(
             ),
         )
 
-    rls_filter_str = None
     # With ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG on, non-admins are not narrowed
     # down to their DATA resources: the row-level filter stays unset, so the
     # query runs over the whole datasource exactly as it does for an admin.
-    if not await is_allowed(
+    rls_filter_str, refusal = await _row_filter(
         request,
+        datasource_id,
         'datasources:RunDynamicQueryWithoutRowFilters',
-        ResourceRef('datasource', str(datasource_id)),
-    ):
-        rls_filters = await user_service.get_user_resources(
-            user_id=user_id, scope=ResourceScope.DATA
-        )
-        if len(rls_filters) == 0:
-            return JSONResponse(
-                status_code=status.HTTP_403_FORBIDDEN,
-                content=response_formatter.buildErrorResponse(
-                    'Data access not set for non-admin user'
-                ),
-            )
-        rls_filters = fetch_data_filters(rls_filters)
-        rls_filter_str = f"{ ' $and '.join(rls_filters)}"
+        response_formatter,
+    )
+    if refusal is not None:
+        return refusal
     if is_file_storage_type(datasource_type):
         return _file_storage_unsupported(response_formatter)
     datasource_plugin = DatasourcePlugin(datasource_type, datasource_config)
@@ -1619,7 +1616,6 @@ async def export_dynamic_query_csv(
     dynamic_query_yaml_service: DynamicQueryService = Depends(
         Provide[PluginsContainer.dynamic_query_service]
     ),
-    user_service: UserService = Depends(Provide[UserContainer.user_service]),
     cloud_storage_manager: CloudStorageManager = Depends(
         Provide[PluginsContainer.cloud_storage_manager]
     ),
@@ -1678,24 +1674,14 @@ async def export_dynamic_query_csv(
             ),
         )
 
-    rls_filter_str = None
-    if not await is_allowed(
+    rls_filter_str, refusal = await _row_filter(
         request,
+        datasource_id,
         'datasources:QueryWithoutRowFilters',
-        ResourceRef('datasource', str(datasource_id)),
-    ):
-        rls_filters = await user_service.get_user_resources(
-            user_id=user_id, scope=ResourceScope.DATA
-        )
-        if len(rls_filters) == 0:
-            return JSONResponse(
-                status_code=status.HTTP_403_FORBIDDEN,
-                content=response_formatter.buildErrorResponse(
-                    'Data access not set for non-admin user'
-                ),
-            )
-        rls_filters = fetch_data_filters(rls_filters)
-        rls_filter_str = f"{ ' $and '.join(rls_filters)}"
+        response_formatter,
+    )
+    if refusal is not None:
+        return refusal
 
     filter, rls_filter_str = await _before_query(
         request,

@@ -17,7 +17,6 @@ dependencies = [
     "mailer",
     "flo-cloud",
     "flo-lib",
-    "user-management-module",
 
     "dependency-injector>=4.42.0,<5.0.0",
 ]
@@ -38,6 +37,8 @@ user-management-module = { workspace = true}
 dev = [
     "pytest>=9.0.3,<10.0.0",
     "pytest-asyncio>=1.0.0,<2.0.0",
+    # The tests run the endpoints under floware's legacy resolver.
+    "user-management-module",
 ]
 
 [tool.uv]

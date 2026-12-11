@@ -1,5 +1,6 @@
-import collections
+from typing import Sequence
 
+from authz_module import RowFilter
 from common_module.common_container import CommonContainer
 from common_module.security.secret_cipher import SecretCipher
 from common_module.utils.validators import is_valid_uuid
@@ -68,22 +69,16 @@ async def get_datasource_config(
         raise ValueError(f'Invalid datasource type: {datasource.type}')
 
 
-def fetch_data_filters(data_filters: list) -> str:
-    group_filter = collections.defaultdict(list)
-    for data_filter in data_filters:
-        group_filter[data_filter.key].append(data_filter.value)
-
-    additional_filters = []
-    for key, values in group_filter.items():
-        if len(values) == 1:
-            additional_filters.append(f"({key} eq '{values[0]}')")
-        else:
-            or_condition = []
-            for value in values:
-                or_condition.append(f"({key} eq '{value}')")
-            additional_filters.append(f"{'$or'.join(or_condition)}")
-
-    return additional_filters
+def row_filter_expression(filters: Sequence[RowFilter]) -> str:
+    """The OData filter for row filters: every filter, any one of its values."""
+    clauses = []
+    for row_filter in filters:
+        clauses.append(
+            '$or'.join(
+                f"({row_filter.field} eq '{value}')" for value in row_filter.values
+            )
+        )
+    return ' $and '.join(clauses)
 
 
 def validate_datasource_payload(payload: AddDatasourcePayload) -> bool:

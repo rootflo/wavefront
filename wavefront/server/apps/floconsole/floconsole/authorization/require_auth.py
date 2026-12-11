@@ -124,6 +124,10 @@ class ConsoleLegacyResolver:
     def flag_enabled(self, flag: str) -> bool:
         return False
 
+    async def row_filters(self, principal: Principal, datasource) -> list:
+        # floconsole serves no datasources.
+        return []
+
 
 @inject
 async def _is_owner(
