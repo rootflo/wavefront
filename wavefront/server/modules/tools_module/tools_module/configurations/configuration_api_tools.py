@@ -26,9 +26,9 @@ async def fetch_configuration(
             namespace: acme-dev
             key: thresholds
 
-    A message processor cannot fetch this itself — the JS runtime is sandboxed
-    with a short script timeout and no outbound access. It reads the document
-    from `node_outputs`, having selected this node in its `input_filter`:
+    A message processor can read it itself with `flo_actions.configuration.get`,
+    or take it from this node: select the node in its `input_filter` and read
+    the document from `node_outputs`:
 
         const limits = (input.node_outputs || {})['fetch_thresholds'][0];
 

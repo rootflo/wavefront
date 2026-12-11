@@ -48,9 +48,9 @@ input_schema:
 
 | Key | Required | |
 |---|---|---|
-| `type` | yes | `javascript` |
+| `type` | yes | `javascript` or `typescript` |
 | `description` | yes | What the function does. Shown in the console |
-| `function.code` | yes | The program. Its default export is called with the input object |
+| `function.code` | yes | The program. Its default export is called with the input object, and a context object holding [`flo_actions`](#calling-wavefront-with-flo_actions) as the second argument |
 | `input_schema.required` | yes | Inputs that must be present (may be empty: `required: []`). A run without one is refused with *"Input `amount` is required but not provided"* |
 | `input_schema.properties` | no | Documents each input |
 
@@ -62,12 +62,53 @@ Functions run in an isolated JavaScript runtime:
 
 | | |
 |---|---|
-| Time limit | **3 seconds** per call; longer runs fail with *"The script exceeded the 3 second timeout limit"* |
-| Network | **None.** `fetch` exists but every request is refused |
+| Time limit | **10 seconds** per call by default (`HERMES_EXECUTION_TIMEOUT_SECONDS`); longer runs fail with *"The script exceeded the 10 second timeout limit"*. Calls made through `flo_actions` count towards it |
+| Network | Only Wavefront, through [`flo_actions`](#calling-wavefront-with-flo_actions). Any other request, including a plain `fetch`, is refused |
 | Modules | None: no `require`, no imports. Standard JavaScript only |
-| Language | Modern JavaScript: optional chaining, `??=`, `structuredClone`, `Array.prototype.toSorted` and so on |
+| Language | Modern JavaScript: optional chaining, `??=`, `structuredClone`, `Array.prototype.toSorted` and so on. With `type: typescript`, TypeScript syntax is accepted; types are not checked |
+| Logging | `console.log` output is not returned. Return what you need to see |
 
-Functions cannot read data themselves. Load what a function needs in earlier workflow steps (a [query](/wavefront/function-nodes#datasource_execute_query), a [configuration](/wavefront/function-nodes#fetch_configuration)) and select those steps in its `input_filter`.
+A function can read and write data itself through `flo_actions`. When a workflow already loads the data, passing it in from earlier steps (a [query](/wavefront/function-nodes#datasource_execute_query), a [configuration](/wavefront/function-nodes#fetch_configuration)) through `input_filter` still works, and keeps the function testable with a plain input.
+
+## Calling Wavefront with flo_actions
+
+Every function gets a ready-made client, `flo_actions`, as a global and as `context.flo_actions`. There is nothing to import or configure.
+
+```yaml
+type: javascript
+description: Records an approval and returns how many the claim has
+function:
+  code: |
+    const CLAIMS_DS = '<datasource-id>';
+
+    export default async function (input) {
+      const rules = await flo_actions.configuration.get('claims', 'approval-rules');
+      await flo_actions.datasource.insert(CLAIMS_DS, 'approvals', {
+        claim_id: input.claim_id,
+        approved_limit: rules.auto_approve_limit,
+      });
+      const { recent } = await flo_actions.datasource.executeQuery(CLAIMS_DS, 'recent-approvals', {
+        params: { claim_id: input.claim_id },
+      });
+      return { approvals: recent.length };
+    }
+input_schema:
+  required: [claim_id]
+  properties:
+    claim_id: { type: string }
+```
+
+| Method | Does | Returns |
+|---|---|---|
+| `datasource.insert(datasourceId, table, row \| rows)` | Inserts rows. Wavefront sets `created_at` | `{ message }` |
+| `datasource.update(datasourceId, table, { filter, data })` | Sets the columns in `data` on rows matching the OData `filter` | `{ message, updated_rows }` |
+| `datasource.delete(datasourceId, table, { filter })` | Deletes rows matching `filter`. PostgreSQL only | `{ message, deleted_rows }` |
+| `datasource.executeQuery(datasourceId, queryId, { params, filter, limit, offset, useCache })` | Runs a [dynamic query](/wavefront/datasources); `params` values are sent as strings | `{ <sub-query id>: [rows] }` |
+| `configuration.get(namespace, key)` | Reads a [configuration](/wavefront/configurations) | the stored document |
+
+- A failed call throws a `FloActionsError` with the server's message and `status`. Uncaught, it fails the run with that message.
+- `executeQuery` skips the 2-minute result cache unless `useCache: true`, so a read after a write sees the write. It throws if any of the query's sub-queries failed.
+- Calls run with the platform's service identity, the same as the [datasource function nodes](/wavefront/function-nodes): editor-only writes are allowed and row-level data access rules do not apply. Anyone who can create a function can use it to change data.
 
 ## What a function receives in a workflow
 
