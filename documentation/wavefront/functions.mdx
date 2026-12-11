@@ -62,7 +62,7 @@ Functions run in an isolated JavaScript runtime:
 
 | | |
 |---|---|
-| Time limit | **5 seconds** per call by default (`HERMES_EXECUTION_TIMEOUT_SECONDS`); longer runs fail with *"The script exceeded the 5 second timeout limit"*. Calls made through `flo_actions` count towards it |
+| Time limit | **10 seconds** per call by default (`HERMES_EXECUTION_TIMEOUT_SECONDS`); longer runs fail with *"The script exceeded the 10 second timeout limit"*. Calls made through `flo_actions` count towards it |
 | Network | Only Wavefront, through [`flo_actions`](#calling-wavefront-with-flo_actions). Any other request, including a plain `fetch`, is refused |
 | Modules | None: no `require`, no imports. Standard JavaScript only |
 | Language | Modern JavaScript: optional chaining, `??=`, `structuredClone`, `Array.prototype.toSorted` and so on. With `type: typescript`, TypeScript syntax is accepted; types are not checked |

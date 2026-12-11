@@ -55,7 +55,7 @@ input_schema:
   admin-equivalent: editor-only writes are allowed and row-level security does not apply.
 - The sandbox can reach only the routes in [`routes.json`](routes.json). Any other request,
   including a plain `fetch`, is refused.
-- The whole function, SDK calls included, must finish within the execution timeout (5 seconds by
+- The whole function, SDK calls included, must finish within the execution timeout (10 seconds by
   default).
 - Don't rely on `console.log` for output; it goes to stderr. Return the result instead.
 

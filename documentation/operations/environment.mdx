@@ -22,7 +22,7 @@ The worker builds and runs the same workflows as the API, so it needs most of th
 | `STORAGE_ACCOUNT_URL` | For Azure Blob Storage: the storage account URL |
 | `APPLICATION_STORAGE_URL` | Optional. Your own domain for presigned/SAS links in place of the provider's; see [Custom storage domain](#custom-storage-domain) |
 | `HERMES_URL` | The function sandbox |
-| `HERMES_EXECUTION_TIMEOUT_SECONDS` | Optional. Seconds a function may run, default 5. The sandbox caps it at its own `HERMES_MAX_EXECUTION_TIMEOUT_SECONDS` (default 30) |
+| `HERMES_EXECUTION_TIMEOUT_SECONDS` | Optional. Seconds a function may run, default 10. The sandbox caps it at its own `HERMES_MAX_EXECUTION_TIMEOUT_SECONDS` (default 30) |
 | `FLO_ACTIONS_DIR` | Where the `flo_actions` SDK sent to functions lives; set in the floware image. Empty: functions get no `flo_actions` client. `FLOWARE_BASE_URL` must be reachable from the sandbox, over plain `http` inside a service mesh |
 | `ASYNC_AGENTIC_EXEC_RESULTS_STREAM` | The stream the worker publishes results on; floware consumes the same name |
 
