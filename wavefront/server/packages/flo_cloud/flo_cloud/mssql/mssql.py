@@ -8,8 +8,24 @@ from contextlib import contextmanager
 import mssql_python
 from flo_cloud._sql import set_param_name
 from flo_cloud.postgres import RowMutationResult
+from flo_cloud.postgres.postgres import _block_comment_end
 
 logger = logging.getLogger(__name__)
+
+
+# One scan for :name placeholders. T-SQL literals, "quoted" and [bracketed]
+# identifiers, line comments and :: (as in ::fn_x()) are matched first and kept,
+# so a ':MI' inside a literal is not a placeholder. Block comments nest and are
+# handled by the caller.
+_NAMED_PARAM_SCAN = re.compile(
+    r"(?P<keep>'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r'|\[(?:[^\]]|\]\])*\]'
+    r'|--[^\r\n]*'
+    r'|::)'
+    r'|(?P<block>/\*)'
+    r'|:(?P<name>[A-Za-z_][A-Za-z0-9_]*)'
+)
 
 
 class MSSQLClient:
@@ -58,8 +74,19 @@ class MSSQLClient:
         """Convert :name style placeholders to %(name)s for mssql-python (pyformat)."""
         if not params:
             return query, params
-        converted = re.sub(r'(?<!:):([A-Za-z_][A-Za-z0-9_]*)', r'%(\1)s', query)
-        return converted, params
+        out = []
+        pos = 0
+        while (match := _NAMED_PARAM_SCAN.search(query, pos)) is not None:
+            out.append(query[pos : match.start()])
+            if match.group('block') is not None:
+                pos = _block_comment_end(query, match.start())
+                out.append(query[match.start() : pos])
+            else:
+                name = match.group('name')
+                out.append(f'%({name})s' if name else match.group(0))
+                pos = match.end()
+        out.append(query[pos:])
+        return ''.join(out), params
 
     @contextmanager
     def get_connection(self):
