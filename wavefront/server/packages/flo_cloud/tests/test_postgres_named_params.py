@@ -58,6 +58,15 @@ def test_colons_in_literals_comments_and_casts_are_kept(query, expected):
     assert convert(query, {'id': 1}) == expected
 
 
+@pytest.mark.parametrize('ident', ['foo', 'foo$', 'é'])
+def test_a_dollar_quote_does_not_start_inside_an_identifier(ident):
+    # PostgreSQL allows $ in an unquoted identifier, so ident$tag$ is one name.
+    query = f'SELECT {ident}$tag$ FROM t WHERE id = :id AND label = $tag$:id$tag$'
+    assert convert(query, {'id': 7}) == (
+        f'SELECT {ident}$tag$ FROM t WHERE id = %(id)s AND label = $tag$:id$tag$'
+    )
+
+
 def test_a_name_that_is_not_a_parameter_is_kept():
     assert (
         convert('SELECT :other WHERE id = :id', {'id': 1})

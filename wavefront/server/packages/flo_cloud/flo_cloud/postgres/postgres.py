@@ -109,7 +109,8 @@ _NAMED_PARAM_SCAN = re.compile(
     r'|"(?:[^"]|"")*"'
     r'|--[^\r\n]*'
     # A tag takes any non-ASCII character, as PostgreSQL's lexer does.
-    r'|(?P<tag>\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$).*?(?P=tag)'
+    # ...but not right after an identifier character: foo$tag$ is one name.
+    r'|(?<![A-Za-z0-9_$\x80-\U0010ffff])(?P<tag>\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$).*?(?P=tag)'
     r'|::)'
     r'|(?P<block>/\*)'
     r'|(?P<pyformat>%\([A-Za-z_][A-Za-z0-9_]*\)s|%s|%%)'
