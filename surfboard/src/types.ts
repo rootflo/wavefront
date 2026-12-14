@@ -1,6 +1,6 @@
 export type Row = Record<string, unknown>;
 
-export interface FloActionsOptions {
+export interface SurfboardOptions {
   /** Floware origin, e.g. http://localhost:8001. Request paths start at /floware/v1. */
   baseUrl: string;
   /** Sent with every request. */

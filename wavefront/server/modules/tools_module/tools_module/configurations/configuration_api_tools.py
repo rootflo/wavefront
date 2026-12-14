@@ -26,7 +26,7 @@ async def fetch_configuration(
             namespace: acme-dev
             key: thresholds
 
-    A message processor can read it itself with `flo_actions.configuration.get`,
+    A message processor can read it itself with `surfboard.configuration.get`,
     or take it from this node: select the node in its `input_filter` and read
     the document from `node_outputs`:
 

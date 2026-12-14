@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { FloActionsError } from '../src/mod.ts';
+import { SurfboardError } from '../src/mod.ts';
 import { ok, stubbed } from './helpers.ts';
 
 const DS = '11111111-2222-3333-4444-555555555555';
@@ -114,7 +114,7 @@ Deno.test('executeQuery throws when a sub-query failed inside a 200', async () =
   await assert.rejects(
     flo.datasource.executeQuery(DS, 'q'),
     (e: unknown) =>
-      e instanceof FloActionsError &&
+      e instanceof SurfboardError &&
       e.message === `Query 'totals' failed: column "x" does not exist`,
   );
 });

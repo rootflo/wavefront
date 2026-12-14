@@ -1,9 +1,9 @@
-// Bundles src/mod.ts into bundle/flo_actions.js under a header with the version, the
+// Bundles src/mod.ts into bundle/surfboard.js under a header with the version, the
 // sha256 of the bundled code and the build date. An unchanged bundle is left as is, so
 // the date only moves when the code does.
 
 const root = new URL('../', import.meta.url);
-const outFile = new URL('bundle/flo_actions.js', root);
+const outFile = new URL('bundle/surfboard.js', root);
 
 const { version } = JSON.parse(await Deno.readTextFile(new URL('deno.json', root)));
 
@@ -28,7 +28,7 @@ try {
 } catch (e) {
   if (!(e instanceof Deno.errors.NotFound)) throw e;
 }
-const current = existing.match(/^\/\/ flo_actions (\S+)\n\/\/ sha256: ([0-9a-f]{64})\n\/\/ built: \S+\n/);
+const current = existing.match(/^\/\/ surfboard (\S+)\n\/\/ sha256: ([0-9a-f]{64})\n\/\/ built: \S+\n/);
 if (
   current && current[1] === version && current[2] === hash &&
   existing.slice(current[0].length) === code
@@ -38,10 +38,10 @@ if (
 }
 
 const header = [
-  `// flo_actions ${version}`,
+  `// surfboard ${version}`,
   `// sha256: ${hash}`,
   `// built: ${new Date().toISOString()}`,
   '',
 ].join('\n');
 await Deno.writeTextFile(outFile, header + code);
-console.log(`wrote bundle/flo_actions.js (sha256 ${hash})`);
+console.log(`wrote bundle/surfboard.js (sha256 ${hash})`);

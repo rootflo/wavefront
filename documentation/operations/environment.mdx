@@ -53,13 +53,13 @@ Missing **`APPLICATION_BUCKET`**, **`STORAGE_ACCOUNT_URL`** (Azure) or **`ROOTFL
 
 ## Function sandbox (flo-hermes)
 
-flo-hermes runs [functions](/wavefront/functions) and reads these from its own environment. Its image ships the `flo_actions` SDK. One hermes can serve several apps: each floware sends its own `FLOWARE_BASE_URL` (and, outside production, its `PASSTHROUGH_SECRET`) with every run, and that run's `flo_actions` calls go back to it. That URL must be reachable from hermes; inside a service mesh use the plain `http://` service URL, so the sidecar adds hermes's mTLS identity.
+flo-hermes runs [functions](/wavefront/functions) and reads these from its own environment. Its image ships the `surfboard` SDK. One hermes can serve several apps: each floware sends its own `FLOWARE_BASE_URL` (and, outside production, its `PASSTHROUGH_SECRET`) with every run, and that run's `surfboard` calls go back to it. That URL must be reachable from hermes; inside a service mesh use the plain `http://` service URL, so the sidecar adds hermes's mTLS identity.
 
 | Variable | Default | |
 |---|---|---|
-| `HERMES_EXECUTION_TIMEOUT_SECONDS` | 10 | Seconds a function may run, `flo_actions` calls included. At most 30, as floware waits 35 seconds for a result |
-| `FLO_ACTIONS_DIR` | `/app/flo_actions` | Where the SDK bundle and its `routes.json` live; set it to the `flo_actions` folder of a wavefront checkout when running hermes locally. If the files are missing, functions run without `flo_actions` |
-| `HERMES_SDK_PROXY_ADDR` | `127.0.0.1:8090` | Loopback address of the proxy `flo_actions` calls go through |
+| `HERMES_EXECUTION_TIMEOUT_SECONDS` | 10 | Seconds a function may run, `surfboard` calls included. At most 30, as floware waits 35 seconds for a result |
+| `SURFBOARD_DIR` | `/app/surfboard` | Where the SDK bundle and its `routes.json` live; set it to the `surfboard` folder of a wavefront checkout when running hermes locally. If the files are missing, functions run without `surfboard` |
+| `HERMES_SDK_PROXY_ADDR` | `127.0.0.1:8090` | Loopback address of the proxy `surfboard` calls go through |
 
 ## Custom storage domain
 

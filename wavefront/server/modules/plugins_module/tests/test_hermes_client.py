@@ -1,5 +1,5 @@
 """HermesClient sends hermes the code, its type, the input and where this floware
-is, so hermes (shared by many flowares) can route the flo_actions calls back."""
+is, so hermes (shared by many flowares) can route the surfboard calls back."""
 
 import json
 from types import SimpleNamespace
@@ -34,7 +34,7 @@ def sent(monkeypatch):
     return seen
 
 
-async def test_payload_carries_this_floware_for_flo_actions(sent):
+async def test_payload_carries_this_floware_for_surfboard(sent):
     client = HermesClient(
         hermes_url='http://hermes/flo-hermes',
         floware_base_url='http://floware:8001/',
@@ -50,7 +50,7 @@ async def test_payload_carries_this_floware_for_flo_actions(sent):
         'code': 'export default () => 1',
         'type': 'javascript',
         'input': {'a': 1},
-        'flo_actions': {
+        'surfboard': {
             'base_url': 'http://floware:8001',
             'headers': {'X-Passthrough': 's3cret'},
         },
@@ -68,12 +68,12 @@ async def test_production_sends_no_passthrough_header(sent):
 
     await client.execute_code('export default () => 1', 'javascript', {})
 
-    assert sent['payload']['flo_actions']['headers'] == {}
+    assert sent['payload']['surfboard']['headers'] == {}
 
 
-async def test_no_flo_actions_without_a_floware_base_url(sent):
+async def test_no_surfboard_without_a_floware_base_url(sent):
     client = HermesClient(hermes_url='http://hermes/flo-hermes')
 
     await client.execute_code('export default () => 1', 'javascript', {})
 
-    assert 'flo_actions' not in sent['payload']
+    assert 'surfboard' not in sent['payload']

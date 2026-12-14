@@ -65,15 +65,15 @@ class HermesClient:
         passthrough_secret: Optional[str] = None,
     ):
         self.hermes_url = hermes_url
-        # Where hermes sends this floware's flo_actions calls; hermes is shared, so it
+        # Where hermes sends this floware's surfboard calls; hermes is shared, so it
         # can't know this itself. The headers stay in hermes, away from processor code.
-        self.flo_actions = None
+        self.surfboard = None
         if floware_base_url:
             headers = {}
             # Production ignores X-Passthrough; there the mesh's mTLS identifies hermes.
             if app_env != 'production' and passthrough_secret:
                 headers['X-Passthrough'] = passthrough_secret
-            self.flo_actions = {
+            self.surfboard = {
                 'base_url': floware_base_url.rstrip('/'),
                 'headers': headers,
             }
@@ -82,8 +82,8 @@ class HermesClient:
         self, code: str, type: str, input: Dict[str, Any]
     ) -> Dict[str, Any]:
         payload = {'code': code, 'type': type, 'input': input}
-        if self.flo_actions is not None:
-            payload['flo_actions'] = self.flo_actions
+        if self.surfboard is not None:
+            payload['surfboard'] = self.surfboard
         async with http.AsyncClient(timeout=HERMES_TIMEOUT_SECONDS) as client:
             resp = await client.post(f'{self.hermes_url}/execute', json=payload)
         resp_json = resp.json()

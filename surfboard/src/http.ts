@@ -1,4 +1,4 @@
-import { FloActionsError } from './errors.ts';
+import { SurfboardError } from './errors.ts';
 
 export type Query = Record<string, string | number | undefined>;
 
@@ -37,7 +37,7 @@ export class HttpClient {
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
       });
     } catch (e) {
-      throw new FloActionsError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
+      throw new SurfboardError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
     }
 
     let text: string;
@@ -45,7 +45,7 @@ export class HttpClient {
       text = await response.text();
     } catch (e) {
       // Floware answered, so a write may have been applied even though its result is lost.
-      throw new FloActionsError(
+      throw new SurfboardError(
         `Failed to read floware's response to ${method} ${path} (${response.status}): ${
           e instanceof Error ? e.message : e
         }`,
@@ -61,14 +61,14 @@ export class HttpClient {
 
     if (!response.ok) {
       const detail = errorMessage(body) ?? `HTTP ${response.status}`;
-      throw new FloActionsError(
+      throw new SurfboardError(
         `${method} ${path} failed (${response.status}): ${detail}`,
         response.status,
         body,
       );
     }
     if (!isObject(body) || !('data' in body)) {
-      throw new FloActionsError(
+      throw new SurfboardError(
         `${method} ${path} returned an unexpected response`,
         response.status,
         body,

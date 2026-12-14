@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { FloActions, FloActionsError } from '../src/mod.ts';
-import FloActionsDefault from '../src/mod.ts';
+import { Surfboard, SurfboardError } from '../src/mod.ts';
+import SurfboardDefault from '../src/mod.ts';
 import { failure, ok, stubbed } from './helpers.ts';
 
 function rejectsWith(promise: Promise<unknown>, status: number, message: string) {
   return assert.rejects(promise, (e: unknown) => {
-    assert.ok(e instanceof FloActionsError);
+    assert.ok(e instanceof SurfboardError);
     assert.equal(e.status, status);
     assert.equal(e.message, message);
     return true;
@@ -14,12 +14,12 @@ function rejectsWith(promise: Promise<unknown>, status: number, message: string)
 
 const PATH = '/floware/v1/configurations/ns/key';
 
-Deno.test('default export is the FloActions class', () => {
-  assert.equal(FloActionsDefault, FloActions);
+Deno.test('default export is the Surfboard class', () => {
+  assert.equal(SurfboardDefault, Surfboard);
 });
 
 Deno.test('baseUrl is required', () => {
-  assert.throws(() => new FloActions({ baseUrl: '' }), TypeError);
+  assert.throws(() => new Surfboard({ baseUrl: '' }), TypeError);
 });
 
 Deno.test('a path prefix and trailing slash on baseUrl are handled', async () => {
@@ -103,7 +103,7 @@ Deno.test('a 200 without the envelope is rejected', async () => {
 });
 
 Deno.test('a network failure has status 0', async () => {
-  const flo = new FloActions({
+  const flo = new Surfboard({
     baseUrl: 'http://floware.test',
     fetch: () => Promise.reject(new TypeError('connection refused')),
   });
@@ -117,7 +117,7 @@ Deno.test('a network failure has status 0', async () => {
 
 Deno.test('a body that fails mid-read keeps the response status', async () => {
   let attempts = 0;
-  const flo = new FloActions({
+  const flo = new Surfboard({
     baseUrl: 'http://floware.test',
     fetch: () => {
       attempts++;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { FloActionsError } from '../src/mod.ts';
+import { SurfboardError } from '../src/mod.ts';
 import { failure, ok, stubbed } from './helpers.ts';
 
 Deno.test('get returns the stored document', async () => {
@@ -22,7 +22,7 @@ Deno.test('get throws with the server message when the configuration is missing'
   await assert.rejects(
     flo.configuration.get('claims', 'approval-rules'),
     (e: unknown) =>
-      e instanceof FloActionsError &&
+      e instanceof SurfboardError &&
       e.status === 404 &&
       e.message.endsWith("Configuration 'approval-rules' not found in namespace 'claims'"),
   );

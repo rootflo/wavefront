@@ -1,4 +1,4 @@
-# flo_actions
+# surfboard
 
 A small TypeScript SDK that message processors use to act on floware: write datasource rows, run
 dynamic queries and read configurations.
@@ -6,7 +6,7 @@ dynamic queries and read configurations.
 ## In a message processor
 
 flo-hermes creates the client before your function runs. It is available as the global
-`flo_actions` and as `context.flo_actions`, the function's second argument. There is nothing to
+`surfboard` and as `context.surfboard`, the function's second argument. There is nothing to
 import or configure.
 
 ```yaml
@@ -17,12 +17,12 @@ function:
     const CLAIMS_DS = '6f1c2a9e-0000-0000-0000-000000000000';
 
     export default async function (input) {
-      const rules = await flo_actions.configuration.get('claims', 'approval-rules');
-      await flo_actions.datasource.insert(CLAIMS_DS, 'approvals', {
+      const rules = await surfboard.configuration.get('claims', 'approval-rules');
+      await surfboard.datasource.insert(CLAIMS_DS, 'approvals', {
         claim_id: input.claim_id,
         limit: rules.auto_approve_limit,
       });
-      const { recent } = await flo_actions.datasource.executeQuery(CLAIMS_DS, 'recent-approvals', {
+      const { recent } = await surfboard.datasource.executeQuery(CLAIMS_DS, 'recent-approvals', {
         params: { claim_id: input.claim_id },
       });
       return { approvals: recent.length };
@@ -46,7 +46,7 @@ input_schema:
 - `executeQuery` sends every `params` value as a string. It bypasses the 2-minute result cache
   unless `useCache: true`, so a read after a write sees the write. It throws if any sub-query
   failed.
-- A failed call throws `FloActionsError` with `status` (0 if floware could not be reached), the
+- A failed call throws `SurfboardError` with `status` (0 if floware could not be reached), the
   server's message and the raw `body`.
 
 ## Access and limits
@@ -63,9 +63,9 @@ input_schema:
 ## Outside hermes
 
 ```ts
-import { FloActions } from './src/mod.ts';
+import { Surfboard } from './src/mod.ts';
 
-const flo = new FloActions({
+const surfboard = new Surfboard({
   baseUrl: 'http://localhost:8001',
   headers: { 'X-Passthrough': Deno.env.get('PASSTHROUGH_SECRET')! },
 });
@@ -76,12 +76,12 @@ const flo = new FloActions({
 ```sh
 deno task check   # type-check
 deno task test    # unit tests
-deno task build   # rebuild bundle/flo_actions.js — commit it with the source change
+deno task build   # rebuild bundle/surfboard.js — commit it with the source change
 ```
 
 The bundle starts with a header naming the SDK version, the sha256 of the code below it and the
 build date. A rebuild of unchanged code leaves the file as is, so the date only moves when the code
-does; `tail -n +4 bundle/flo_actions.js | shasum -a 256` reproduces the header hash.
+does; `tail -n +4 bundle/surfboard.js | shasum -a 256` reproduces the header hash.
 
 CI fails if the committed bundle is out of date; build it with Deno 2.6.3, the version CI uses,
 since bundle output can differ between versions. A new SDK method needs its route added to
@@ -89,13 +89,13 @@ since bundle output can differ between versions. A new SDK method needs its rout
 
 ## Releasing to flo-hermes
 
-flo-hermes downloads `bundle/flo_actions.js` and `routes.json` when its image is built
+flo-hermes downloads `bundle/surfboard.js` and `routes.json` when its image is built
 (`docker/hermes.Dockerfile` in flo-go), pinned to a commit of this repo (`rootflo/wavefront`) and checked against each file's
 sha256. To ship an SDK change:
 
 1. Run `deno task build` and commit the bundle with the source change.
-2. Push, then set `FLO_ACTIONS_COMMIT` in the hermes Dockerfile to that commit.
-3. Update both `--checksum` values there to `shasum -a 256 bundle/flo_actions.js routes.json`.
+2. Push, then set `SURFBOARD_COMMIT` in the hermes Dockerfile to that commit.
+3. Update both `--checksum` values there to `shasum -a 256 bundle/surfboard.js routes.json`.
 
 hermes is shared between apps, so each floware sends its own `FLOWARE_BASE_URL` (and, outside
 production, its passthrough header) with every run; hermes keeps them on its side of the sandbox and

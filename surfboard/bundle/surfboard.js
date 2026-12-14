@@ -1,6 +1,6 @@
-// flo_actions 0.1.0
-// sha256: 4f1da07c51645daf25d0b33cd4967b9de77c0d39742e234cbe2df4ee75785030
-// built: 2026-12-14T07:07:27.652Z
+// surfboard 0.1.0
+// sha256: 0c358581b1c92a1be7bb91e83e097e8bedf91d33918d85048a7fd4763788e6df
+// built: 2026-12-14T08:43:02.148Z
 // src/configuration.ts
 var ConfigurationActions = class {
   #http;
@@ -14,12 +14,12 @@ var ConfigurationActions = class {
 };
 
 // src/errors.ts
-var FloActionsError = class extends Error {
+var SurfboardError = class extends Error {
   status;
   body;
   constructor(message, status, body = null) {
     super(message);
-    this.name = "FloActionsError";
+    this.name = "SurfboardError";
     this.status = status;
     this.body = body;
   }
@@ -81,7 +81,7 @@ var DatasourceActions = class {
     const rows = {};
     for (const [subQueryId, entry] of Object.entries(results)) {
       if (entry.status === "error") {
-        throw new FloActionsError(`Query '${subQueryId}' failed: ${entry.error}`, 200, results);
+        throw new SurfboardError(`Query '${subQueryId}' failed: ${entry.error}`, 200, results);
       }
       rows[subQueryId] = entry.result ?? [];
     }
@@ -120,13 +120,13 @@ var HttpClient = class {
         body: options.body === void 0 ? void 0 : JSON.stringify(options.body)
       });
     } catch (e) {
-      throw new FloActionsError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
+      throw new SurfboardError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
     }
     let text;
     try {
       text = await response.text();
     } catch (e) {
-      throw new FloActionsError(`Failed to read floware's response to ${method} ${path} (${response.status}): ${e instanceof Error ? e.message : e}`, response.status);
+      throw new SurfboardError(`Failed to read floware's response to ${method} ${path} (${response.status}): ${e instanceof Error ? e.message : e}`, response.status);
     }
     let body = text;
     try {
@@ -135,10 +135,10 @@ var HttpClient = class {
     }
     if (!response.ok) {
       const detail = errorMessage(body) ?? `HTTP ${response.status}`;
-      throw new FloActionsError(`${method} ${path} failed (${response.status}): ${detail}`, response.status, body);
+      throw new SurfboardError(`${method} ${path} failed (${response.status}): ${detail}`, response.status, body);
     }
     if (!isObject(body) || !("data" in body)) {
-      throw new FloActionsError(`${method} ${path} returned an unexpected response`, response.status, body);
+      throw new SurfboardError(`${method} ${path} returned an unexpected response`, response.status, body);
     }
     return body.data;
   }
@@ -166,12 +166,12 @@ function errorMessage(body) {
   return void 0;
 }
 
-// src/flo_actions.ts
-var FloActions = class {
+// src/surfboard.ts
+var Surfboard = class {
   datasource;
   configuration;
   constructor(options) {
-    if (!options?.baseUrl) throw new TypeError("FloActions: baseUrl is required");
+    if (!options?.baseUrl) throw new TypeError("Surfboard: baseUrl is required");
     const http = new HttpClient(options.baseUrl, options.headers, options.fetch);
     this.datasource = new DatasourceActions(http);
     this.configuration = new ConfigurationActions(http);
@@ -179,11 +179,11 @@ var FloActions = class {
 };
 
 // src/mod.ts
-var mod_default = FloActions;
+var mod_default = Surfboard;
 export {
   ConfigurationActions,
   DatasourceActions,
-  FloActions,
-  FloActionsError,
+  Surfboard,
+  SurfboardError,
   mod_default as default
 };

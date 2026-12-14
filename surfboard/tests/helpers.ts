@@ -1,4 +1,4 @@
-import { FloActions } from '../src/mod.ts';
+import { Surfboard } from '../src/mod.ts';
 
 export interface Call {
   method: string;
@@ -22,11 +22,11 @@ export function failure(status: number, error: string): StubResponse {
   return { status, body: { meta: { status: 'failure', code: -1, error }, data: null } };
 }
 
-/** A FloActions whose fetch records each call and answers with `respond`. */
+/** A Surfboard whose fetch records each call and answers with `respond`. */
 export function stubbed(
   respond: (call: Call) => StubResponse = () => ok({}),
   options: { baseUrl?: string; headers?: Record<string, string> } = {},
-): { flo: FloActions; calls: Call[] } {
+): { flo: Surfboard; calls: Call[] } {
   const calls: Call[] = [];
   const fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const call: Call = {
@@ -40,7 +40,7 @@ export function stubbed(
     const text = typeof body === 'string' ? body : JSON.stringify(body ?? null);
     return Promise.resolve(new Response(text, { status }));
   };
-  const flo = new FloActions({
+  const flo = new Surfboard({
     baseUrl: options.baseUrl ?? BASE_URL,
     headers: options.headers,
     fetch: fetch as typeof globalThis.fetch,

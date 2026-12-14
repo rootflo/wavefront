@@ -1,4 +1,4 @@
-import { FloActionsError } from './errors.ts';
+import { SurfboardError } from './errors.ts';
 import type { HttpClient } from './http.ts';
 import type {
   DeleteOptions,
@@ -74,7 +74,7 @@ export class DatasourceActions {
     const rows: QueryResult = {};
     for (const [subQueryId, entry] of Object.entries(results)) {
       if (entry.status === 'error') {
-        throw new FloActionsError(`Query '${subQueryId}' failed: ${entry.error}`, 200, results);
+        throw new SurfboardError(`Query '${subQueryId}' failed: ${entry.error}`, 200, results);
       }
       rows[subQueryId] = entry.result ?? [];
     }
