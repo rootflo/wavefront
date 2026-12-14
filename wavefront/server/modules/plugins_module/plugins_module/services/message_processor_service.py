@@ -52,8 +52,8 @@ environment:
 """
 
 
-# Above hermes's own execution limit (HERMES_EXECUTION_TIMEOUT_SECONDS, default 10s).
-HERMES_TIMEOUT_SECONDS = 15
+# Outlasts hermes's longest run (HERMES_EXECUTION_TIMEOUT_SECONDS: default 10s, at most 30s).
+HERMES_TIMEOUT_SECONDS = 35
 
 
 class HermesClient:

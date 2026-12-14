@@ -62,7 +62,7 @@ Functions run in an isolated JavaScript runtime:
 
 | | |
 |---|---|
-| Time limit | **10 seconds** per call by default (`HERMES_EXECUTION_TIMEOUT_SECONDS`); longer runs fail with *"The script exceeded the 10 second timeout limit"*. Calls made through `flo_actions` count towards it |
+| Time limit | **10 seconds** per call by default, at most 30 (`HERMES_EXECUTION_TIMEOUT_SECONDS`); longer runs fail with *"The script exceeded the 10 second timeout limit"*. Calls made through `flo_actions` count towards it |
 | Network | Only Wavefront, through [`flo_actions`](#calling-wavefront-with-flo_actions). Any other request, including a plain `fetch`, is refused |
 | Modules | None: no `require`, no imports. Standard JavaScript only |
 | Language | Modern JavaScript: optional chaining, `??=`, `structuredClone`, `Array.prototype.toSorted` and so on. With `type: typescript`, TypeScript syntax is accepted; types are not checked |
@@ -108,6 +108,7 @@ input_schema:
 
 - A failed call throws a `FloActionsError` with the server's message and `status`. Uncaught, it fails the run with that message.
 - `executeQuery` skips the 2-minute result cache unless `useCache: true`, so a read after a write sees the write. It throws if any of the query's sub-queries failed.
+- Each call is a round trip to Wavefront and counts towards the time limit. Insert many rows in one call by passing an array, update or delete many rows with one `filter`, and run independent calls together with `Promise.all`.
 - Calls run with the platform's service identity, the same as the [datasource function nodes](/wavefront/function-nodes): editor-only writes are allowed and row-level data access rules do not apply. Anyone who can create a function can use it to change data.
 
 ## What a function receives in a workflow
