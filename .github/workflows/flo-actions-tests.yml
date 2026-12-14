@@ -1,0 +1,105 @@
+name: flo_actions Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: flo-actions-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      flo_actions: ${{ steps.filter.outputs.flo_actions }}
+    steps:
+      - name: Check whether the PR touches flo_actions
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # A manual run has no PR to diff against, so test everything.
+          if [ -z "$PR" ]; then
+            echo "flo_actions=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          echo "$files"
+
+          if grep -qE '^(flo_actions/|\.github/workflows/flo-actions-tests\.yml$)' <<<"$files"; then
+            echo "flo_actions=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "flo_actions=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: check, test, bundle up to date
+    needs: changes
+    if: needs.changes.outputs.flo_actions == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: flo_actions
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Pinned: bundle output can differ between Deno versions, which would fail the check below.
+      - name: Set up Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.6.3
+
+      - name: Type-check
+        run: deno task check
+
+      - name: Run tests
+        run: deno task test
+
+      # flo-hermes downloads the committed bundle, so it must match the source.
+      - name: Check the bundle is up to date
+        run: |
+          deno task build
+          git diff --exit-code -- bundle/ || {
+            echo "::error::flo_actions/bundle/flo_actions.js is out of date. Run 'deno task build' in flo_actions and commit the result."
+            exit 1
+          }
+
+  # Always runs, so there is always a status to require.
+  required:
+    name: required
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report flo_actions test status
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "Could not determine whether flo_actions changed."
+            exit 1
+          fi
+
+          case "$TEST_RESULT" in
+            success) echo "flo_actions tests: passed" ;;
+            skipped) echo "flo_actions tests: no flo_actions changes, nothing to run" ;;
+            *)       echo "flo_actions tests: reported '$TEST_RESULT'"; exit 1 ;;
+          esac

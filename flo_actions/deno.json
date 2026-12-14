@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "exports": "./src/mod.ts",
   "tasks": {
-    "build": "deno bundle --quiet src/mod.ts -o bundle/flo_actions.js",
-    "check": "deno check src/ tests/",
+    "build": "deno run --allow-read=. --allow-write=bundle --allow-run=deno scripts/build.ts",
+    "check": "deno check src/ tests/ scripts/",
     "test": "deno test tests/"
   },
   "fmt": {

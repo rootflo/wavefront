@@ -1,3 +1,6 @@
+// flo_actions 0.1.0
+// sha256: 0693ae9c366b57e9c6344199b25ef14629a54665b5db892d1801a51440131c19
+// built: 2026-12-11T12:48:00.225Z
 // src/configuration.ts
 var ConfigurationActions = class {
   #http;

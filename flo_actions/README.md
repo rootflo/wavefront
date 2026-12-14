@@ -78,7 +78,24 @@ deno task test    # unit tests
 deno task build   # rebuild bundle/flo_actions.js — commit it with the source change
 ```
 
-floware sends `bundle/flo_actions.js` and `routes.json` to hermes with every execution. CI fails if
-the committed bundle is out of date; build it with Deno 2.6.3, the version CI uses, since bundle
-output can differ between versions. A new SDK method needs its route added to `routes.json`;
-`tests/routes_test.ts` enforces this.
+The bundle starts with a header naming the SDK version, the sha256 of the code below it and the
+build date. A rebuild of unchanged code leaves the file as is, so the date only moves when the code
+does; `tail -n +4 bundle/flo_actions.js | shasum -a 256` reproduces the header hash.
+
+CI fails if the committed bundle is out of date; build it with Deno 2.6.3, the version CI uses,
+since bundle output can differ between versions. A new SDK method needs its route added to
+`routes.json`; `tests/routes_test.ts` enforces this.
+
+## Releasing to flo-hermes
+
+flo-hermes downloads `bundle/flo_actions.js` and `routes.json` when its image is built
+(`docker/hermes.Dockerfile` in flo-go), pinned to a flo-ai commit and checked against each file's
+sha256. To ship an SDK change:
+
+1. Run `deno task build` and commit the bundle with the source change.
+2. Push, then set `FLO_ACTIONS_COMMIT` in the hermes Dockerfile to that commit.
+3. Update both `--checksum` values there to `shasum -a 256 bundle/flo_actions.js routes.json`.
+
+hermes is shared between apps, so each floware sends its own `FLOWARE_BASE_URL` (and, outside
+production, its passthrough header) with every run; hermes keeps them on its side of the sandbox and
+sends that run's calls there. See the flo-hermes settings in the operations docs.
