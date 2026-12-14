@@ -89,7 +89,7 @@ since bundle output can differ between versions. A new SDK method needs its rout
 ## Releasing to flo-hermes
 
 flo-hermes downloads `bundle/flo_actions.js` and `routes.json` when its image is built
-(`docker/hermes.Dockerfile` in flo-go), pinned to a flo-ai commit and checked against each file's
+(`docker/hermes.Dockerfile` in flo-go), pinned to a commit of this repo (`rootflo/wavefront`) and checked against each file's
 sha256. To ship an SDK change:
 
 1. Run `deno task build` and commit the bundle with the source change.
