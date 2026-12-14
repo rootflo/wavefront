@@ -40,7 +40,18 @@ export class HttpClient {
       throw new FloActionsError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
     }
 
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (e) {
+      // Floware answered, so a write may have been applied even though its result is lost.
+      throw new FloActionsError(
+        `Failed to read floware's response to ${method} ${path} (${response.status}): ${
+          e instanceof Error ? e.message : e
+        }`,
+        response.status,
+      );
+    }
     let body: unknown = text;
     try {
       body = text ? JSON.parse(text) : null;

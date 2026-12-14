@@ -1,6 +1,6 @@
 // flo_actions 0.1.0
-// sha256: 0693ae9c366b57e9c6344199b25ef14629a54665b5db892d1801a51440131c19
-// built: 2026-12-11T12:48:00.225Z
+// sha256: 4f1da07c51645daf25d0b33cd4967b9de77c0d39742e234cbe2df4ee75785030
+// built: 2026-12-14T07:07:27.652Z
 // src/configuration.ts
 var ConfigurationActions = class {
   #http;
@@ -122,7 +122,12 @@ var HttpClient = class {
     } catch (e) {
       throw new FloActionsError(`Failed to reach floware: ${e instanceof Error ? e.message : e}`, 0);
     }
-    const text = await response.text();
+    let text;
+    try {
+      text = await response.text();
+    } catch (e) {
+      throw new FloActionsError(`Failed to read floware's response to ${method} ${path} (${response.status}): ${e instanceof Error ? e.message : e}`, response.status);
+    }
     let body = text;
     try {
       body = text ? JSON.parse(text) : null;

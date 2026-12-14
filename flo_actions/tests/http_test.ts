@@ -114,3 +114,24 @@ Deno.test('a network failure has status 0', async () => {
     'Failed to reach floware: connection refused',
   );
 });
+
+Deno.test('a body that fails mid-read keeps the response status', async () => {
+  let attempts = 0;
+  const flo = new FloActions({
+    baseUrl: 'http://floware.test',
+    fetch: () => {
+      attempts++;
+      const body = new ReadableStream({
+        pull: (controller) => controller.error(new TypeError('connection reset')),
+      });
+      return Promise.resolve(new Response(body, { status: 200 }));
+    },
+  });
+
+  await rejectsWith(
+    flo.datasource.insert('ds', 't', { a: 1 }),
+    200,
+    "Failed to read floware's response to POST /floware/v1/datasources/ds/resources/t (200): connection reset",
+  );
+  assert.equal(attempts, 1);
+});
