@@ -52,22 +52,40 @@ environment:
 """
 
 
+# Outlasts hermes's longest run (HERMES_EXECUTION_TIMEOUT_SECONDS: default 10s, at most 30s).
+HERMES_TIMEOUT_SECONDS = 35
+
+
 class HermesClient:
-    def __init__(self, hermes_url: str):
+    def __init__(
+        self,
+        hermes_url: str,
+        floware_base_url: Optional[str] = None,
+        app_env: Optional[str] = None,
+        passthrough_secret: Optional[str] = None,
+    ):
         self.hermes_url = hermes_url
+        # Where hermes sends this floware's surfboard calls; hermes is shared, so it
+        # can't know this itself. The headers stay in hermes, away from processor code.
+        self.surfboard = None
+        if floware_base_url:
+            headers = {}
+            # Production ignores X-Passthrough; there the mesh's mTLS identifies hermes.
+            if app_env != 'production' and passthrough_secret:
+                headers['X-Passthrough'] = passthrough_secret
+            self.surfboard = {
+                'base_url': floware_base_url.rstrip('/'),
+                'headers': headers,
+            }
 
     async def execute_code(
         self, code: str, type: str, input: Dict[str, Any]
     ) -> Dict[str, Any]:
-        async with http.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f'{self.hermes_url}/execute',
-                json={
-                    'code': code,
-                    'type': type,
-                    'input': input,
-                },
-            )
+        payload = {'code': code, 'type': type, 'input': input}
+        if self.surfboard is not None:
+            payload['surfboard'] = self.surfboard
+        async with http.AsyncClient(timeout=HERMES_TIMEOUT_SECONDS) as client:
+            resp = await client.post(f'{self.hermes_url}/execute', json=payload)
         resp_json = resp.json()
         if resp.status_code != 200:
             raise Exception(resp_json['details'])
@@ -88,12 +106,20 @@ class MessageProcessorService:
         bucket_name: Optional[str] = None,
         cache_manager: Optional[CacheManager] = None,
         yaml_cache_seconds: Optional[int | str] = None,
+        floware_base_url: Optional[str] = None,
+        app_env: Optional[str] = None,
+        passthrough_secret: Optional[str] = None,
     ):
         self.cloud_storage_manager = cloud_storage_manager
         self.message_processor_repository = message_processor_repository
         self.bucket_name = bucket_name
         self.prefix = 'message_processors/v1'
-        self.hermes_client = HermesClient(hermes_url=hermes_url)
+        self.hermes_client = HermesClient(
+            hermes_url=hermes_url,
+            floware_base_url=floware_base_url,
+            app_env=app_env,
+            passthrough_secret=passthrough_secret,
+        )
         # Every write goes through this service, so it keeps the cached YAML
         # current; the TTL bounds staleness if a cache write fails. 0 = off.
         self.yaml_cache_seconds = (
