@@ -63,8 +63,10 @@ def _tag_request(scope: Dict[str, Any]) -> None:
         if request_id and request_id != _NO_REQUEST_ID:
             sentry_scope.set_tag('request_id', request_id)
 
-        # `request.state` is backed by `scope['state']`.
-        session = (scope.get('state') or {}).get('session')
+        # `request.state` is backed by `scope['state']`. The auth middleware
+        # sets `principal`; `session` is the shape older callers still set.
+        state = scope.get('state') or {}
+        session = state.get('principal') or state.get('session')
         user_id = getattr(session, 'user_id', None)
         if user_id:
             sentry_scope.set_user({'id': hash_user_id(str(user_id))})

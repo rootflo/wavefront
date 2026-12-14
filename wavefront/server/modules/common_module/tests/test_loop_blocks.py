@@ -37,8 +37,8 @@ def _frame(path: str, function: str, line: int = 10) -> str:
 STACK = (
     _frame('/usr/lib/python3.11/asyncio/base_events.py', 'run_forever')
     + _frame(
-        f'{WS}/user_management_module/user_management_module/authorization/require_auth.py',
-        'dispatch',
+        f'{WS}/user_management_module/user_management_module/authorization/session.py',
+        'validate_session_token',
     )
     + _frame(
         f'{WS}/db_repo_module/db_repo_module/cache/cache_manager.py', 'get_str', 120

@@ -1,7 +1,7 @@
 """ErrorReportingContextMiddleware: request id and identity on Sentry events.
 
 The app below mirrors floware's middleware order:
-fake auth (sets request.state.session) -> RequestIdMiddleware -> context.
+fake auth (sets request.state.principal) -> RequestIdMiddleware -> context.
 """
 
 from __future__ import annotations
@@ -34,13 +34,17 @@ class _Session:
 
 
 class _FakeAuth(BaseHTTPMiddleware):
-    """Stands in for RequireAuthMiddleware: a session for /user/* paths."""
+    """Stands in for RequireAuthMiddleware: a principal for /user/* paths, and
+    the older ``session`` shape for /session/* paths."""
 
     async def dispatch(self, request, call_next):
+        identity = _Session(
+            role_id='editor', user_id=USER_ID, session_id='session-secret'
+        )
         if request.url.path.startswith('/user/'):
-            request.state.session = _Session(
-                role_id='editor', user_id=USER_ID, session_id='session-secret'
-            )
+            request.state.principal = identity
+        elif request.url.path.startswith('/session/'):
+            request.state.session = identity
         return await call_next(request)
 
 
@@ -67,6 +71,10 @@ def _app(global_handler: bool = False) -> FastAPI:
     @app.get('/user/handled')
     async def user_handled():
         raise ValueError('handled')
+
+    @app.get('/session/unhandled')
+    async def session_unhandled():
+        raise RuntimeError('unhandled')
 
     @app.get('/anon/unhandled')
     async def anon_unhandled():
@@ -106,6 +114,15 @@ def test_unhandled_exception_carries_request_and_identity(start_sentry):
     serialized = _runtime_data(event)
     assert USER_ID not in serialized
     assert 'session-secret' not in serialized
+
+
+def test_request_state_session_is_still_read(start_sentry):
+    transport = start_sentry(frameworks=('fastapi',))
+    _get('/session/unhandled')
+
+    (event,) = transport.events
+    assert event['tags']['role_id'] == 'editor'
+    assert event['user'] == {'id': hash_user_id(USER_ID)}
 
 
 def test_error_logged_by_an_exception_handler_carries_context(start_sentry):

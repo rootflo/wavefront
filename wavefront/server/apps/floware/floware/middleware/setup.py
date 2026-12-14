@@ -11,7 +11,7 @@ from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
 from common_module.runtime_settings import RuntimeSettings
 from common_module.telemetry import BaggageMiddleware, instrument_fastapi
-from user_management_module.authorization.require_auth import RequireAuthMiddleware
+from floware.authorization import RequireAuthMiddleware
 
 
 def _middleware(cls: type[Any]) -> _MiddlewareFactory[Any]:
@@ -31,7 +31,7 @@ def add_middlewares(
     #     -> ErrorReportingContext -> Baggage
     # BaggageMiddleware and ErrorReportingContextMiddleware are added first
     # (innermost) so they run after RequireAuthMiddleware has set
-    # request.state.session and RequestIdMiddleware has set the request-id
+    # request.state.principal and RequestIdMiddleware has set the request-id
     # context var.
     app.add_middleware(_middleware(BaggageMiddleware))
     app.add_middleware(_middleware(ErrorReportingContextMiddleware))
