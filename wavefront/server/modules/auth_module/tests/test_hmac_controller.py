@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -53,19 +53,13 @@ def _repository():
 async def test_stores_protected_and_returns_plaintext_once(enabled):
     cipher = _cipher(enabled)
     repository = _repository()
-    request = SimpleNamespace(
-        state=SimpleNamespace(
-            session=SimpleNamespace(role_id='admin', user_id='u', session_id='s')
-        )
+    # The admin gate is the route's declaration, enforced before the handler.
+    response = await hmac_controller.generate_hmac_secret(
+        request=SimpleNamespace(state=SimpleNamespace()),
+        auth_secrets_repository=repository,
+        response_formatter=ResponseFormatter(),
+        secret_cipher=cipher,
     )
-
-    with patch.object(hmac_controller, 'check_is_admin', AsyncMock(return_value=True)):
-        response = await hmac_controller.generate_hmac_secret(
-            request=request,
-            auth_secrets_repository=repository,
-            response_formatter=ResponseFormatter(),
-            secret_cipher=cipher,
-        )
 
     assert response.status_code == 201
     returned = json.loads(response.body)['data']['client_secret']
@@ -83,17 +77,3 @@ def test_to_dict_never_carries_the_secret():
         updated_at=datetime(2026, 1, 1),
     )
     assert 'client_secret' not in row.to_dict()
-
-
-async def test_without_a_session_is_401_not_500():
-    repository = _repository()
-
-    response = await hmac_controller.generate_hmac_secret(
-        request=SimpleNamespace(state=SimpleNamespace()),
-        auth_secrets_repository=repository,
-        response_formatter=ResponseFormatter(),
-        secret_cipher=_cipher(False),
-    )
-
-    assert response.status_code == 401
-    repository.create.assert_not_called()

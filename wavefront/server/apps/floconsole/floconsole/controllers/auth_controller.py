@@ -1,3 +1,4 @@
+from authz_module import Legacy, public_route, requires
 from uuid import uuid4
 
 from common_module.common_container import CommonContainer
@@ -28,7 +29,7 @@ class AuthRequest(BaseModel):
     password: str
 
 
-@auth_router.post('/authenticate')
+@auth_router.post('/authenticate', dependencies=[Depends(public_route)])
 @inject
 async def authenticate(
     request: Request,
@@ -49,7 +50,8 @@ async def authenticate(
         auth_data.password, user.password
     ):
         # Handle failed login attempt
-        logger.error(f'Authentication failed for email: {auth_data.email}')
+        # No email in logs: it is personal data, and failed logins are routine.
+        logger.warning('Authentication failed: unknown email or wrong password')
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content=response_formatter.buildErrorResponse(
@@ -57,7 +59,7 @@ async def authenticate(
             ),
         )
     if user.deleted:
-        logger.error(f'Authentication attempt for disabled user: {auth_data.email}')
+        logger.warning(f'Authentication attempt for disabled user {user.id}')
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content=response_formatter.buildErrorResponse('User account is disabled'),
@@ -84,7 +86,7 @@ async def authenticate(
     current = await user_repository.find_one(id=user.id)
     if current is None or current.deleted or current.password != user.password:
         logger.warning(
-            f'Login for {auth_data.email} rejected: account changed during login'
+            f'Login for user {user.id} rejected: account changed during login'
         )
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -110,7 +112,10 @@ async def authenticate(
     )
 
 
-@auth_router.post('/logout')
+@auth_router.post(
+    '/logout',
+    dependencies=[Depends(requires('console:Logout', legacy=Legacy.CONSOLE_USER))],
+)
 @inject
 async def logout(
     request: Request,
@@ -121,8 +126,8 @@ async def logout(
         Provide[CommonContainer.response_formatter]
     ),
 ):
-    # Get the current session from request state
-    current_session = request.state.session
+    # The caller's session, as the authentication middleware found it
+    current_session = request.state.principal
 
     # Delete the session from database
     await session_repository.delete_all(id=current_session.session_id)

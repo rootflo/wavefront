@@ -10,6 +10,11 @@ from pathlib import Path
 
 from common_module.common_container import CommonContainer
 from common_module.config_loader import load_ini
+from common_module.error_reporting import (
+    ErrorReportingSettings,
+    configure_error_reporting,
+    shutdown_error_reporting,
+)
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.cache.redis_settings import RedisSettings
 from dependency_injector import containers
@@ -65,6 +70,13 @@ def create_container() -> ApplicationContainer:
 def main():
     container = create_container()
     config = container.config()
+    # Sentry, errors only; off while [sentry] dsn is empty. No framework
+    # integration: failures surface as error logs, which become events.
+    configure_error_reporting(
+        ErrorReportingSettings.from_config(
+            config, default_service_name=config['env_config']['app_name']
+        )
+    )
     runtime = container.common.runtime_settings()
 
     app_config = config['app_config']
@@ -96,7 +108,11 @@ def main():
         retry_count=int(app_config['retry_count']),
     )
 
-    listener.run_workers(thread_count=2)
+    try:
+        listener.run_workers(thread_count=2)
+    finally:
+        # Sends pending Sentry events, waiting up to 2s, once the workers stop.
+        shutdown_error_reporting()
 
 
 if __name__ == '__main__':

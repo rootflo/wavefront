@@ -4,6 +4,7 @@ Used by the auth middleware's route lists and by payload-encryption rules.
 """
 
 import re
+from collections.abc import Sequence
 
 
 def matches_dynamic_route(path: str, route_pattern: str) -> bool:
@@ -31,7 +32,7 @@ def matches_dynamic_route(path: str, route_pattern: str) -> bool:
     return bool(re.match(regex_pattern, path))
 
 
-def matches_any_route(path: str, route_patterns: list[str]) -> bool:
+def matches_any_route(path: str, route_patterns: Sequence[str]) -> bool:
     """Check if a path matches any route in the list (supports {param} placeholders)."""
     return any(
         path == pattern if '{' not in pattern else matches_dynamic_route(path, pattern)

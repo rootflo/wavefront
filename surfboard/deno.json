@@ -1,0 +1,17 @@
+{
+  "name": "@rootflo/surfboard",
+  "version": "0.1.0",
+  "exports": "./src/mod.ts",
+  "tasks": {
+    "build": "deno run --allow-read=. --allow-write=bundle --allow-run=deno scripts/build.ts",
+    "check": "deno check src/ tests/ scripts/",
+    "test": "deno test tests/"
+  },
+  "fmt": {
+    "singleQuote": true,
+    "lineWidth": 100
+  },
+  "compilerOptions": {
+    "strict": true
+  }
+}

@@ -272,8 +272,14 @@ export class DatasourcesService {
     return response;
   }
 
-  async getAllDynamicQueries(dataSourceId: string): Promise<AllDynamicQueriesResponse> {
-    const response = await this.http.get(`/v1/:appId/floware/v1/${dataSourceId}/dynamic-queries`);
+  async getAllDynamicQueries(
+    dataSourceId: string,
+    pageNumber: number = 1,
+    pageSize: number = 50
+  ): Promise<AllDynamicQueriesResponse> {
+    const response = await this.http.get(`/v1/:appId/floware/v1/${dataSourceId}/dynamic-queries`, {
+      params: { page_number: pageNumber, page_size: pageSize },
+    });
     return response;
   }
 

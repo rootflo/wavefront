@@ -1,6 +1,6 @@
+from authz_module import Legacy, from_path, requires
 import secrets
 import uuid
-from typing import Optional
 
 from auth_module.auth_container import AuthContainer
 from auth_module.services.payload_encryption_service import (
@@ -20,8 +20,6 @@ from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRouter
-from user_management_module.utils.user_utils import check_is_admin
-from user_management_module.utils.user_utils import get_current_user
 
 hmac_router = APIRouter()
 
@@ -29,25 +27,19 @@ hmac_router = APIRouter()
 MAX_LISTED_SECRETS = 1000
 
 
-async def _admin_error(
-    request: Request, response_formatter: ResponseFormatter
-) -> Optional[JSONResponse]:
-    """None when the caller is an admin, otherwise the response to return."""
-    if getattr(request.state, 'session', None) is None:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Not authenticated'),
+@hmac_router.post(
+    '/v1/developer/secrets',
+    dependencies=[
+        Depends(
+            requires(
+                'developer:CreateHmacSecret',
+                resource=from_path('hmac_secret'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
         )
-    role_id, _, _ = get_current_user(request)
-    if not await check_is_admin(role_id):
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content=response_formatter.buildErrorResponse('Admin access required'),
-        )
-    return None
-
-
-@hmac_router.post('/v1/developer/secrets')
+    ],
+)
 @inject
 async def generate_hmac_secret(
     request: Request,
@@ -60,9 +52,6 @@ async def generate_hmac_secret(
     secret_cipher: SecretCipher = Depends(Provide[CommonContainer.secret_cipher]),
 ):
     """Generate a new HMAC client key and secret pair."""
-    if error := await _admin_error(request, response_formatter):
-        return error
-
     # Generate cryptographically secure random values
     client_key = f'hmac_{uuid.uuid4().hex[:16]}'
     client_secret = secrets.token_hex(32)  # 64 character hex string
@@ -85,7 +74,19 @@ async def generate_hmac_secret(
     )
 
 
-@hmac_router.get('/v1/developer/secrets')
+@hmac_router.get(
+    '/v1/developer/secrets',
+    dependencies=[
+        Depends(
+            requires(
+                'developer:ListHmacSecrets',
+                resource=from_path('hmac_secret'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def list_hmac_secrets(
     request: Request,
@@ -97,9 +98,6 @@ async def list_hmac_secrets(
     ),
 ):
     """List HMAC client keys. Secrets are never returned after creation."""
-    if error := await _admin_error(request, response_formatter):
-        return error
-
     rows = await auth_secrets_repository.find(
         limit=MAX_LISTED_SECRETS, order_by='created_at'
     )
@@ -120,7 +118,19 @@ async def list_hmac_secrets(
     )
 
 
-@hmac_router.delete('/v1/developer/secrets/{client_key}')
+@hmac_router.delete(
+    '/v1/developer/secrets/{client_key}',
+    dependencies=[
+        Depends(
+            requires(
+                'developer:DeleteHmacSecret',
+                resource=from_path('hmac_secret', 'client_key'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def delete_hmac_secret(
     request: Request,
@@ -140,9 +150,6 @@ async def delete_hmac_secret(
     Refused while a payload-encryption rule names the key: the route would
     otherwise keep requiring a key nobody can use any more.
     """
-    if error := await _admin_error(request, response_formatter):
-        return error
-
     if not await auth_secrets_repository.find_one(client_key=client_key):
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -170,7 +177,19 @@ async def delete_hmac_secret(
     )
 
 
-@hmac_router.get('/v1/developer/payload-encryption')
+@hmac_router.get(
+    '/v1/developer/payload-encryption',
+    dependencies=[
+        Depends(
+            requires(
+                'developer:GetPayloadEncryptionRules',
+                resource=from_path('payload_encryption'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def get_payload_encryption_rules(
     request: Request,
@@ -182,9 +201,6 @@ async def get_payload_encryption_rules(
     ),
 ):
     """The routes that take an encrypted body, and the keys allowed on each."""
-    if error := await _admin_error(request, response_formatter):
-        return error
-
     settings = await payload_encryption_service.get_settings()
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -192,7 +208,19 @@ async def get_payload_encryption_rules(
     )
 
 
-@hmac_router.put('/v1/developer/payload-encryption')
+@hmac_router.put(
+    '/v1/developer/payload-encryption',
+    dependencies=[
+        Depends(
+            requires(
+                'developer:UpdatePayloadEncryptionRules',
+                resource=from_path('payload_encryption'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def put_payload_encryption_rules(
     request: Request,
@@ -208,9 +236,6 @@ async def put_payload_encryption_rules(
 
     Other workers pick the change up within the rules cache TTL (30s).
     """
-    if error := await _admin_error(request, response_formatter):
-        return error
-
     try:
         stored = await payload_encryption_service.replace_settings(settings)
     except UnknownClientKeysError as exc:

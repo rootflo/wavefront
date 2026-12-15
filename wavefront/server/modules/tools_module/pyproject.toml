@@ -3,7 +3,8 @@ name = "tools_module"
 version = "0.1.0"
 description = "Tools module for Flo AI agent system"
 dependencies = [
-    "flo-ai[video]==1.1.21",
+    "authz-module",
+    "flo-ai[video]==1.1.22",
     "flo-lib",
     "httpx>=0.27.0,<1.0.0",
     "flo_cloud",
@@ -15,6 +16,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 flo-cloud = { workspace = true }
 flo-lib = { workspace = true }
 common-module = { workspace = true }

@@ -109,6 +109,13 @@ class TestIsGuarded:
         from types import SimpleNamespace
         from flo_ai.llm.guarded_llm import GuardedLLM
 
-        stub_llm = SimpleNamespace(model='m', api_key='k', temperature=0.5, kwargs={})
+        stub_llm = SimpleNamespace(
+            model='m',
+            api_key='k',
+            temperature=0.5,
+            kwargs={},
+            rate_limit_max_wait=None,
+            rate_limit_retries=None,
+        )
         guarded = GuardedLLM(stub_llm, object())
         assert is_guarded(guarded) is True
