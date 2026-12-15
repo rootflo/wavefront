@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from authz_module import principal_of
 from common_module.feature.feature_flag import (
     DATASOURCE_AUDIT_ENABLED_FLAG,
     FeatureFlags,
@@ -31,7 +32,6 @@ from common_module.middleware.request_id_middleware import get_current_request_i
 from common_module.utils.serializer import serialize_values
 from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
-from user_management_module.utils.user_utils import get_current_user
 
 # Bounds on how much of a mutation is stored. Either can be set to None to lift
 # that limit entirely; `rows_affected` is taken from cursor.rowcount and is never
@@ -168,13 +168,10 @@ class DatasourceAuditService:
             return
 
         try:
-            # get_current_user returns (role_id, user_id, session_id) — that
-            # order reads backwards, so unpack into named locals and pass by
-            # keyword, which makes a transposition visible at review.
-            role_id, user_id, _session_id = get_current_user(request)
+            principal = principal_of(request)
             actor = AuditActor(
-                user_id=user_id,
-                role_id=role_id,
+                user_id=principal.id,
+                role_id=principal.role_id,
                 request_id=get_current_request_id(),
             )
             # The mutation committed now; the row may be written seconds later,

@@ -28,10 +28,7 @@ from db_repo_module.cache.cache_manager import CacheUnavailableError
 from floware.middleware import payload_encryption as middleware_module
 from floware.middleware import setup as middleware_setup
 from floware.middleware.payload_encryption import PayloadEncryptionMiddleware
-from user_management_module.authorization.require_auth import (
-    RequireAuthMiddleware,
-    validate_hmac_signature,
-)
+from floware.authorization import RequireAuthMiddleware, validate_hmac_signature
 from user_management_module.constants.auth import RootfloHeaders
 
 KEY_A = 'hmac_aaaaaaaaaaaaaaaa'
@@ -312,9 +309,13 @@ class _HmacOnly(BaseHTTPMiddleware):
         self.repository = repository
 
     async def dispatch(self, request, call_next):
-        if not await validate_hmac_signature(
-            request, self.repository, SecretCipher(enabled=False)
-        ):
+        async def find_secret(client_key):
+            row = await self.repository.find_one(client_key=client_key)
+            if row is None:
+                return None
+            return await SecretCipher(enabled=False).areveal(row.client_secret)
+
+        if not await validate_hmac_signature(request, find_secret):
             return JSONResponse(status_code=401, content={'error': 'hmac'})
         return await call_next(request)
 

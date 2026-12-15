@@ -3,7 +3,7 @@ import { EmptyStateCard } from '@app/components/EmptyCard';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ResourceListSkeleton } from '@app/components/ResourceList';
-import { Alert, AlertDescription, AlertTitle } from '@app/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@wavefront/ui/alert';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -11,9 +11,9 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from '@app/components/ui/alert-dialog';
-import { Button } from '@app/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@app/components/ui/table';
+} from '@wavefront/ui/alert-dialog';
+import { Button } from '@wavefront/ui/button';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@wavefront/ui/table';
 import {
   useCreateHmacKey,
   useDeleteConfirm,

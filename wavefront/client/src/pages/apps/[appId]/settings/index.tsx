@@ -1,7 +1,7 @@
 import { PageActionsContext } from '@app/components/PageActionsContext';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
 import PageTitle from '@app/components/PageTitle';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@wavefront/ui/tabs';
 import { useDashboardStore } from '@app/store';
 import React, { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';

@@ -20,6 +20,8 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.49b0",
     "opentelemetry-instrumentation-redis>=0.49b0",
     "opentelemetry-instrumentation-httpx>=0.49b0",
+    # Error reporting core; it pins sentry-sdk (below 3).
+    "flo-error-reporting",
     "flo-lib",
     "flo-utils",
 ]
@@ -32,6 +34,7 @@ dev = [
 ]
 
 [tool.uv.sources]
+flo-error-reporting = { workspace = true }
 flo-lib = { workspace = true }
 flo-utils = { workspace = true }
 

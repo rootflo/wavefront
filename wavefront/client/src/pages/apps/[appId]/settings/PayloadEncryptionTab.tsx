@@ -1,11 +1,11 @@
 import { EmptyStateCard } from '@app/components/EmptyCard';
 import ListHeader from '@app/components/ListHeader';
 import MultiSelect from '@app/components/MultiSelect';
-import { Alert, AlertDescription, AlertTitle } from '@app/components/ui/alert';
-import { Button } from '@app/components/ui/button';
-import { Input } from '@app/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@app/components/ui/select';
-import { Skeleton } from '@app/components/ui/skeleton';
+import { Alert, AlertDescription, AlertTitle } from '@wavefront/ui/alert';
+import { Button } from '@wavefront/ui/button';
+import { Input } from '@wavefront/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
+import { Skeleton } from '@wavefront/ui/skeleton';
 import { useGetHmacKeys, useGetPayloadEncryptionRules, useUpdatePayloadEncryptionRules } from '@app/hooks';
 import { extractErrorMessage } from '@app/lib/errors';
 import { cn } from '@app/lib/utils';

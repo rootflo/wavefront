@@ -8,14 +8,16 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "common-module",
     "db-repo-module",
     "llm-inference-config-module",
     "user-management-module",
-    "flo-ai==1.1.21",
+    "flo-ai==1.1.22",
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 common-module = { workspace = true }
 db-repo-module = { workspace = true }
 llm-inference-config-module = { workspace = true }

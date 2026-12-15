@@ -1,4 +1,4 @@
-import { Button } from '@app/components/ui/button';
+import { Button } from '@wavefront/ui/button';
 import { useNotifyStore } from '@app/store';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { Check, Copy } from 'lucide-react';

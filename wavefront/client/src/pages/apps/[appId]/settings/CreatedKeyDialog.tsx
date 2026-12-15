@@ -1,5 +1,5 @@
-import { Alert, AlertDescription, AlertTitle } from '@app/components/ui/alert';
-import { Button } from '@app/components/ui/button';
+import { Alert, AlertDescription, AlertTitle } from '@wavefront/ui/alert';
+import { Button } from '@wavefront/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -7,7 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@app/components/ui/dialog';
+} from '@wavefront/ui/dialog';
 import { CreatedHmacKey } from '@app/types/payload-encryption';
 import { AlertTriangle } from 'lucide-react';
 import React from 'react';

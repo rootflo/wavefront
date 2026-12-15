@@ -30,10 +30,12 @@ RUN apk upgrade --no-cache && \
 RUN adduser -D -u 1000 appuser && chown -R appuser:appuser /app
 
 COPY --chown=appuser:appuser wavefront/server/pyproject.toml wavefront/server/uv.lock wavefront/server/.python-version ./
+COPY --chown=appuser:appuser wavefront/server/modules/authz_module /app/modules/authz_module
 COPY --chown=appuser:appuser wavefront/server/modules/common_module /app/modules/common_module
 COPY --chown=appuser:appuser wavefront/server/packages/flo_cloud /app/packages/flo_cloud
 COPY --chown=appuser:appuser wavefront/server/packages/flo_utils /app/packages/flo_utils
 COPY --chown=appuser:appuser wavefront/server/packages/flo_lib /app/packages/flo_lib
+COPY --chown=appuser:appuser wavefront/server/packages/flo_error_reporting /app/packages/flo_error_reporting
 COPY --chown=appuser:appuser wavefront/server/apps/inference_app /app/apps/inference_app
 
 USER appuser
