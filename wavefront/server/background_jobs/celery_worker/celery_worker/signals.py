@@ -1,6 +1,9 @@
 """Celery worker process signals (telemetry, error reporting, guardrails warmup, event-loop teardown)."""
 
+import sys
+
 from celery.signals import (
+    worker_init,
     worker_process_init,
     worker_process_shutdown,
     worker_shutdown,
@@ -46,6 +49,26 @@ def setup_error_reporting(**kwargs):
         ),
         frameworks=('celery',),
     )
+
+
+@worker_init.connect
+def check_result_cache(**kwargs):
+    """Exit before taking tasks when the results Redis can't be reached.
+
+    Workers report every status through Redis, so without it each task would
+    fail slowly and its run would stay pending. Exiting non-zero lets the
+    orchestrator restart the worker and makes the outage visible. worker_init
+    fires in the main process for every pool, before any child forks; the
+    check's client is closed so no connection is inherited across the fork.
+    """
+    from common_module.log.logger import logger
+    from celery_worker.services import build_result_cache
+
+    try:
+        build_result_cache().close()
+    except Exception:
+        logger.exception('Cannot reach Redis for result events; stopping the worker')
+        sys.exit(1)
 
 
 @worker_process_init.connect

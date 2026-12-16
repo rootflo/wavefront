@@ -12,6 +12,7 @@ from celery_worker.settings import MAX_RETRIES, RETRY_DELAY
 from celery_worker.tasks.helpers import (
     build_history,
     now_iso,
+    publish_failure,
     publish_result,
     reconstruct_inputs,
     save_json,
@@ -20,14 +21,14 @@ from celery_worker.tasks.helpers import (
 
 async def _run(task, payload: Dict) -> None:
     execution_id = payload['execution_id']
-    # Set up inside the try so a failure here still reports the run as failed
-    # instead of leaving it pending.
-    services = None
+    # Checked at worker startup (signals.check_result_cache), so this is the
+    # one cache every status event goes to, even when get_services() fails.
+    cache = get_result_cache()
+    in_progress_published = False
 
     try:
-        services = get_services()
         publish_result(
-            services.cache,
+            cache,
             execution_id,
             {
                 'execution_id': execution_id,
@@ -36,6 +37,10 @@ async def _run(task, payload: Dict) -> None:
                 'error': '',
             },
         )
+        in_progress_published = True
+        # Set up inside the try so a failure here still reports the run as
+        # failed instead of leaving it pending.
+        services = get_services()
 
         inputs = await asyncio.to_thread(
             reconstruct_inputs, payload, services.cloud_storage
@@ -82,7 +87,7 @@ async def _run(task, payload: Dict) -> None:
         )
 
         publish_result(
-            services.cache,
+            cache,
             execution_id,
             {
                 'execution_id': execution_id,
@@ -100,16 +105,10 @@ async def _run(task, payload: Dict) -> None:
         error_msg = str(exc)
         logger.error(f'Workflow execution failed: {execution_id} — {error_msg}')
 
-        publish_result(
-            services.cache if services is not None else get_result_cache(),
-            execution_id,
-            {
-                'execution_id': execution_id,
-                'status': 'failed',
-                'error': error_msg,
-                'completed_at': now_iso(),
-            },
-        )
+        if in_progress_published:
+            publish_failure(cache, execution_id, error_msg)
+        # Otherwise Redis already failed the in_progress publish, after its
+        # retries; skip a second round so the worker slot frees up sooner.
         raise  # triggers Celery retry if MAX_RETRIES > 0
 
 

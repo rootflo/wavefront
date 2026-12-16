@@ -100,6 +100,28 @@ def publish_result(cache, execution_id: str, fields: Dict) -> str:
     return message_id
 
 
+def publish_failure(cache, execution_id: str, error_msg: str) -> None:
+    """Publish a failed status without hiding the error that failed the run.
+
+    Called from a task's except block, so a Redis error here must not replace
+    the original exception that Celery and Sentry report: log it instead.
+    """
+    try:
+        publish_result(
+            cache,
+            execution_id,
+            {
+                'execution_id': execution_id,
+                'status': 'failed',
+                'error': error_msg,
+                'completed_at': now_iso(),
+            },
+        )
+    except Exception:
+        # publish_result has already logged the failure with its key.
+        pass
+
+
 def save_json(cloud_storage, bucket: str, key: str, data: Any) -> None:
     cloud_storage.save_small_file(
         file_content=json.dumps(data, default=str).encode('utf-8'),

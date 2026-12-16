@@ -5,6 +5,7 @@ Cloud / Redis / DB settings come from package config.ini.
 """
 
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -19,9 +20,9 @@ from agents_module.services.workflow_inference_service import (
 )
 from common_module.common_container import CommonContainer
 from common_module.config_loader import is_truthy
+from common_module.log.logger import logger
 from common_module.security.secret_cipher import UnavailableSecretCipher
 from db_repo_module.cache.cache_manager import CacheManager
-from db_repo_module.cache.redis_settings import RedisSettings
 from db_repo_module.database.connection import DatabaseConfig, DatabaseClient
 from db_repo_module.db_repo_container import DatabaseModuleContainer
 from flo_cloud.cloud_storage import CloudStorageManager
@@ -49,7 +50,9 @@ class WorkerServices:
 
 
 _lock = threading.Lock()
+_result_cache_lock = threading.Lock()
 _services: Optional[WorkerServices] = None
+_result_cache: Optional[CacheManager] = None
 
 
 def _build_db_client(database: dict) -> DatabaseClient:
@@ -201,42 +204,66 @@ def get_services() -> WorkerServices:
                 'storage.application_bucket (APPLICATION_BUCKET) must be set in config.ini'
             )
 
+        result_cache = get_result_cache()
         container = ApplicationContainer()
         container.config.from_dict(CONFIG)
+        # One Redis pool per process: share the startup-checked cache.
+        container.db.cache_manager.override(providers.Object(result_cache))
         container.init_resources()
 
-        _services = WorkerServices(
-            agent_inference=container.agents.agent_inference_service(),
-            workflow_inference=container.agents.workflow_inference_service(),
-            cloud_storage=container.common.cloud_storage_manager(),
-            cache=container.db.cache_manager(),
-            execution_bucket=bucket_name,
-            llm_config_client=container.llm_config_client(),
-            guardrails_engine=_guardrails_engine(container.guardrails()),
-        )
+        try:
+            services = WorkerServices(
+                agent_inference=container.agents.agent_inference_service(),
+                workflow_inference=container.agents.workflow_inference_service(),
+                cloud_storage=container.common.cloud_storage_manager(),
+                cache=container.db.cache_manager(),
+                execution_bucket=bucket_name,
+                llm_config_client=container.llm_config_client(),
+                guardrails_engine=_guardrails_engine(container.guardrails()),
+            )
+        except Exception:
+            # Otherwise the next task starts the resources again on top.
+            container.shutdown_resources()
+            raise
+        _services = services
 
     return _services
 
 
-def get_result_cache() -> CacheManager:
-    """Return a cache to publish result events on, even if get_services() failed.
+def build_result_cache(attempts: int = 3, initial_backoff: float = 1.0) -> CacheManager:
+    """Connect to the Redis that result events go to, retrying with backoff.
 
-    A task that fails while building its services (for example on a missing
-    setting) still has to report the run as failed, or it stays pending.
+    Uses DatabaseModuleContainer's own cache_manager provider, so the client
+    gets the same full [redis] settings and namespace as everywhere else.
+    CacheManager pings on construction; the last failure is raised.
     """
-    if _services is not None:
-        return _services.cache
+    for attempt in range(1, attempts + 1):
+        try:
+            container = DatabaseModuleContainer(db_client=providers.Object(None))
+            container.config.from_dict(CONFIG)
+            return container.cache_manager()
+        except Exception as e:
+            if attempt == attempts:
+                raise
+            delay = initial_backoff * 2 ** (attempt - 1)
+            logger.warning(
+                f'Redis check {attempt}/{attempts} failed: {e}; retrying in {delay}s'
+            )
+            time.sleep(delay)
 
-    redis = CONFIG['redis']
-    return CacheManager(
-        namespace=CONFIG['env_config']['app_name'],
-        settings=RedisSettings(
-            host=redis['host'],
-            port=redis['port'],
-            protocol=redis['protocol'],
-            password=redis['password'],
-            db=redis['db'],
-            pool_size=redis['pool_size'],
-            pool_timeout=redis['pool_timeout'],
-        ),
-    )
+
+def get_result_cache() -> CacheManager:
+    """Return this process's cache for publishing result events.
+
+    It is separate from get_services(), so a task that fails while building
+    its services (for example on a missing setting) can still report the run
+    as failed instead of leaving it pending. get_services() reuses it.
+    """
+    global _result_cache
+    if _result_cache is not None:
+        return _result_cache
+
+    with _result_cache_lock:
+        if _result_cache is None:
+            _result_cache = build_result_cache()
+    return _result_cache
