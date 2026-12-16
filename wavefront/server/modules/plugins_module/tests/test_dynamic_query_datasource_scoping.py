@@ -17,7 +17,10 @@ from common_module.response_formatter import ResponseFormatter
 from plugins_module.controllers import datasource_controller
 from plugins_module.services import dynamic_query_service
 from plugins_module.services.dynamic_query_service import DynamicQueryService
-from plugins_module.utils.helper import generate_cache_key
+from plugins_module.utils.helper import (
+    generate_cache_key,
+    generate_export_filename_hash,
+)
 
 YAML = b'name: Sales\nqueries:\n  - id: q1\n    query: SELECT 1\n'
 
@@ -240,9 +243,58 @@ async def test_list_lists_queries_uploaded_before_scoping():
 # --- cache key --------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+async def test_list_returns_every_row_read_so_client_offsets_stay_aligned():
+    """A row with an unexpected path is still listed: the client advances its
+    offset by the entries returned, which must equal the rows the page read."""
+    rows = [
+        MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml'),
+        MagicMock(file_path='odd.yaml'),
+    ]
+    repo, _ = _listing_repo(total=4, rows=rows)
+
+    result = await _service(repo).retrive_dynamic_query_yaml('ds-a', limit=2, offset=0)
+
+    assert [y['full_path'] for y in result['yamls']] == [
+        'dynamic_query/v1/ds-a/sales.yaml',
+        'odd.yaml',
+    ]
+    assert result['yamls'][1] == {
+        'version': None,
+        'file': 'odd.yaml',
+        'full_path': 'odd.yaml',
+    }
+    assert result['has_more'] is True  # 0 + 2 < 4
+
+
 def test_cache_key_differs_per_datasource():
     assert generate_cache_key('sales', 'ds-a') != generate_cache_key('sales', 'ds-b')
     assert generate_cache_key('sales', 'ds-a') == generate_cache_key('sales', 'ds-a')
+
+
+OLD_SQL = [{'id': 'q', 'query': 'SELECT 1'}]
+NEW_SQL = [{'id': 'q', 'query': 'SELECT 2'}]
+
+
+def test_cache_key_changes_when_the_query_is_reuploaded():
+    assert generate_cache_key(
+        'sales', 'ds-a', query_content=OLD_SQL
+    ) != generate_cache_key('sales', 'ds-a', query_content=NEW_SQL)
+
+
+def test_export_hash_changes_when_the_query_is_reuploaded():
+    assert generate_export_filename_hash(
+        query_content=OLD_SQL
+    ) != generate_export_filename_hash(query_content=NEW_SQL)
+
+
+def test_keys_accept_yaml_values_json_cannot_encode():
+    """yaml.safe_load turns bare dates into date objects."""
+    from datetime import date
+
+    content = [{'id': 'q', 'query': 'SELECT 1', 'since': date(2026, 1, 1)}]
+    assert generate_cache_key('sales', 'ds-a', query_content=content)
+    assert generate_export_filename_hash(query_content=content)
 
 
 # --- controller -------------------------------------------------------------
@@ -283,10 +335,10 @@ def plugin():
         yield plugin_class.return_value
 
 
-def _query_service(found=True):
+def _query_service(found=True, content=None):
     service = MagicMock()
     service.get_dynamic_yaml_query = AsyncMock(
-        return_value=([{'id': 'q'}], 'Sales') if found else (None, None)
+        return_value=(content or [{'id': 'q'}], 'Sales') if found else (None, None)
     )
     return service
 
@@ -424,3 +476,49 @@ async def test_export_files_are_kept_per_datasource(plugin):
     prefixes = [c.kwargs['prefix'] for c in storage.list_files.call_args_list]
     assert prefixes[0].startswith('dynamic_query_exports/ds-a/export_sales_')
     assert prefixes[1].startswith('dynamic_query_exports/ds-b/export_sales_')
+
+
+@pytest.mark.asyncio
+async def test_execute_does_not_serve_results_of_the_previous_upload(plugin):
+    stored = {}
+    cache_manager = MagicMock()
+    cache_manager.add.side_effect = lambda key, value, **_: stored.__setitem__(
+        key, value
+    )
+    cache_manager.get_str.side_effect = stored.get
+
+    await _execute('ds-a', _query_service(content=OLD_SQL), cache_manager, 0)
+    plugin.execute_dynamic_query.reset_mock()
+    await _execute('ds-a', _query_service(content=NEW_SQL), cache_manager, 0)
+
+    plugin.execute_dynamic_query.assert_awaited_once()
+    assert plugin.execute_dynamic_query.await_args.args[0] == NEW_SQL
+
+
+@pytest.mark.asyncio
+async def test_execute_still_serves_the_cache_for_an_unchanged_query(plugin):
+    stored = {}
+    cache_manager = MagicMock()
+    cache_manager.add.side_effect = lambda key, value, **_: stored.__setitem__(
+        key, value
+    )
+    cache_manager.get_str.side_effect = stored.get
+
+    await _execute('ds-a', _query_service(content=OLD_SQL), cache_manager, 0)
+    plugin.execute_dynamic_query.reset_mock()
+    await _execute('ds-a', _query_service(content=OLD_SQL), cache_manager, 0)
+
+    plugin.execute_dynamic_query.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_export_of_a_reuploaded_query_uses_a_new_file(plugin):
+    storage = MagicMock()
+    storage.list_files.return_value = ([], False)
+    storage.generate_presigned_url.return_value = 'https://signed'
+
+    await _export('ds-a', _query_service(content=OLD_SQL), storage)
+    await _export('ds-a', _query_service(content=NEW_SQL), storage)
+
+    prefixes = [c.kwargs['prefix'] for c in storage.list_files.call_args_list]
+    assert prefixes[0] != prefixes[1]

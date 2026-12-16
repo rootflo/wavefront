@@ -121,21 +121,22 @@ class DynamicQueryService:
             )
             records = (await session.scalars(query)).all()
 
+        # One entry per record, never filtered after LIMIT: clients advance their
+        # offset by the number of entries, which must match the rows read.
         yamls = []
         for record in records:
             splitter = record.file_path.split('/')
-            if len(splitter) >= 3:
-                yamls.append(
-                    {
-                        'version': splitter[1],
-                        'file': splitter[-1],
-                        'full_path': record.file_path,
-                    }
-                )
+            yamls.append(
+                {
+                    'version': splitter[1] if len(splitter) >= 3 else None,
+                    'file': splitter[-1],
+                    'full_path': record.file_path,
+                }
+            )
 
         return {
             'yamls': yamls,
-            'has_more': offset + len(yamls) < total_count,
+            'has_more': offset + len(records) < total_count,
             'limit': limit,
             'offset': offset,
             'total_count': total_count,

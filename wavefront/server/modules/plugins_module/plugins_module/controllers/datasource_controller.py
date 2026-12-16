@@ -1562,6 +1562,7 @@ async def execute_dynamic_query(
         limit,
         offset,
         dynamic_query_params.params if dynamic_query_params else None,
+        query_content=yaml_query,
     )
     if not force_fetch:
         cached_result = cache_manager.get_str(cache_key)
@@ -1705,6 +1706,7 @@ async def export_dynamic_query_csv(
         offset=offset,
         params=dynamic_query_params.params if dynamic_query_params else None,
         rls_filter_str=rls_filter_str,
+        query_content=yaml_query,
     )
     filename = f'export_{query_id}_{export_hash}.csv'
     file_key = f'dynamic_query_exports/{datasource_id}/{filename}'

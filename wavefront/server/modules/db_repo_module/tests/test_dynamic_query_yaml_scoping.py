@@ -53,23 +53,40 @@ def _load_migration():
     return module
 
 
-def _op_with_orphans(remaining: int) -> MagicMock:
+class _FakeConnection:
+    """Answers the migration's lookups and records every statement run."""
+
+    def __init__(self, orphans=(), sql_datasources=(), shared_names=()):
+        self.answers = {
+            'FROM dynamic_query_yaml WHERE datasource_id IS NULL': list(orphans),
+            'FROM datasource WHERE type NOT IN': list(sql_datasources),
+            'GROUP BY name HAVING': list(shared_names),
+        }
+        self.statements = []
+
+    def execute(self, statement, params=None):
+        sql = str(statement)
+        self.statements.append((sql, params))
+        result = MagicMock()
+        for fragment, rows in self.answers.items():
+            if fragment in sql:
+                result.scalars.return_value.all.return_value = rows
+        return result
+
+    def updates(self):
+        return [(sql, p) for sql, p in self.statements if sql.startswith('UPDATE')]
+
+
+def _run(monkeypatch, step, connection):
+    migration = _load_migration()
     op = MagicMock()
-    op.get_bind.return_value.execute.return_value.scalar.return_value = remaining
+    op.get_bind.return_value = connection
+    monkeypatch.setattr(migration, 'op', op)
+    getattr(migration, step)()
     return op
 
 
-def test_upgrade_backfills_orphans_then_makes_the_composite_key(monkeypatch):
-    migration = _load_migration()
-    op = _op_with_orphans(remaining=0)
-    monkeypatch.setattr(migration, 'op', op)
-
-    migration.upgrade()
-
-    backfill_sql = str(op.get_bind.return_value.execute.call_args_list[0].args[0])
-    assert 'UPDATE dynamic_query_yaml' in backfill_sql
-    assert 'WHERE datasource_id IS NULL' in backfill_sql
-    op.alter_column.assert_called_once()
+def _assert_composite_key_made(op):
     assert op.alter_column.call_args.kwargs['nullable'] is False
     op.drop_constraint.assert_called_once_with(
         'dynamic_query_yaml_pkey', 'dynamic_query_yaml', type_='primary'
@@ -79,26 +96,82 @@ def test_upgrade_backfills_orphans_then_makes_the_composite_key(monkeypatch):
     )
 
 
-def test_upgrade_refuses_when_rows_cannot_be_assigned_a_datasource(monkeypatch):
+def test_upgrade_without_orphans_only_changes_the_key(monkeypatch):
+    connection = _FakeConnection()
+
+    op = _run(monkeypatch, 'upgrade', connection)
+
+    assert connection.updates() == []
+    _assert_composite_key_made(op)
+
+
+def test_upgrade_gives_orphans_to_the_only_sql_datasource(monkeypatch):
+    connection = _FakeConnection(orphans=['churn', 'sales'], sql_datasources=['pg'])
+
+    op = _run(monkeypatch, 'upgrade', connection)
+
+    [(sql, params)] = connection.updates()
+    assert 'WHERE datasource_id IS NULL' in sql
+    assert params == {'datasource_id': 'pg'}
+    _assert_composite_key_made(op)
+
+
+def test_upgrade_never_considers_file_storage_datasources(monkeypatch):
+    connection = _FakeConnection(orphans=['sales'], sql_datasources=['pg'])
+
+    _run(monkeypatch, 'upgrade', connection)
+
+    [(sql, params)] = [
+        (sql, p) for sql, p in connection.statements if 'FROM datasource' in sql
+    ]
+    assert 'type NOT IN' in sql
+    assert set(params['file_types']) == {'aws_s3', 'gcs', 'azure_blob_storage'}
+
+
+@pytest.mark.parametrize('sql_datasources', [[], ['pg-1', 'pg-2']])
+def test_upgrade_refuses_to_guess_without_exactly_one_sql_datasource(
+    monkeypatch, sql_datasources
+):
+    connection = _FakeConnection(
+        orphans=['churn', 'sales'], sql_datasources=sql_datasources
+    )
+
+    with pytest.raises(RuntimeError, match=r'2 dynamic_query_yaml row.*churn, sales'):
+        _run(monkeypatch, 'upgrade', connection)
+
+    assert connection.updates() == []
+
+
+def test_upgrade_refusal_leaves_the_schema_alone(monkeypatch):
     migration = _load_migration()
-    op = _op_with_orphans(remaining=3)
+    op = MagicMock()
+    op.get_bind.return_value = _FakeConnection(orphans=['sales'])
     monkeypatch.setattr(migration, 'op', op)
 
-    with pytest.raises(RuntimeError, match='3 dynamic_query_yaml row'):
+    with pytest.raises(RuntimeError):
         migration.upgrade()
 
     op.alter_column.assert_not_called()
     op.drop_constraint.assert_not_called()
 
 
-def test_downgrade_restores_the_name_only_key(monkeypatch):
-    migration = _load_migration()
-    op = MagicMock()
-    monkeypatch.setattr(migration, 'op', op)
-
-    migration.downgrade()
+def test_downgrade_restores_the_name_only_nullable_key(monkeypatch):
+    op = _run(monkeypatch, 'downgrade', _FakeConnection())
 
     op.create_primary_key.assert_called_once_with(
         'dynamic_query_yaml_pkey', 'dynamic_query_yaml', ['name']
     )
     assert op.alter_column.call_args.kwargs['nullable'] is True
+
+
+def test_downgrade_refuses_when_a_name_is_on_two_datasources(monkeypatch):
+    migration = _load_migration()
+    op = MagicMock()
+    op.get_bind.return_value = _FakeConnection(shared_names=['sales'])
+    monkeypatch.setattr(migration, 'op', op)
+
+    with pytest.raises(RuntimeError, match='more than one datasource: sales'):
+        migration.downgrade()
+
+    op.drop_constraint.assert_not_called()
+    op.create_primary_key.assert_not_called()
