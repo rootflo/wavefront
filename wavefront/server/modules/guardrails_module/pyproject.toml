@@ -8,17 +8,19 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "common-module",
     "db-repo-module",
     "flo-cloud",
     "flo-lib",
-    "flo-ai[guardrails]==1.1.21",
+    "flo-ai[guardrails]==1.1.22",
     "fastapi>=0.100.0",
     "pydantic>=2.0.0",
     "dependency-injector>=4.40.0",
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 common-module = { workspace = true }
 db-repo-module = { workspace = true }
 flo-cloud = { workspace = true }

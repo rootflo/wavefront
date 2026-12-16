@@ -1,9 +1,11 @@
+from authz_module import Legacy, from_path, requires
 import base64
 import dataclasses
 import math
 from typing import List, Optional, Tuple, cast
 import uuid
 
+from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
 from db_repo_module.models.knowledge_base_embeddings import (
@@ -138,7 +140,11 @@ async def _resolve_image_data(
 
     try:
         bucket, key = cloud_storage.get_bucket_key(url)
-        image_bytes = cloud_storage.read_file(bucket, key)
+        image_bytes = await run_in_pool(
+            Pool.STORAGE, cloud_storage.read_file, bucket, key
+        )
+    except BlockingPoolBusyError:
+        raise  # overload: answer 503, don't swallow it
     except Exception as e:
         return (
             None,
@@ -200,7 +206,18 @@ def _result_limit(top_k: Optional[int], limit: Optional[int]) -> int:
     return top_k if top_k is not None else DEFAULT_TOP_K
 
 
-@rag_retrieval_router.post('/v1/knowledge-base/{kb_id}/retrieve')
+@rag_retrieval_router.post(
+    '/v1/knowledge-base/{kb_id}/retrieve',
+    dependencies=[
+        Depends(
+            requires(
+                'knowledge_bases:Query',
+                resource=from_path('knowledge_base', 'kb_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def retrieve_query(
     kb_id: uuid.UUID,
@@ -631,7 +648,18 @@ def _embedding_rows(embedding: EmbeddingSchema) -> List[KnowledgeBaseEmbeddings]
     return rows
 
 
-@rag_retrieval_router.post('/v1/store_embedding')
+@rag_retrieval_router.post(
+    '/v1/store_embedding',
+    dependencies=[
+        Depends(
+            requires(
+                'knowledge_bases:CreateEmbeddings',
+                resource=from_path('knowledge_base'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def store_embeddings(
     payload: DocWiseEmbeddingSchema,

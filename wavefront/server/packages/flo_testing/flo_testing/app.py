@@ -14,9 +14,9 @@ from fastapi.testclient import TestClient
 
 def build_app(*routers: Any, prefix: str = '/floware') -> FastAPI:
     from common_module.middleware.request_id_middleware import RequestIdMiddleware
-    from user_management_module.authorization.require_auth import (
-        RequireAuthMiddleware,
-    )
+
+    # floware's own middleware, so module suites run behind the real stack.
+    from floware.authorization import RequireAuthMiddleware
 
     app = FastAPI()
     app.add_middleware(RequestIdMiddleware)

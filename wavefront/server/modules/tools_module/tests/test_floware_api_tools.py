@@ -80,6 +80,7 @@ class TestBuildFunctionRegistry:
         for name in (
             'datasource_insert_rows',
             'datasource_insert_multi',
+            'datasource_update_rows',
             'datasource_execute_query',
             'send_email',
             'fetch_configuration',
@@ -197,11 +198,122 @@ class TestFunctionNodeAdapterWithBoundTools:
         assert sent['api'] == 'workflow-value'
         assert 'message_processor_id' not in sent
 
+    async def test_failed_insert_fails_the_node(self, http):
+        http.reply = lambda request: httpx.Response(500, text='boom')
+        registry = build_function_registry(FlowareApiClient('http://one'))
+        adapter = create_function_node_adapter(
+            registry['datasource_insert_multi'], 'datasource_insert_multi'
+        )
+
+        with pytest.raises(Exception, match=r'Multi-insert failed \(500\): boom'):
+            await adapter(
+                inputs=[UserMessage(content='{"inserts": []}')], datasource_id='ds-1'
+            )
+
     def test_lookup_uses_the_given_registry(self):
         registry = build_function_registry(FlowareApiClient('http://one'))
 
         assert get_function_node_adapter('send_email', registry) is not None
         assert get_function_node_adapter('nope', registry) is None
+
+
+class TestDatasourceUpdateRows:
+    @staticmethod
+    def _ok(count):
+        return lambda request: httpx.Response(
+            200,
+            json={
+                'meta': {'status': 'success'},
+                'data': {
+                    'message': f'Updated {count} rows successfully',
+                    'updated_rows': count,
+                },
+            },
+        )
+
+    @staticmethod
+    def _failure(status, error):
+        return lambda request: httpx.Response(
+            status, json={'meta': {'status': 'failure', 'error': error}}
+        )
+
+    async def test_sends_patch_with_filter_and_data(self, http):
+        http.reply = self._ok(2)
+        registry = build_function_registry(FlowareApiClient('http://one'))
+
+        result = await registry['datasource_update_rows'](
+            'ds/1', 'my table', "id eq 'a'", {'status': 'done'}
+        )
+
+        assert result == "Updated 2 row(s) in 'my table' via datasource 'ds/1'"
+        (request,) = http.requests
+        assert request.method == 'PATCH'
+        assert (
+            request.url.raw_path
+            == b'/floware/v1/datasources/ds%2F1/resources/my%20table'
+        )
+        assert json.loads(request.content) == {
+            'filter': "id eq 'a'",
+            'data': {'status': 'done'},
+        }
+
+    async def test_unknown_datasource(self, http):
+        http.reply = self._failure(404, 'nope')
+        registry = build_function_registry(FlowareApiClient('http://one'))
+
+        with pytest.raises(Exception, match="Datasource 'ds-1' not found"):
+            await registry['datasource_update_rows']('ds-1', 't', 'a eq 1', {'b': 2})
+
+    @pytest.mark.parametrize(
+        'status,error',
+        [
+            (400, 'filter must not be empty'),
+            (403, 'not allowed to write rows'),
+            (501, 'update is only supported for postgres'),
+        ],
+    )
+    async def test_server_error_text_is_surfaced(self, http, status, error):
+        http.reply = self._failure(status, error)
+        registry = build_function_registry(FlowareApiClient('http://one'))
+
+        with pytest.raises(Exception, match=rf'Update failed \({status}\): {error}'):
+            await registry['datasource_update_rows']('ds-1', 't', 'a eq 1', {'b': 2})
+
+    async def test_unreachable_api(self, http):
+        def boom(request):
+            raise httpx.ConnectError('down', request=request)
+
+        http.reply = boom
+        registry = build_function_registry(FlowareApiClient('http://one'))
+
+        with pytest.raises(
+            Exception, match="Failed to reach datasource API for 'ds-1'"
+        ):
+            await registry['datasource_update_rows']('ds-1', 't', 'a eq 1', {'b': 2})
+
+    async def test_zero_rows_reports_zero(self, http):
+        http.reply = self._ok(0)
+        registry = build_function_registry(FlowareApiClient('http://one'))
+
+        result = await registry['datasource_update_rows'](
+            'ds-1', 't', 'a eq 1', {'b': 2}
+        )
+
+        assert 'Updated 0 row(s)' in result
+
+    async def test_node_adapter_resolves_and_runs_the_tool(self, http):
+        http.reply = self._ok(3)
+        registry = build_function_registry(FlowareApiClient('http://one'))
+        adapter = get_function_node_adapter('datasource_update_rows', registry)
+
+        assert adapter is not None
+        result = await adapter(
+            inputs=[UserMessage(content='{"filter": "a eq 1", "data": {"b": 2}}')],
+            datasource_id='ds-1',
+            table_name='t',
+        )
+
+        assert result == "Updated 3 row(s) in 't' via datasource 'ds-1'"
 
 
 class TestToolLoader:
@@ -212,7 +324,18 @@ class TestToolLoader:
         tool = loader.load_tool('send_email')
 
         assert tool is not None
-        assert tool.function is registry['send_email']
+        assert tool.function.__wrapped__ is registry['send_email']
+
+    async def test_failure_reaches_the_agent_as_the_result(self, http):
+        http.reply = lambda request: httpx.Response(500, text='boom')
+        loader = ToolLoader(
+            function_registry=build_function_registry(FlowareApiClient('http://one'))
+        )
+
+        tool = loader.load_tool('datasource_insert_multi')
+        result = await tool.execute(datasource_id='ds-1', inserts=[])
+
+        assert result == 'Multi-insert failed (500): boom'
 
     def test_unregistered_tool_is_not_loaded(self):
         loader = ToolLoader(function_registry={})

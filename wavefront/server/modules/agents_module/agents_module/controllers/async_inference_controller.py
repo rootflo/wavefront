@@ -1,3 +1,4 @@
+from authz_module import Legacy, define_action, from_path, is_allowed, requires
 from uuid import UUID
 from typing import Dict, Optional
 
@@ -13,6 +14,7 @@ from agents_module.services.async_agentic_execution_service import (
     AsyncAgenticExecutionService,
     CancellationIncomplete,
     ExecutionNotCancellable,
+    ExecutionNotRetryable,
 )
 from agents_module.services.agent_crud_service import AgentCrudService
 from agents_module.services.workflow_crud_service import WorkflowCrudService
@@ -23,13 +25,19 @@ from agents_module.utils.celery_backpressure import QueueBackpressure
 from agents_module.utils.celery_broker import BrokerUnavailable
 from agents_module.utils.input_processing_utils import validate_inference_inputs_media
 from agents_module.utils.validation_utils import validate_variable_filters
-from user_management_module.utils.user_utils import check_is_admin
 from llm_inference_config_module.container import LlmInferenceConfigContainer
 from llm_inference_config_module.services.llm_inference_config_service import (
     LlmInferenceConfigService,
 )
 
 async_router = APIRouter()
+
+define_action(
+    'agents:GetExecutionError',
+    legacy=Legacy.ADMIN,
+    resource_type='agent_execution',
+    description="Read an execution's stored error text (show_error=true)",
+)
 
 _SHOW_ERROR_DESCRIPTION = (
     'Return the stored error text instead of a generic message. Honoured for '
@@ -96,20 +104,21 @@ async def _may_see_error(request: Request, show_error: bool) -> bool:
     if not show_error:
         return False
 
-    return await _is_admin(request)
-
-
-async def _is_admin(request: Request) -> bool:
-    """No session means not an admin."""
-    session = getattr(request.state, 'session', None)
-    if session is None:
-        return False
-
-    return await check_is_admin(session.role_id)
+    return await is_allowed(request, 'agents:GetExecutionError')
 
 
 @async_router.post(
-    '/v3/agents/{agent_id}/inference', status_code=status.HTTP_202_ACCEPTED
+    '/v3/agents/{agent_id}/inference',
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(
+            requires(
+                'agents:InvokeAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def async_agent_inference(
@@ -210,7 +219,17 @@ async def async_agent_inference(
 
 
 @async_router.post(
-    '/v3/workflows/{workflow_id}/inference', status_code=status.HTTP_202_ACCEPTED
+    '/v3/workflows/{workflow_id}/inference',
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:InvokeWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def async_workflow_inference(
@@ -288,7 +307,18 @@ async def async_workflow_inference(
     )
 
 
-@async_router.get('/v1/agentic-executions/{execution_id}')
+@async_router.get(
+    '/v1/agentic-executions/{execution_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:GetExecution',
+                resource=from_path('agent_execution', 'execution_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def get_execution_status(
     request: Request,
@@ -324,7 +354,19 @@ async def get_execution_status(
     )
 
 
-@async_router.post('/v1/agentic-executions/{execution_id}/cancel')
+@async_router.post(
+    '/v1/agentic-executions/{execution_id}/cancel',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:CancelExecution',
+                resource=from_path('agent_execution', 'execution_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def cancel_execution(
     request: Request,
@@ -337,12 +379,6 @@ async def cancel_execution(
     ),
 ):
     """Admin only. Cancel a pending execution that no worker has picked up."""
-    if not await _is_admin(request):
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content=response_formatter.buildErrorResponse('Admin access required'),
-        )
-
     logger.info(f'Cancelling pending execution: {execution_id}')
 
     try:
@@ -390,7 +426,136 @@ async def cancel_execution(
     )
 
 
-@async_router.get('/v1/agentic-executions')
+@async_router.post(
+    '/v1/agentic-executions/{execution_id}/retry',
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(
+            requires(
+                'agents:RetryExecution',
+                resource=from_path('agent_execution', 'execution_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
+@inject
+async def retry_execution(
+    request: Request,
+    execution_id: UUID,
+    async_agentic_execution_service: AsyncAgenticExecutionService = Depends(
+        Provide[AgentsContainer.async_agentic_execution_service]
+    ),
+    agent_crud_service: AgentCrudService = Depends(
+        Provide[AgentsContainer.agent_crud_service]
+    ),
+    workflow_crud_service: WorkflowCrudService = Depends(
+        Provide[AgentsContainer.workflow_crud_service]
+    ),
+    llm_inference_config_service: LlmInferenceConfigService = Depends(
+        Provide[LlmInferenceConfigContainer.llm_inference_config_service]
+    ),
+    response_formatter: ResponseFormatter = Depends(
+        Provide[CommonContainer.response_formatter]
+    ),
+):
+    """Re-run a failed execution with its stored inputs and variables.
+
+    Runs the entity's current version. Only the newest run of a chain can be
+    retried, up to the configured number of attempts.
+    """
+    logger.info(f'Retry requested for execution: {execution_id}')
+
+    access_token, app_key = extract_auth_credentials(request)
+
+    queue_full = await _queue_saturated_response(
+        async_agentic_execution_service, response_formatter
+    )
+    if queue_full is not None:
+        return queue_full
+
+    try:
+        parent = await async_agentic_execution_service.get_retryable_execution(
+            execution_id
+        )
+    except ValueError as e:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
+    except ExecutionNotRetryable as e:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
+
+    workflow_name = namespace = None
+    try:
+        if parent.entity_type == 'agent':
+            entity_data = await agent_crud_service.get_agent(parent.entity_id)
+        else:
+            entity_data = await workflow_crud_service.get_workflow(parent.entity_id)
+            workflow_name = entity_data['name']
+            namespace = entity_data['namespace']
+    except ValueError as e:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
+
+    if parent.llm_inference_config_id:
+        if not await llm_inference_config_service.get_public_config(
+            parent.llm_inference_config_id
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content=response_formatter.buildErrorResponse(
+                    f'LLM inference configuration not found: {parent.llm_inference_config_id}'
+                ),
+            )
+
+    try:
+        result = await async_agentic_execution_service.retry_execution(
+            parent,
+            access_token=access_token,
+            app_key=app_key,
+            version=entity_data.get('version'),
+            workflow_name=workflow_name,
+            namespace=namespace,
+        )
+    except QueueBackpressure as e:
+        logger.warning(f'Refusing retry at enqueue: {e}')
+        return _queue_saturated_json(response_formatter, e.retry_after)
+    except ExecutionNotRetryable as e:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
+
+    logger.info(f'Execution {execution_id} retried as {result.execution_id}')
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content=response_formatter.buildSuccessResponse(
+            {
+                'message': 'Execution retry queued successfully',
+                'data': result.model_dump(mode='json'),
+            }
+        ),
+    )
+
+
+@async_router.get(
+    '/v1/agentic-executions',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:ListExecutions',
+                resource=from_path('agent_execution'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def list_executions(
     request: Request,

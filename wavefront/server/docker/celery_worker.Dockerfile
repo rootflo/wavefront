@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y \
 COPY wavefront/server/pyproject.toml wavefront/server/uv.lock ./
 
 COPY wavefront/server/modules/auth_module /app/modules/auth_module
+COPY wavefront/server/modules/authz_module /app/modules/authz_module
 COPY wavefront/server/modules/common_module /app/modules/common_module
 COPY wavefront/server/modules/db_repo_module /app/modules/db_repo_module
 COPY wavefront/server/modules/guardrails_module /app/modules/guardrails_module
@@ -28,6 +29,7 @@ COPY wavefront/server/modules/user_management_module /app/modules/user_managemen
 COPY wavefront/server/packages/flo_cloud /app/packages/flo_cloud
 COPY wavefront/server/packages/flo_utils /app/packages/flo_utils
 COPY wavefront/server/packages/flo_lib /app/packages/flo_lib
+COPY wavefront/server/packages/flo_error_reporting /app/packages/flo_error_reporting
 
 COPY wavefront/server/plugins/datasource /app/plugins/datasource
 COPY wavefront/server/plugins/authenticator /app/plugins/authenticator

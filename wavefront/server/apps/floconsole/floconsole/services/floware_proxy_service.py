@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from uuid import UUID
 
 # from floconsole.constants.app import AppDeploymentType
@@ -11,13 +10,6 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from floconsole.services.token_service import TokenService
 from floconsole.services.app_service import AppService
 from floconsole.services.user_service import UserService
-
-
-@dataclass
-class UserSession:
-    role_id: str
-    user_id: str
-    session_id: str
 
 
 class FlowareProxyService:
@@ -77,14 +69,14 @@ class FlowareProxyService:
                 ),
             )
 
-        # Step 1: Get user session from middleware (already validated)
-        session = request.state.session
+        # Step 1: Get the caller from middleware (already authenticated)
+        principal = request.state.principal
         # Parse user_id with explicit error handling
         try:
-            user_id = UUID(session.user_id)
+            user_id = UUID(principal.id)
         except (ValueError, AttributeError) as e:
             raise ValueError(
-                f'Invalid user_id format in session: {session.user_id}'
+                f'Invalid user_id format in session: {principal.id}'
             ) from e
 
         # Step 2: Check if user has access to app (RBAC)
@@ -136,6 +128,10 @@ class FlowareProxyService:
             'Content-Type', 'application/json'
         )
 
+        # Overrides the browser's value: floconsole gzips for the browser itself,
+        # so compressing on this internal hop would only be undone here.
+        headers['accept-encoding'] = 'identity'
+
         # Step 4: Add passthrough header for non-production environments
         if self.app_env != 'production' and self.passthrough_secret:
             headers[RootfloHeaders.PASSTHROUGH] = self.passthrough_secret
@@ -165,12 +161,18 @@ class FlowareProxyService:
             # Enter the stream context to get response metadata
             response = await stream_context.__aenter__()
 
-            # Extract headers and status before streaming
+            # Extract headers and status before streaming. aiter_bytes yields the
+            # body already decoded, so floware's content-encoding no longer applies.
             response_headers = {
                 key: value
                 for key, value in response.headers.items()
                 if key.lower()
-                not in ['content-length', 'transfer-encoding', 'connection']
+                not in [
+                    'content-length',
+                    'transfer-encoding',
+                    'connection',
+                    'content-encoding',
+                ]
             }
             status_code = response.status_code
 
@@ -204,7 +206,8 @@ class FlowareProxyService:
                 params=query_params,
             )
 
-            # Return floware response directly - let floware handle JSON formatting
+            # Return floware response directly - let floware handle JSON formatting.
+            # response.content is already decoded, so content-encoding is dropped.
             return Response(
                 content=response.content,
                 status_code=response.status_code,
@@ -212,6 +215,11 @@ class FlowareProxyService:
                     key: value
                     for key, value in response.headers.items()
                     if key.lower()
-                    not in ['content-length', 'transfer-encoding', 'connection']
+                    not in [
+                        'content-length',
+                        'transfer-encoding',
+                        'connection',
+                        'content-encoding',
+                    ]
                 },
             )

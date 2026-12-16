@@ -2,7 +2,8 @@
 
 One strict read of config.ini. Module containers are children and receive that
 config; they do not open the file themselves. Process-wide side effects
-(logging, telemetry, the Presidio regex timeout) run from ``init_resources``.
+(logging, telemetry, error reporting, the Presidio regex timeout) run from
+``init_resources``.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from dependency_injector import providers
 from floware.di.helpers import (
     guardrails_engine,
     scheduler_worker_id,
+    start_error_reporting,
     start_logging,
     start_presidio_timeout,
     start_telemetry,
@@ -32,7 +34,7 @@ from floware.services.config_service import ConfigService
 from floware.services.notification_service import NotificationService
 from floware.services.scheduled_job_service import ScheduledJobService
 from floware.services.scheduler_manager import SchedulerManager
-from gold_module.gold_container import GoldContainer
+from deprecated_api_module.deprecated_api_container import DeprecatedApiContainer
 from guardrails_module.container import GuardrailsContainer
 from knowledge_base_module.knowledge_base_container import KnowledgeBaseContainer
 from llm_inference_config_module.container import LlmInferenceConfigContainer
@@ -54,6 +56,8 @@ class ApplicationContainer(containers.DeclarativeContainer):
         log_level=config.env_config.log_level,
     )
     telemetry = providers.Resource(start_telemetry, config)
+    # After telemetry, so events link to the OTel trace from the first request.
+    error_reporting = providers.Resource(start_error_reporting, config)
     presidio_regex_timeout = providers.Resource(
         start_presidio_timeout,
         timeout=config.guardrails.regex_timeout_seconds,
@@ -119,11 +123,9 @@ class ApplicationContainer(containers.DeclarativeContainer):
         rag_queue=common.rag_queue,
     )
 
-    gold = providers.Container(
-        GoldContainer,
-        config=config,
-        cloud_storage_manager=common.cloud_storage_manager,
-        gold_queue=common.gold_queue,
+    deprecated_api = providers.Container(
+        DeprecatedApiContainer,
+        floware_base_url=common.runtime_settings.provided.floware_base_url,
     )
 
     product_analysis = providers.Container(ProductAnalysisContainer, config=config)

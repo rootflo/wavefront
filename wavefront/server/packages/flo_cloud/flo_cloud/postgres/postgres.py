@@ -6,10 +6,129 @@ from typing import List, Dict, Any, Optional, Sequence, Tuple
 from contextlib import contextmanager
 
 import psycopg2
+import psycopg2.errors
 import psycopg2.extras
 from psycopg2 import sql
 
 logger = logging.getLogger(__name__)
+
+
+class UnstorableValueError(ValueError):
+    """A written value holds a NUL character, which text and jsonb cannot store."""
+
+
+_MAX_NUL_CANDIDATES = 5
+
+
+def _nul_paths(value: Any, path: str):
+    """Every path in ``value`` holding a NUL character.
+
+    Iterative, visiting each container once: rows after the failing one were
+    never serialised, so they may be too deep to recurse or self-referencing.
+    """
+    stack = [(value, path)]
+    seen = set()
+    while stack:
+        value, path = stack.pop()
+        if isinstance(value, str):
+            if '\x00' in value:
+                yield path
+            continue
+        if not isinstance(value, (dict, list, tuple)) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            # A NUL in a key is reported at the dict's own path.
+            children = [
+                child
+                for key, item in value.items()
+                for child in ((key, path), (item, f'{path}.{key}'))
+            ]
+        else:
+            children = [(item, f'{path}[{i}]') for i, item in enumerate(value)]
+        stack.extend(reversed(children))
+
+
+@contextmanager
+def _locating_nul(table_name: str, rows: List[Dict[str, Any]]):
+    """Re-raise a write refused over a NUL as an error saying where it is.
+
+    Detected from the failure, not checked up front: json and text columns
+    store an escaped NUL fine, so only the write knows.
+    """
+    # Only the first row's keys are bound (see _build_insert), in this order;
+    # anything else a later row carries is never sent.
+    bound = list(rows[0]) if rows else []
+    try:
+        yield
+    except psycopg2.errors.UntranslatableCharacter as e:
+        # jsonb refused an escaped NUL but does not say which value, and json
+        # columns accept one, so these are candidates, not the culprit.
+        candidates = [
+            f'row {index} {path}'
+            for index, row in enumerate(rows)
+            for column in bound
+            if isinstance(row.get(column), (dict, list))
+            for path in _nul_paths(row[column], column)
+        ]
+        if not candidates:
+            raise
+        listed = ', '.join(candidates[:_MAX_NUL_CANDIDATES])
+        if len(candidates) > _MAX_NUL_CANDIDATES:
+            listed += f' and {len(candidates) - _MAX_NUL_CANDIDATES} more'
+        raise UnstorableValueError(
+            f"Table '{table_name}' refused a NUL character (\\u0000) in a JSON "
+            f'value; JSON values containing one: {listed}'
+        ) from e
+    except ValueError as e:
+        # psycopg2 refuses a NUL in a plain string before sending anything, so
+        # the first such value is the rejected one.
+        for index, row in enumerate(rows):
+            for column in bound:
+                value = row.get(column)
+                if isinstance(value, str) and '\x00' in value:
+                    raise UnstorableValueError(
+                        f"Row {index} of table '{table_name}': {column} contains a "
+                        'NUL character (\\u0000), which Postgres cannot store'
+                    ) from e
+        raise
+
+
+# One scan over the query for :name placeholders. Literals (including E'' escape
+# strings), quoted identifiers, dollar-quoted strings, comments and :: casts are
+# matched first and kept as they are, so a ':MI' inside 'HH24:MI' is not a
+# placeholder. psycopg2 formats the whole query when params are given, so a bare %
+# must become %%, while %(name)s, %s and %% the query already has are kept
+# (inside a literal, an existing %% is kept too).
+_NAMED_PARAM_SCAN = re.compile(
+    # An escape string continues across a newline with more '...' segments, which
+    # keep their backslash escapes.
+    r"(?P<keep>(?<![A-Za-z0-9_])[Ee]'(?:[^'\\]|\\.|'')*'"
+    r"(?:[ \t\r\f]*\n[ \t\r\f]*'(?:[^'\\]|\\.|'')*')*"
+    r"|'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r'|--[^\r\n]*'
+    # A tag takes any non-ASCII character, as PostgreSQL's lexer does.
+    # ...but not right after an identifier character: foo$tag$ is one name.
+    r'|(?<![A-Za-z0-9_$\x80-\U0010ffff])(?P<tag>\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$).*?(?P=tag)'
+    r'|::)'
+    r'|(?P<block>/\*)'
+    r'|(?P<pyformat>%\([A-Za-z_][A-Za-z0-9_]*\)s|%s|%%)'
+    r'|:(?P<name>[A-Za-z_][A-Za-z0-9_]*)'
+    r'|(?P<percent>%)',
+    re.DOTALL,
+)
+_BLOCK_COMMENT_MARK = re.compile(r'/\*|\*/')
+
+
+def _block_comment_end(query: str, start: int) -> int:
+    # PostgreSQL nests block comments, so /* a /* b */ c */ is one comment.
+    depth = 0
+    for mark in _BLOCK_COMMENT_MARK.finditer(query, start):
+        depth += 1 if mark.group() == '/*' else -1
+        if depth == 0:
+            return mark.end()
+    return len(query)
 
 
 class NoRowsMatchedError(Exception):
@@ -158,8 +277,31 @@ class PostgresClient:
         """Convert :name style placeholders to %(name)s for psycopg2."""
         if not params:
             return query, params
-        converted = re.sub(r'(?<!:):([A-Za-z_][A-Za-z0-9_]*)', r'%(\1)s', query)
-        return converted, params
+
+        def replace(match: re.Match) -> str:
+            name = match.group('name')
+            if name is not None:
+                # Only names the caller passes are placeholders.
+                return f'%({name})s' if name in params else match.group(0)
+            if match.group('pyformat') is not None:
+                return match.group('pyformat')
+            if match.group('percent') is not None:
+                return '%%'
+            return re.sub(r'%%?', '%%', match.group('keep'))
+
+        # A loop instead of sub(), since a nested block comment ends past the match.
+        out = []
+        pos = 0
+        while (match := _NAMED_PARAM_SCAN.search(query, pos)) is not None:
+            out.append(query[pos : match.start()])
+            if match.group('block') is not None:
+                pos = _block_comment_end(query, match.start())
+                out.append(re.sub(r'%%?', '%%', query[match.start() : pos]))
+            else:
+                out.append(replace(match))
+                pos = match.end()
+        out.append(query[pos:])
+        return ''.join(out), params
 
     @contextmanager
     def get_connection(self):
@@ -634,7 +776,7 @@ class PostgresClient:
         if not data:
             return
         query, serialized = self._build_insert(table_name, data)
-        with self._write_cursor('Insert') as cursor:
+        with self._write_cursor('Insert') as cursor, _locating_nul(table_name, data):
             cursor.executemany(query, serialized)
 
     @staticmethod
@@ -770,7 +912,8 @@ class PostgresClient:
                 returning_columns=returning_columns,
             )
 
-            cursor.execute(query, merged_params)
+            with _locating_nul(table_name, [data]):
+                cursor.execute(query, merged_params)
             rows_affected = cursor.rowcount
             if not capture:
                 return RowMutationResult(rows_affected=rows_affected)
@@ -912,7 +1055,8 @@ class PostgresClient:
                         returning_columns=returning_columns,
                     )
 
-                    cursor.execute(query, merged_params)
+                    with _locating_nul(table_name, [data]):
+                        cursor.execute(query, merged_params)
                     rows_affected = cursor.rowcount
                     if not capture:
                         results.append(
@@ -950,7 +1094,7 @@ class PostgresClient:
 
                 conn.commit()
                 return results
-            except psycopg2.Error as e:
+            except (psycopg2.Error, UnstorableValueError) as e:
                 conn.rollback()
                 logger.error(f'Multi-update error: {e}')
                 raise
@@ -965,7 +1109,7 @@ class PostgresClient:
         back every table (all-or-nothing). Entries with empty ``data`` are skipped.
         """
         prepared = [
-            self._build_insert(spec['table_name'], spec['data'])
+            (spec, *self._build_insert(spec['table_name'], spec['data']))
             for spec in inserts
             if spec.get('data')
         ]
@@ -974,5 +1118,6 @@ class PostgresClient:
         # One cursor for every table, so the commit at the end of the block is
         # what makes this all-or-nothing.
         with self._write_cursor('Multi-insert') as cursor:
-            for query, serialized in prepared:
-                cursor.executemany(query, serialized)
+            for spec, query, serialized in prepared:
+                with _locating_nul(spec['table_name'], spec['data']):
+                    cursor.executemany(query, serialized)

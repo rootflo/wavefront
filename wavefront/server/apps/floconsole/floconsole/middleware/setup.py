@@ -4,6 +4,7 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware import _MiddlewareFactory
+from starlette.middleware.gzip import GZipMiddleware
 
 from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
@@ -42,3 +43,6 @@ def add_middlewares(
             'Cache-Control',
         ],
     )
+
+    # Skips text/event-stream by default, so SSE is never buffered.
+    app.add_middleware(_middleware(GZipMiddleware), compresslevel=6)

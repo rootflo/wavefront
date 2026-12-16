@@ -37,6 +37,8 @@ class PipelineContext:
     query_params: Dict[str, Any] = field(default_factory=dict)
     headers: Dict[str, str] = field(default_factory=dict)
     body: Optional[Any] = None
+    # JSON/text/XML sent as an attachment still goes in the envelope (for /execute)
+    wrap_text_attachments: bool = False
 
     # Authentication context
     auth_config: Dict[str, Any] = field(default_factory=dict)
@@ -51,7 +53,7 @@ class PipelineContext:
     response_status: Optional[int] = None
     response_headers: Dict[str, str] = field(default_factory=dict)
     response_body: Optional[Any] = None
-    is_binary_response: bool = False  # Flag to indicate binary content
+    is_binary_response: bool = False  # Reply goes back raw, without the envelope
     raw_response_content: Optional[bytes] = None  # Raw bytes for binary responses
 
     # Execution trace

@@ -14,6 +14,7 @@ import jwt
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from user_management_module.constants.auth import ADMIN_ROLE_NAME
 from user_management_module.constants.cache import get_session_cache_key
 from user_management_module.constants.cache import password_reset_latest_key
 from flo_testing import seed_user_session as create_session
@@ -2108,6 +2109,64 @@ async def test_admin_user_creat_non_admin_user(
         assert len(user_role) == 1
 
 
+# Admin status of the new user comes from the admin role itself, never from the
+# caller's own role. The token's role here is 'test_role_id'.
+_NEW_USER = {
+    'email': 'test2@example.com',
+    'password': 'Test@123',
+    'confirm_password': 'Test@123',
+    'first_name': 'Test',
+    'last_name': 'User',
+}
+
+
+@pytest.mark.asyncio
+async def test_create_admin_needs_no_console_resource_whatever_the_callers_role(
+    test_client,
+    test_session,
+    test_user_id,
+    test_session_id,
+    auth_token,
+    mocking_user_controller_is_admin,
+):
+    """A service identity (whose role is not the admin role) can create an admin."""
+    await create_session(test_session, test_user_id, test_session_id)
+    async with test_session() as session:
+        session.add(Role(id='admin_role_id', name=ADMIN_ROLE_NAME))
+        await session.commit()
+
+    response = test_client.post(
+        '/floware/v1/users',
+        json={**_NEW_USER, 'role_id': ['admin_role_id']},
+        headers={'Authorization': f'Bearer {auth_token}'},
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_giving_the_callers_own_role_still_needs_a_console_resource(
+    test_client,
+    test_session,
+    test_user_id,
+    test_session_id,
+    auth_token,
+    mocking_user_controller_is_admin,
+):
+    """Sharing the caller's role does not make the new user an admin."""
+    await create_session(test_session, test_user_id, test_session_id)
+    async with test_session() as session:
+        session.add(Role(id='test_role_id', name='Test Role'))
+        await session.commit()
+
+    response = test_client.post(
+        '/floware/v1/users',
+        json={**_NEW_USER, 'role_id': ['test_role_id']},
+        headers={'Authorization': f'Bearer {auth_token}'},
+    )
+    assert response.status_code == 400
+    assert 'console resource' in response.text
+
+
 @pytest.mark.asyncio
 async def test_admin_user_creat_non_admin_user_with_invalid_role(
     test_client,
@@ -2710,3 +2769,41 @@ async def test_send_reset_password_email_generic_when_mail_fails(
     finally:
         core_containers.email_send_service.send.side_effect = None
         core_containers.email_send_service.send = original
+
+
+@pytest.mark.asyncio
+async def test_reset_password_keeps_the_code_when_the_hash_cannot_start():
+    """A full CPU pool must not burn the single-use reset code."""
+    from unittest.mock import MagicMock, patch
+
+    from common_module.blocking_io import BlockingPoolBusyError
+    from user_management_module.constants.auth import PASSWORD_RESET_TOKEN_PURPOSE
+    from user_management_module.controllers import user_controller
+
+    token_service = MagicMock()
+    token_service.decode_token_async = AsyncMock(
+        return_value={'purpose': PASSWORD_RESET_TOKEN_PURPOSE, 'code': 'c1'}
+    )
+    cache = MagicMock()
+    recaptcha = MagicMock(verify=AsyncMock(return_value=(True, None)))
+    reset_user = MagicMock(
+        secret_token='t', new_password='Test@123', recaptcha_token='r'
+    )
+
+    with patch.object(
+        user_controller,
+        'hash_password_async',
+        AsyncMock(side_effect=BlockingPoolBusyError('cpu', 10.0)),
+    ):
+        with pytest.raises(BlockingPoolBusyError):
+            await user_controller.reset_password(
+                reset_user=reset_user,
+                response_formatter=MagicMock(),
+                token_service=token_service,
+                user_reset_cache=cache,
+                user_repository=MagicMock(),
+                user_service=MagicMock(),
+                recaptcha_service=recaptcha,
+            )
+
+    cache.pop_str.assert_not_called()

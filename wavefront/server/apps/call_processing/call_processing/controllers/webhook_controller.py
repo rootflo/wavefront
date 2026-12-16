@@ -5,6 +5,7 @@ TwiML generation for Twilio and the media stream WebSockets of every telephony
 provider (the calls themselves are handled by ``TelephonySessionService``).
 """
 
+from authz_module import Legacy, requires
 from dependency_injector.wiring import inject, Provide
 from fastapi import APIRouter, WebSocket, Query, Depends, Form
 from fastapi.responses import Response
@@ -12,6 +13,12 @@ from twilio.twiml.voice_response import VoiceResponse, Connect, Stream
 
 from call_processing.di.application_container import ApplicationContainer
 from call_processing.log.logger import logger
+from call_processing.services.common.context.compiler import (
+    prefetch_for_agent,
+    run_in_background,
+)
+from call_processing.services.common.context.store import CallContextStore
+from call_processing.services.common.context.subject import CallSubject
 from call_processing.services.common.voice_agent_cache_service import (
     VoiceAgentCacheService,
 )
@@ -35,7 +42,11 @@ def _media_stream_websocket_url(base_url: str | None) -> str:
 
 
 def _stream_twiml(
-    base_url: str | None, voice_agent_id: str, customer_number: str, agent_number: str
+    base_url: str | None,
+    voice_agent_id: str,
+    customer_number: str,
+    agent_number: str,
+    call_direction: str,
 ) -> Response:
     """TwiML that connects the call to our media stream WebSocket."""
     websocket_url = _media_stream_websocket_url(base_url)
@@ -49,6 +60,8 @@ def _stream_twiml(
     stream.parameter(name='voice_agent_id', value=voice_agent_id)
     stream.parameter(name='customer_number', value=customer_number)
     stream.parameter(name='agent_number', value=agent_number)
+    # The stream can't tell otherwise; the webhook prefetch used the same value
+    stream.parameter(name='call_direction', value=call_direction)
 
     connect.append(stream)
     response.append(connect)
@@ -61,7 +74,12 @@ def _stream_twiml(
     return Response(content=twiml_xml, media_type='application/xml')
 
 
-@webhook_router.post('/inbound')
+@webhook_router.post(
+    '/inbound',
+    dependencies=[
+        Depends(requires('calls:HandleTelephonyWebhook', legacy=Legacy.PUBLIC))
+    ],
+)
 @inject
 async def inbound_webhook(
     From: str = Form(...),
@@ -72,6 +90,9 @@ async def inbound_webhook(
     ),
     call_processing_base_url: str = Depends(
         Provide[ApplicationContainer.config.env_config.call_processing_base_url]
+    ),
+    call_context_store: CallContextStore = Depends(
+        Provide[ApplicationContainer.call_context_store]
     ),
 ):
     """
@@ -106,15 +127,33 @@ async def inbound_webhook(
     agent_id = agent['id']
     logger.info(f'Agent found for inbound number {To}: {agent_id} ({agent["name"]})')
 
+    # Use the time before the call is answered: warm the agent's configs and
+    # prefetch caller lookups. The stream finds them by CallSid.
+    subject = CallSubject.for_call(
+        call_ref=CallSid, direction='inbound', raw_phone=From
+    )
+    run_in_background(
+        prefetch_for_agent(
+            voice_agent_cache_service, str(agent_id), subject, call_context_store
+        ),
+        name=f'call {CallSid}',
+    )
+
     return _stream_twiml(
         call_processing_base_url,
         voice_agent_id=agent_id,
         customer_number=From,
         agent_number=To,
+        call_direction='inbound',
     )
 
 
-@webhook_router.post('/twiml')
+@webhook_router.post(
+    '/twiml',
+    dependencies=[
+        Depends(requires('calls:HandleTelephonyWebhook', legacy=Legacy.PUBLIC))
+    ],
+)
 @inject
 async def twiml_endpoint(
     From: str = Form(...),
@@ -140,10 +179,14 @@ async def twiml_endpoint(
         voice_agent_id=voice_agent_id,
         customer_number=To,
         agent_number=From,
+        call_direction='outbound',
     )
 
 
-@webhook_router.websocket('/ws')
+@webhook_router.websocket(
+    '/ws',
+    dependencies=[Depends(requires('calls:StreamCallAudio', legacy=Legacy.PUBLIC))],
+)
 @inject
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -161,7 +204,10 @@ async def websocket_endpoint(
     await telephony_session_service.handle_stream(websocket)
 
 
-@webhook_router.websocket('/exotel/inbound/ws')
+@webhook_router.websocket(
+    '/exotel/inbound/ws',
+    dependencies=[Depends(requires('calls:StreamCallAudio', legacy=Legacy.PUBLIC))],
+)
 @inject
 async def exotel_inbound_websocket(
     websocket: WebSocket,

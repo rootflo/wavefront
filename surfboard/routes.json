@@ -1,0 +1,7 @@
+[
+  { "method": "POST", "path": "^/floware/v1/datasources/[^/]+/resources/[^/]+$" },
+  { "method": "PATCH", "path": "^/floware/v1/datasources/[^/]+/resources/[^/]+$" },
+  { "method": "DELETE", "path": "^/floware/v1/datasources/[^/]+/resources/[^/]+$" },
+  { "method": "POST", "path": "^/floware/v1/[^/]+/dynamic-queries/[^/]+/execute$" },
+  { "method": "GET", "path": "^/floware/v1/configurations/[^/]+/[^/]+$" }
+]

@@ -13,6 +13,7 @@ A **tool** is something an agent may decide to call while it answers: run a quer
 | `datasource_execute_query` | Runs a [dynamic query](/wavefront/dynamic-queries) |
 | `datasource_insert_rows` | Inserts rows into a table |
 | `datasource_insert_multi` | Inserts into several tables in one transaction |
+| `datasource_update_rows` | Updates the rows of a table that match a filter (Postgres, BigQuery, Redshift or MSSQL) |
 | `datasource_download_file` | Loads a file; images and video reach the model as media |
 | `send_email` | Sends an email from a connected mailbox |
 | *your functions* | Every [function](/wavefront/functions) is available as a tool, by its name |

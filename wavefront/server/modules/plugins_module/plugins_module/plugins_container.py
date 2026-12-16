@@ -107,6 +107,11 @@ class PluginsContainer(containers.DeclarativeContainer):
         message_processor_repository=message_processor_repository,
         hermes_url=config.hermes.url,
         bucket_name=config.storage.application_bucket,
+        cache_manager=cache_manager,
+        yaml_cache_seconds=config.message_processor.yaml_cache_seconds,
+        floware_base_url=config.env_config.base_url,
+        app_env=config.env_config.app_env,
+        passthrough_secret=config.env_config.passthrough_secret,
     )
 
     # Email: OAuth apps hold client secrets and connections hold mailbox tokens.

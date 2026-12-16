@@ -4,12 +4,15 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware import _MiddlewareFactory
+from starlette.middleware.gzip import GZipMiddleware
 
+from common_module.error_reporting import ErrorReportingContextMiddleware
 from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
 from common_module.runtime_settings import RuntimeSettings
 from common_module.telemetry import BaggageMiddleware, instrument_fastapi
-from user_management_module.authorization.require_auth import RequireAuthMiddleware
+from floware.middleware.payload_encryption import PayloadEncryptionMiddleware
+from floware.authorization import RequireAuthMiddleware
 
 
 def _middleware(cls: type[Any]) -> _MiddlewareFactory[Any]:
@@ -25,12 +28,17 @@ def add_middlewares(
 ) -> None:
     # Order matters: last added runs first on incoming requests, so execution
     # order (outer -> inner) here is:
-    #   OTel -> CORS -> SecurityHeaders -> RequireAuth -> RequestId -> Baggage
-    # BaggageMiddleware is added first (innermost) so it runs after
-    # RequireAuthMiddleware has set request.state.session and RequestIdMiddleware
-    # has set the request-id context var.
+    #   OTel -> GZip -> CORS -> SecurityHeaders -> RequestId -> PayloadEncryption
+    #     -> RequireAuth -> ErrorReportingContext -> Baggage
+    # PayloadEncryption runs before RequireAuth because HMAC auth may read the
+    # nonce from the JSON body, which must already be decrypted. RequestId is
+    # outside both so their logs and error responses carry the request id.
+    # BaggageMiddleware and ErrorReportingContextMiddleware are added first
+    # (innermost) so they run after RequireAuthMiddleware has set
+    # request.state.principal and RequestIdMiddleware has set the request-id
+    # context var.
     app.add_middleware(_middleware(BaggageMiddleware))
-    app.add_middleware(_middleware(RequestIdMiddleware))
+    app.add_middleware(_middleware(ErrorReportingContextMiddleware))
     app.add_middleware(
         _middleware(RequireAuthMiddleware),
         app_env=runtime.app_env,
@@ -38,6 +46,8 @@ def add_middlewares(
         hmac_routes=hmac_routes,
         mtls_allowed_namespaces=mtls_allowed_namespaces,
     )
+    app.add_middleware(_middleware(PayloadEncryptionMiddleware))
+    app.add_middleware(_middleware(RequestIdMiddleware))
     # Serves a strict default-src 'none' CSP on API responses and a docs-only
     # relaxed policy on /docs and /redoc when APP_ENV=dev, so Swagger UI works
     # without loosening anything in production.
@@ -63,6 +73,9 @@ def add_middlewares(
             'Cache-Control',
         ],
     )
+
+    # Skips text/event-stream by default, so SSE is never buffered.
+    app.add_middleware(_middleware(GZipMiddleware), compresslevel=6)
 
     # Instrumenting last makes the OTel ASGI middleware the outermost layer, so
     # the SERVER span wraps CORS, security headers and auth rather than starting

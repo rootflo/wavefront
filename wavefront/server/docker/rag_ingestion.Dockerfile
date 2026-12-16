@@ -1,7 +1,7 @@
 # Wolfi (Chainguard's glibc-based distro) instead of Debian slim: its packages
 # carry no unpatched CVEs, whereas Debian ships glibc/zlib/util-linux issues it
 # marks no-fix. Pinned by digest; bump with `docker pull` + rescan.
-FROM cgr.dev/chainguard/wolfi-base@sha256:88a20e2d017bd20cdc0cb3910de603e7bea9512a6c351a8dd3c9df212ab03d73
+FROM cgr.dev/chainguard/wolfi-base@sha256:be019c1c74fe69204a42c4e10bc4d886a49bf5403ffa74374ef7baa408fc9a26
 
 # uv is bind-mounted only into the RUN steps that need it (ghcr.io/astral-sh/uv:0.12.24), so the
 # image does not ship the uv binary and the Rust crates it bundles; the app
@@ -31,6 +31,7 @@ COPY wavefront/server/background_jobs/rag_ingestion ./background_jobs/rag_ingest
 COPY wavefront/server/packages/flo_cloud ./packages/flo_cloud/
 COPY wavefront/server/packages/flo_utils ./packages/flo_utils/
 COPY wavefront/server/packages/flo_lib ./packages/flo_lib/
+COPY wavefront/server/packages/flo_error_reporting ./packages/flo_error_reporting/
 COPY wavefront/server/packages/flo_stream ./packages/flo_stream/
 COPY wavefront/server/modules/db_repo_module ./modules/db_repo_module/
 COPY wavefront/server/modules/common_module ./modules/common_module/

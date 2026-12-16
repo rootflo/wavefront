@@ -5,6 +5,7 @@ from ..types import DataSourceABC
 from ..validation import InvalidResourceError
 from .config import BigQueryConfig
 from flo_cloud.gcp.bigquery import BigQueryClient
+from flo_cloud.postgres import RowMutationResult
 import logging
 import re
 
@@ -99,6 +100,21 @@ class BigQueryPlugin(DataSourceABC):
     def insert_rows_json(self, table_name: str, data: List[Dict[str, Any]]):
         result = self.client.insert_rows_json(f'{self.table_prefix}{table_name}', data)
         return result
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Dict[str, Any],
+        capture: bool = False,
+        capture_limit: Optional[int] = None,
+    ) -> RowMutationResult:
+        # capture/capture_limit are ignored: like insert, BigQuery keeps no snapshot.
+        rows_affected = self.client.update_rows_json(
+            f'{self.table_prefix}{table_name}', data, where_clause, params
+        )
+        return RowMutationResult(rows_affected=rows_affected)
 
     async def execute_query(
         self, query: str, use_legacy_sql: bool = False, dry_run: bool = False, **kwargs
