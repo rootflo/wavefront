@@ -10,6 +10,7 @@ from ..executor import (
 from ..types import DataSourceABC
 from ..validation import InvalidResourceError
 from flo_cloud.mssql import MSSQLClient
+from flo_cloud.postgres import RowMutationResult
 from .config import MSSQLConfig
 
 
@@ -79,6 +80,18 @@ class MSSQLPlugin(DataSourceABC):
 
     def insert_rows_json(self, table_name: str, data: List[Dict[str, Any]]) -> None:
         self.client.insert_rows_json(table_name, data)
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Dict[str, Any],
+        capture: bool = False,
+        capture_limit: Optional[int] = None,
+    ) -> RowMutationResult:
+        # No row capture: like insert, this issues the bare statement.
+        return self.client.update_rows_json(table_name, data, where_clause, params)
 
     async def execute_query(
         self, query: str, use_legacy_sql: bool = False, dry_run: bool = False, **kwargs

@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
+from authz_module import Legacy, user_principal
+from authz_module.routes import declarations
 from fastapi import HTTPException
+from flo_testing import add_async_cache_methods
 
 from api_services_module.config.registry import ServiceRegistry
 from api_services_module.core.manager import ApiServicesManager
@@ -24,6 +27,7 @@ from api_services_module.secrets.secret_store_service import (
     SecretNotFound,
     SecretStoreService,
 )
+from common_module.blocking_io import BlockingPoolBusyError
 from common_module.response_formatter import ResponseFormatter
 from common_module.security.secret_cipher import SECRET_MASK, SecretCipher
 from db_repo_module.models.secret import Secret
@@ -144,7 +148,7 @@ class FakeApiServicesManager:
     async def get_api_service(self, id):
         return SimpleNamespace(id=id) if id in self.yaml_by_id else None
 
-    def fetch_service_def(self, service):
+    async def fetch_service_def(self, service):
         return self.yaml_by_id[service.id]
 
     async def create_api_service(self, id, service_def_yaml):
@@ -460,7 +464,14 @@ async def test_update_that_cannot_resolve_is_not_saved():
     proxy.api_change_publisher.publish_message.assert_not_called()
 
 
-async def test_update_restores_previous_definition_when_reload_fails():
+@pytest.mark.parametrize(
+    'failure, raised',
+    [
+        (RuntimeError('reload failed'), HTTPException),  # answered 500
+        (BlockingPoolBusyError('storage', 5), BlockingPoolBusyError),  # 503
+    ],
+)
+async def test_update_restores_previous_definition_when_reload_fails(failure, raised):
     original = _service_yaml()
     proxy, manager = await _proxy(
         enabled=True, yaml_by_id={'acme': original}, secrets=('ACME_TOKEN', 'OTHER')
@@ -472,12 +483,12 @@ async def test_update_restores_previous_definition_when_reload_fails():
     async def reload_failing_once(service_id):
         calls.append(service_id)
         if len(calls) == 1:
-            raise RuntimeError('reload failed')
+            raise failure
         await real_reload(service_id)
 
     registry.reload_service = reload_failing_once
 
-    with pytest.raises(HTTPException):
+    with pytest.raises(raised):
         await proxy.update_api_services(
             'acme',
             _service_yaml(
@@ -533,7 +544,7 @@ async def test_read_paths_show_references_and_mask_literals():
 
 
 async def test_delete_api_service_removes_cache_key():
-    cache_manager = Mock()
+    cache_manager = add_async_cache_methods(Mock())
     manager = ApiServicesManager(
         api_services_repository=AsyncMock(),
         cloud_storage_manager=Mock(),
@@ -543,21 +554,21 @@ async def test_delete_api_service_removes_cache_key():
 
     await manager.delete_api_service('acme')
 
-    cache_manager.remove.assert_called_once_with('api_services/acme.yaml')
+    # Invalidated before and after the delete.
+    assert cache_manager.remove.call_args_list == [(('api_services/acme.yaml',),)] * 2
 
 
 # ---- admin API ---------------------------------------------------------------------
 
 
 @pytest.fixture
-def admin(monkeypatch):
-    is_admin = AsyncMock(return_value=True)
-    monkeypatch.setattr(secret_controller, 'check_is_admin', is_admin)
-    return is_admin
+def admin():
+    """The admin gate is the route's declaration (see
+    test_routes_declare_admin_actions), so handlers called directly need none."""
 
 
 def _request():
-    return SimpleNamespace(state=SimpleNamespace(session=SimpleNamespace(role_id='r')))
+    return SimpleNamespace(state=SimpleNamespace(principal=user_principal('u')))
 
 
 def _body(response):
@@ -674,14 +685,11 @@ async def test_create_returns_metadata_and_400_on_bad_name(admin):
     assert bad.status_code == 400
 
 
-async def test_non_admin_is_forbidden(monkeypatch):
-    monkeypatch.setattr(
-        secret_controller, 'check_is_admin', AsyncMock(return_value=False)
-    )
-    store, _ = _store()
-
-    response = await secret_controller.list_secrets(
-        _request(), response_formatter=ResponseFormatter(), secret_store=store
-    )
-
-    assert response.status_code == 403
+def test_routes_declare_admin_actions():
+    """Every secrets route is admin-only, enforced before the handler runs."""
+    routes = [r for r in secret_controller.secret_router.routes]
+    assert routes
+    for route in routes:
+        [declaration] = declarations(route)
+        assert declaration.action.name.startswith('secrets:')
+        assert declaration.action.legacy == Legacy.ADMIN

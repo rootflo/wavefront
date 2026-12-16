@@ -55,6 +55,7 @@ def test_runs_the_api_with_the_body_fields(client, proxy):
         headers={'X-Tenant': 'acme'},
         body={'name': 'Ada'},
         restrict_payload_to_schema=True,
+        wrap_text_attachments=True,
     )
 
 
@@ -129,6 +130,18 @@ def test_binary_responses_pass_through(client, proxy):
 
     assert response.headers['content-type'] == 'image/png'
     assert response.content == b'\x89PNG'
+
+
+def test_a_raw_204_comes_back_as_a_200_envelope(client, proxy):
+    proxy.process_request.return_value = Response(
+        status_code=204, headers={'content-type': 'application/octet-stream'}
+    )
+
+    response = client.post('/v1/api-services/crm/execute', json={'api_id': 'x'})
+
+    assert response.status_code == 200
+    assert response.json()['meta']['status'] == 'success'
+    assert response.json()['data'] is None
 
 
 class TestRestrictPayloadToSchema:

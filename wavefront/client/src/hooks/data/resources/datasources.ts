@@ -44,12 +44,21 @@ const getDatasourceQueryFn = async (datasourceId: string): Promise<Datasource | 
   return null;
 };
 
+const DYNAMIC_QUERIES_PAGE_SIZE = 200;
+
+// Every page: search, bulk download and the upload duplicate check need the whole list.
 const getAllDynamicQueriesQueryFn = async (datasourceId: string): Promise<DynamicQuery[]> => {
-  const response = await floConsoleService.datasourcesService.getAllDynamicQueries(datasourceId);
-  if (response.data?.data?.yamls) {
-    return response.data.data.yamls;
+  const queries: DynamicQuery[] = [];
+  for (let page = 1; ; page++) {
+    const response = await floConsoleService.datasourcesService.getAllDynamicQueries(
+      datasourceId,
+      page,
+      DYNAMIC_QUERIES_PAGE_SIZE
+    );
+    const yamls = response.data?.data?.yamls ?? [];
+    queries.push(...yamls);
+    if (!response.data?.data?.has_more || yamls.length === 0) return queries;
   }
-  return [];
 };
 
 const readDynamicQueryQueryFn = async (datasourceId: string, queryId: string): Promise<ReadDynamicQueryData | null> => {

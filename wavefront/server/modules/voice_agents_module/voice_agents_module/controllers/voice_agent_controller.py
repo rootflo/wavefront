@@ -1,3 +1,4 @@
+from authz_module import Legacy, from_path, requires
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -7,6 +8,7 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Body, Depends, Path, Request, status
 from fastapi.responses import JSONResponse, Response
 
+from common_module.blocking_io import BlockingPoolBusyError
 from common_module.common_container import CommonContainer
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
@@ -22,6 +24,7 @@ from voice_agents_module.services.voice_agent_service import VoiceAgentService
 from voice_agents_module.services.twilio_service import TwilioService
 from voice_agents_module.services.exotel_service import ExotelService
 from voice_agents_module.services.smartflo_service import SmartfloService
+from voice_agents_module.services.call_prepare_client import CallPrepareClient
 from voice_agents_module.services.webrtc_room_client import (
     WebRTCRoomClient,
     WebRTCRoomClientError,
@@ -65,7 +68,18 @@ def _room_agent_choices(
     return choices
 
 
-@voice_agent_router.post('/v1/voice-agents')
+@voice_agent_router.post(
+    '/v1/voice-agents',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:CreateVoiceAgent',
+                resource=from_path('voice_agent'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def create_voice_agent(
     request: Request,
@@ -119,7 +133,18 @@ async def create_voice_agent(
     )
 
 
-@voice_agent_router.get('/v1/voice-agents')
+@voice_agent_router.get(
+    '/v1/voice-agents',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:ListVoiceAgents',
+                resource=from_path('voice_agent'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def list_voice_agents(
     response_formatter: ResponseFormatter = Depends(
@@ -144,8 +169,30 @@ async def list_voice_agents(
     )
 
 
-@voice_agent_router.get('/v1/voice-agents/{agent_id}')
-@voice_agent_router.get('/v1/voice-agents/{agent_id}/details')
+@voice_agent_router.get(
+    '/v1/voice-agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:GetVoiceAgent',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
+@voice_agent_router.get(
+    '/v1/voice-agents/{agent_id}/details',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:GetVoiceAgent',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def get_voice_agent(
     agent_id: UUID = Path(..., description='The ID of the voice agent'),
@@ -178,7 +225,18 @@ async def get_voice_agent(
     )
 
 
-@voice_agent_router.patch('/v1/voice-agents/{agent_id}')
+@voice_agent_router.patch(
+    '/v1/voice-agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:UpdateVoiceAgent',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def update_voice_agent(
     agent_id: UUID = Path(..., description='The ID of the voice agent'),
@@ -288,7 +346,18 @@ async def update_voice_agent(
     )
 
 
-@voice_agent_router.delete('/v1/voice-agents/{agent_id}')
+@voice_agent_router.delete(
+    '/v1/voice-agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:DeleteVoiceAgent',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def delete_voice_agent(
     agent_id: UUID = Path(..., description='The ID of the voice agent'),
@@ -331,7 +400,18 @@ async def delete_voice_agent(
     )
 
 
-@voice_agent_router.post('/v1/voice-agents/{agent_id}/initiate')
+@voice_agent_router.post(
+    '/v1/voice-agents/{agent_id}/initiate',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:InitiateCall',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def initiate_call(
     agent_id: UUID = Path(..., description='The ID of the voice agent'),
@@ -351,6 +431,9 @@ async def initiate_call(
     smartflo_service: SmartfloService = Depends(
         Provide[VoiceAgentsContainer.smartflo_service]
     ),
+    call_prepare_client: CallPrepareClient = Depends(
+        Provide[VoiceAgentsContainer.call_prepare_client]
+    ),
 ):
     """
     Initiate an outbound call for a voice agent
@@ -360,7 +443,7 @@ async def initiate_call(
 
     Args:
         agent_id: UUID of the voice agent
-        payload: Call details (to_number, optional from_number)
+        payload: Call details (to_number, optional from_number, optional context)
 
     Returns:
         JSONResponse: Call initiation details
@@ -505,6 +588,16 @@ async def initiate_call(
             ),
         )
 
+    # The call is ringing: hand its context to call_processing, keyed by the
+    # provider's call id (what the media stream reports). Best-effort: a
+    # failure here leaves the call running, just without the context.
+    await call_prepare_client.prepare(
+        agent_id=agent_id,
+        call_ref=str(call_details.get('call_sid') or ''),
+        customer_number=payload.to_number,
+        context=payload.context,
+    )
+
     # Build unified response
     response_data = {
         'call_sid': call_details['call_sid'],
@@ -527,7 +620,18 @@ async def initiate_call(
     )
 
 
-@voice_agent_router.get('/v1/voice-agents/by-inbound-number/{phone_number}')
+@voice_agent_router.get(
+    '/v1/voice-agents/by-inbound-number/{phone_number}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:GetVoiceAgent',
+                resource=from_path('voice_agent'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def get_voice_agent_by_inbound_number(
     phone_number: str = Path(..., description='Inbound phone number (E.164 format)'),
@@ -566,7 +670,18 @@ async def get_voice_agent_by_inbound_number(
     )
 
 
-@voice_agent_router.get('/v1/voice-agents/{agent_id}/welcome-audio-url')
+@voice_agent_router.get(
+    '/v1/voice-agents/{agent_id}/welcome-audio-url',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:GetVoiceAgent',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def get_welcome_audio_url(
     agent_id: UUID = Path(..., description='The ID of the voice agent'),
@@ -597,6 +712,8 @@ async def get_welcome_audio_url(
             content=response_formatter.buildSuccessResponse({'url': url}),
         )
 
+    except BlockingPoolBusyError:
+        raise  # overload: the app answers 503 with Retry-After
     except Exception as e:
         logger.error(f'Failed to get welcome audio URL for agent {agent_id}: {str(e)}')
         return JSONResponse(
@@ -608,7 +725,17 @@ async def get_welcome_audio_url(
 
 
 @voice_agent_router.post(
-    '/v1/voice-agents/{agent_id}/rooms', status_code=status.HTTP_201_CREATED
+    '/v1/voice-agents/{agent_id}/rooms',
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[
+        Depends(
+            requires(
+                'voice:CreateWebRtcRoom',
+                resource=from_path('voice_agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def create_webrtc_room(
@@ -715,7 +842,12 @@ async def _proxy_webrtc_signaling(
     return response
 
 
-@voice_agent_router.post('/v1/webrtc/offer')
+@voice_agent_router.post(
+    '/v1/webrtc/offer',
+    dependencies=[
+        Depends(requires('voice:ConnectWebRtc', legacy=Legacy.AUTHENTICATED))
+    ],
+)
 @inject
 async def proxy_webrtc_offer(
     request: Request,
@@ -732,7 +864,12 @@ async def proxy_webrtc_offer(
     )
 
 
-@voice_agent_router.patch('/v1/webrtc/offer')
+@voice_agent_router.patch(
+    '/v1/webrtc/offer',
+    dependencies=[
+        Depends(requires('voice:ConnectWebRtc', legacy=Legacy.AUTHENTICATED))
+    ],
+)
 @inject
 async def proxy_webrtc_ice_candidates(
     request: Request,

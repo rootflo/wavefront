@@ -282,6 +282,15 @@ Response Schema:
     }
     "data" <Response to client>
 }
+Binary responses:
+Each backend reply either goes back raw (byte for byte) or is wrapped in the envelope above. The choice depends on its headers:
+1. A Content-Disposition of type attachment goes back raw, whatever the Content-Type.
+2. JSON (application/json, any */*+json), text (text/*), XML (application/xml, any */*+xml), or a missing Content-Type is wrapped in the envelope: parsed JSON, otherwise the text.
+3. Every other Content-Type goes back raw.
+Media types are matched case-insensitively, ignoring parameters such as "; charset=utf-8".
+A raw reply carries the backend's status code, Content-Type, Content-Disposition and exact bytes, with a Content-Length for those bytes. It has no envelope and no http_status_code.
+A backend 5xx is retried, and once retries run out it becomes the 502 envelope, whatever its Content-Type.
+The internal /execute endpoint used by workflow and agent tools still wraps text sent as an attachment and 204 replies in the envelope, because its callers parse it. Only binary replies go back raw there.
 Service Layer Implementation.
 
 The implementation of the Service Layer involves following components:

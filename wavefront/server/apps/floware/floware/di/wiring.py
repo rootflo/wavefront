@@ -28,9 +28,9 @@ def wire_containers() -> None:
             'plugins_module.controllers',
             'user_management_module.controllers',
             'user_management_module.authorization',
-            # Helpers in utils (check_is_admin and its callers) resolve container
-            # providers themselves, so the package needs wiring too — otherwise only
-            # the copies imported into wired controller modules get patched.
+            # Helpers in utils (check_is_admin, which the default authorizer's
+            # legacy resolver calls) resolve container providers themselves, so
+            # the package needs wiring too.
             'user_management_module.utils',
             'plugins_module.controllers',
         ],
@@ -39,6 +39,7 @@ def wire_containers() -> None:
     application_container.auth.wire(
         packages=[
             'auth_module.controllers',
+            'floware.middleware',
             'user_management_module.authorization',
             'user_management_module.controllers',
             'plugins_module.services',
@@ -47,8 +48,8 @@ def wire_containers() -> None:
         ],
     )
 
-    application_container.gold.wire(
-        packages=['gold_module.controllers'],
+    application_container.deprecated_api.wire(
+        packages=['deprecated_api_module.controllers'],
     )
 
     common_packages = [
@@ -59,8 +60,9 @@ def wire_containers() -> None:
         'user_management_module.utils',
         'chatbots_module.controllers',
         'floware.controllers',
+        'floware.middleware',
         'knowledge_base_module.controllers',
-        'gold_module.controllers',
+        'deprecated_api_module.controllers',
         'plugins_module.controllers',
         'plugins_module.services',
         'product_analysis_module.controllers',

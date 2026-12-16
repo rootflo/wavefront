@@ -94,6 +94,7 @@ class ChangeNotificationService:
         occurred_at: datetime,
         batch_id: uuid.UUID,
         records: Sequence[DatasourceAuditLog],
+        patches: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
     ) -> Optional[Tuple[str, Dict[str, Any]]]:
         """Build ``(title, data)`` for one mutating request, or None to skip.
 
@@ -148,7 +149,7 @@ class ChangeNotificationService:
             'tables': tables,
         }
 
-        self._apply_batch_cap(data)
+        self._apply_batch_cap(data, patches)
 
         return self._build_title(operation, total_rows, tables), data
 
@@ -167,7 +168,11 @@ class ChangeNotificationService:
         except Exception as e:
             logger.error(f'Failed to write datasource change notification: {e}')
 
-    def _apply_batch_cap(self, data: Dict[str, Any]) -> None:
+    def _apply_batch_cap(
+        self,
+        data: Dict[str, Any],
+        patches: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+    ) -> None:
         """Bound the whole document, not just each table's share of it.
 
         Every `changes` document arrives already capped, but those caps are per
@@ -185,10 +190,11 @@ class ChangeNotificationService:
         is never published over budget:
 
         1. trailing tables lose `changes`, keeping their metadata, so the feed
-           still reports that they changed and by how much;
-        2. every table loses `meta` -- uncapped, and the one field that is safe
-           to lose, since `patch` is the values that were set and
-           `changes.after` already shows those;
+           still reports that they changed and by how much; an update gets its
+           `patch` back, which the audit row drops only as a duplicate of
+           `changes`;
+        2. every table loses `meta` -- uncapped, and still held in full by the
+           audit row;
         3. the leading table loses `changes`;
         4. the table list itself is halved.
 
@@ -222,6 +228,11 @@ class ChangeNotificationService:
             if tables[index]['changes'] is None:
                 continue
             tables[index]['changes'] = None
+            patch = patches[index] if patches else None
+            meta = tables[index]['meta'] or {}
+            if patch and 'patch' not in meta:
+                # A new dict: `meta` is still the audit record's, not yet written.
+                tables[index]['meta'] = {**meta, 'patch': patch}
 
         # 2. `meta` only. It is uncapped, and `patch` -- the bulk of it on the
         #    update paths -- is the values that were set, which changes.after
