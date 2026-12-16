@@ -9,10 +9,12 @@ image and the later requests read the stored vectors.
 
 1. hash each image and read the cache; a request whose images are all cached
    returns at once, without a model rate-limit slot or the model lock;
-2. otherwise take a model rate-limit slot, then the compute lock, check the
-   cache again (another request may have just stored the same image), run the
-   model on what is still missing, store the new vectors, and return
-   everything in request order.
+2. otherwise refuse with a 429 at once if the model limit is full (a peek,
+   which uses no slot), then take the compute lock and check the cache again
+   (another request may have just stored the same image); only if images are
+   still missing, take a model rate-limit slot, run the model on them, store
+   the new vectors, and return everything in request order. A request answered
+   by that second check uses no slot.
 
 The cache is optional (``[embedding_cache] enabled``) and fails open: a Redis
 error is treated as a miss and never fails a request, and after one, every
@@ -241,10 +243,14 @@ class CachedImageEmbedding:
 
         missing = [i for i, vectors in enumerate(found) if vectors is None]
         if missing:
-            self._acquire_model_slot()
+            # Refuse now if the model limit is already full, rather than
+            # after waiting for the lock; but take the slot only below, once
+            # the model is sure to run.
+            self._check_model_slot()
             with self._compute_lock:
                 if self.cache:
-                    # Stored by another request while this one waited.
+                    # Stored by another request while this one waited: no
+                    # model run, so no model slot either.
                     for i, vectors in zip(
                         missing, self._lookup([keys[i] for i in missing], len(missing))
                     ):
@@ -253,6 +259,7 @@ class CachedImageEmbedding:
                             hits += 1
                     missing = [i for i in missing if found[i] is None]
                 if missing:
+                    self._acquire_model_slot()
                     started = time.monotonic()
                     computed = self._compute(
                         [images[i] for i in missing], missing, batch
@@ -279,7 +286,16 @@ class CachedImageEmbedding:
             for vectors in found
         ]
 
+    def _check_model_slot(self) -> None:
+        """Raise if the model limit is full now; uses no slot."""
+        if self.model_rate_limiter is None:
+            return
+        retry_after = self.model_rate_limiter.peek()
+        if retry_after is not None:
+            raise ModelRateLimitedError(retry_after)
+
     def _acquire_model_slot(self) -> None:
+        """Take a model slot, just before the model runs."""
         if self.model_rate_limiter is None:
             return
         retry_after = self.model_rate_limiter.acquire()

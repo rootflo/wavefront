@@ -432,6 +432,71 @@ def test_concurrent_misses_on_the_same_image_run_the_model_once(redis):
     assert results[0] == results[1] == results[2]
 
 
+def test_request_answered_by_the_second_check_uses_no_model_slot(redis):
+    # Three requests for the same image arrive together: the first runs the
+    # model; the others wait for the lock, then find the vector in the cache.
+    # Only the one that ran the model may use a model slot.
+    limiter = SlidingWindowRateLimiter([(3, 60.0)], clock=FakeClock())
+    wrapper, model = make(redis, CountingModel(delay=0.2), limiter=limiter)
+
+    threads = [
+        threading.Thread(target=wrapper.query_embed, args=(b'crop',)) for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert model.calls() == 1
+    assert limiter.acquire() is None  # slot 2 of 3
+    assert limiter.acquire() is None  # slot 3 of 3: only one was used
+    assert limiter.acquire() is not None
+
+
+def test_full_model_limit_refuses_without_waiting_for_the_lock(redis):
+    # A slow model run holds the lock and has used the only slot. Another
+    # image's request must get its 429 straight away, not after that run.
+    limiter = SlidingWindowRateLimiter([(1, 60.0)], clock=FakeClock())
+    wrapper, _ = make(redis, CountingModel(delay=1.0), limiter=limiter)
+    first = threading.Thread(target=wrapper.query_embed, args=(b'slow',))
+    first.start()
+    time.sleep(0.2)  # the first request now holds the lock and the slot
+
+    started = time.monotonic()
+    with pytest.raises(ModelRateLimitedError):
+        wrapper.query_embed(b'other')
+    waited = time.monotonic() - started
+    first.join()
+
+    assert waited < 0.5
+
+
+class _SlotTakenWhileWaiting:
+    """A limiter whose peek says a slot is free, but whose slot is gone by
+    the time it is taken: the rare race the peek can't rule out."""
+
+    def peek(self):
+        return None
+
+    def acquire(self):
+        return 2.0
+
+
+def test_slot_gone_after_the_lock_still_refuses_without_running_the_model(redis):
+    model = CountingModel()
+    wrapper = CachedImageEmbedding(
+        model,
+        EmbeddingCache(redis, ttl_seconds=3600, key_version='v1', clock=FakeClock()),
+        _SlotTakenWhileWaiting(),
+    )
+
+    with pytest.raises(ModelRateLimitedError) as raised:
+        wrapper.query_embed(b'crop')
+
+    assert raised.value.retry_after == 2.0
+    assert model.calls() == 0
+
+
 def test_undecodable_image_is_reported_at_its_request_position(redis):
     wrapper, _ = make(redis)
     wrapper.query_embed(b'a')
@@ -603,7 +668,11 @@ def _encoded(*images):
     return [base64.b64encode(i).decode('ascii') for i in images]
 
 
-FULL_LIMITER = SlidingWindowRateLimiter([(1, 60.0)])
+# Built when pytest loads this file, possibly long before the test runs (CI
+# runs other files first). On the real clock its one slot would come back
+# after 60 s and the test would get 200; a clock that never advances keeps the
+# limiter full however late the test runs.
+FULL_LIMITER = SlidingWindowRateLimiter([(1, 60.0)], clock=FakeClock())
 FULL_LIMITER.acquire()
 
 

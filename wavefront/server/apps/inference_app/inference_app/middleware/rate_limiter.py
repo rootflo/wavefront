@@ -40,14 +40,32 @@ class SlidingWindowRateLimiter:
         """
         with self._lock:
             now = self._clock()
-            retry_after = 0.0
-            for max_requests, window_seconds, timestamps in self._windows:
-                while timestamps and timestamps[0] <= now - window_seconds:
-                    timestamps.popleft()
-                if len(timestamps) >= max_requests:
-                    retry_after = max(retry_after, timestamps[0] + window_seconds - now)
+            retry_after = self._retry_after(now)
             if retry_after > 0:
                 return retry_after
             for _, _, timestamps in self._windows:
                 timestamps.append(now)
             return None
+
+    def peek(self) -> Optional[float]:
+        """What acquire() would return right now, without recording a request.
+
+        Returns None when a request would be admitted, else the seconds until
+        a slot frees up. Lets a caller refuse early (before waiting for
+        anything) yet take the slot only once it is sure to use it; the slot
+        can still be gone by then, so acquire() decides.
+        """
+        with self._lock:
+            retry_after = self._retry_after(self._clock())
+            return retry_after if retry_after > 0 else None
+
+    def _retry_after(self, now: float) -> float:
+        """Seconds until every window has room (0 if they all do). Drops
+        timestamps that have left their window. Call with self._lock held."""
+        retry_after = 0.0
+        for max_requests, window_seconds, timestamps in self._windows:
+            while timestamps and timestamps[0] <= now - window_seconds:
+                timestamps.popleft()
+            if len(timestamps) >= max_requests:
+                retry_after = max(retry_after, timestamps[0] + window_seconds - now)
+        return retry_after
