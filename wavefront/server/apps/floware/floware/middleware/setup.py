@@ -11,6 +11,7 @@ from common_module.middleware.request_id_middleware import RequestIdMiddleware
 from common_module.middleware.security_headers import SecurityHeadersMiddleware
 from common_module.runtime_settings import RuntimeSettings
 from common_module.telemetry import BaggageMiddleware, instrument_fastapi
+from floware.middleware.payload_encryption import PayloadEncryptionMiddleware
 from floware.authorization import RequireAuthMiddleware
 
 
@@ -27,15 +28,17 @@ def add_middlewares(
 ) -> None:
     # Order matters: last added runs first on incoming requests, so execution
     # order (outer -> inner) here is:
-    #   OTel -> GZip -> CORS -> SecurityHeaders -> RequireAuth -> RequestId
-    #     -> ErrorReportingContext -> Baggage
+    #   OTel -> GZip -> CORS -> SecurityHeaders -> RequestId -> PayloadEncryption
+    #     -> RequireAuth -> ErrorReportingContext -> Baggage
+    # PayloadEncryption runs before RequireAuth because HMAC auth may read the
+    # nonce from the JSON body, which must already be decrypted. RequestId is
+    # outside both so their logs and error responses carry the request id.
     # BaggageMiddleware and ErrorReportingContextMiddleware are added first
     # (innermost) so they run after RequireAuthMiddleware has set
     # request.state.principal and RequestIdMiddleware has set the request-id
     # context var.
     app.add_middleware(_middleware(BaggageMiddleware))
     app.add_middleware(_middleware(ErrorReportingContextMiddleware))
-    app.add_middleware(_middleware(RequestIdMiddleware))
     app.add_middleware(
         _middleware(RequireAuthMiddleware),
         app_env=runtime.app_env,
@@ -43,6 +46,8 @@ def add_middlewares(
         hmac_routes=hmac_routes,
         mtls_allowed_namespaces=mtls_allowed_namespaces,
     )
+    app.add_middleware(_middleware(PayloadEncryptionMiddleware))
+    app.add_middleware(_middleware(RequestIdMiddleware))
     # Serves a strict default-src 'none' CSP on API responses and a docs-only
     # relaxed policy on /docs and /redoc when APP_ENV=dev, so Swagger UI works
     # without loosening anything in production.

@@ -156,6 +156,19 @@
         "user_with_flags": 403
       }
     },
+    "DELETE /floware/v1/developer/secrets/{client_key}": {
+      "resolves_to": [
+        "developer:DeleteHmacSecret"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
     "DELETE /floware/v1/email-connections/{connection_id}": {
       "resolves_to": [
         "email:DeleteConnection"
@@ -778,6 +791,32 @@
         "manager": 200,
         "user": 200,
         "user_with_flags": 200
+      }
+    },
+    "GET /floware/v1/developer/payload-encryption": {
+      "resolves_to": [
+        "developer:GetPayloadEncryptionRules"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
+    "GET /floware/v1/developer/secrets": {
+      "resolves_to": [
+        "developer:ListHmacSecrets"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
       }
     },
     "GET /floware/v1/email-connections": {
@@ -2951,6 +2990,19 @@
         "user_with_flags": 200
       }
     },
+    "PUT /floware/v1/developer/payload-encryption": {
+      "resolves_to": [
+        "developer:UpdatePayloadEncryptionRules"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
     "PUT /floware/v1/guardrails/policies/{namespace}": {
       "resolves_to": [
         "guardrails:UpdatePolicy"
@@ -3593,6 +3645,34 @@
       "description": "",
       "legacy": "ADMIN",
       "resource_type": "hmac_secret",
+      "service": "developer"
+    },
+    {
+      "action": "developer:DeleteHmacSecret",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "hmac_secret",
+      "service": "developer"
+    },
+    {
+      "action": "developer:GetPayloadEncryptionRules",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "payload_encryption",
+      "service": "developer"
+    },
+    {
+      "action": "developer:ListHmacSecrets",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "hmac_secret",
+      "service": "developer"
+    },
+    {
+      "action": "developer:UpdatePayloadEncryptionRules",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "payload_encryption",
       "service": "developer"
     },
     {
@@ -5576,6 +5656,48 @@
     },
     {
       "actions": [
+        "developer:GetPayloadEncryptionRules"
+      ],
+      "endpoint": "auth_module.controllers.hmac_controller.get_payload_encryption_rules",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "GET"
+      ],
+      "path": "/floware/v1/developer/payload-encryption",
+      "public": false
+    },
+    {
+      "actions": [
+        "developer:UpdatePayloadEncryptionRules"
+      ],
+      "endpoint": "auth_module.controllers.hmac_controller.put_payload_encryption_rules",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "PUT"
+      ],
+      "path": "/floware/v1/developer/payload-encryption",
+      "public": false
+    },
+    {
+      "actions": [
+        "developer:ListHmacSecrets"
+      ],
+      "endpoint": "auth_module.controllers.hmac_controller.list_hmac_secrets",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "GET"
+      ],
+      "path": "/floware/v1/developer/secrets",
+      "public": false
+    },
+    {
+      "actions": [
         "developer:CreateHmacSecret"
       ],
       "endpoint": "auth_module.controllers.hmac_controller.generate_hmac_secret",
@@ -5586,6 +5708,20 @@
         "POST"
       ],
       "path": "/floware/v1/developer/secrets",
+      "public": false
+    },
+    {
+      "actions": [
+        "developer:DeleteHmacSecret"
+      ],
+      "endpoint": "auth_module.controllers.hmac_controller.delete_hmac_secret",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/floware/v1/developer/secrets/{client_key}",
       "public": false
     },
     {
