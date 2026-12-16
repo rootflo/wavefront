@@ -158,7 +158,7 @@ class DatasourcePlugin:
         # (Postgres/Redshift/BigQuery and MSSQL, which has no `true` literal).
         where_clause = where_clause if where_clause else '1=1'
         if join_where_clause:
-            where_clause = f'{where_clause} AND {join_where_clause}'
+            where_clause = f'({where_clause}) AND {join_where_clause}'
         params = (params if params else {}) | join_params
 
         result = self.datasource.fetch_data(

@@ -3,7 +3,7 @@
 # Test script for the new grammar-based OData parser
 # """
 
-from datasource.odata_parser import ODataQueryParser
+from datasource.odata_parser import ODataFilterError, ODataQueryParser
 from datasource.dialect import BigQuerySqlDialect
 from datasource.dialect import MSSQLSqlDialect
 from datasource.dialect import PostgresSqlDialect
@@ -343,12 +343,50 @@ def test_prefixes_keep_separately_parsed_filters_from_colliding():
 @pytest.mark.parametrize(
     'filter_expr',
     [
-        "order_id eq 'O-1' and status eq 'SHIPPED'",
-        "order_id eq 'O-1' or status eq 'SHIPPED'",
         "order_id eq 'O-1' status eq 'SHIPPED'",
         "(order_id eq 'O-1') status",
     ],
 )
 def test_trailing_tokens_are_rejected(filter_expr):
-    with pytest.raises(ValueError, match='Unexpected token'):
+    with pytest.raises(ODataFilterError, match='Unexpected token'):
         parser.prepare_odata_filter(filter_expr)
+
+
+@pytest.mark.parametrize(
+    'filter_expr, expected',
+    [
+        (
+            "order_id eq 'O-1' and status eq 'SHIPPED'",
+            'order_id = @order_id AND status = @status',
+        ),
+        (
+            "order_id eq 'O-1' or status eq 'SHIPPED'",
+            'order_id = @order_id OR status = @status',
+        ),
+    ],
+)
+def test_lowercase_logical_operators(filter_expr, expected):
+    sql, params = parser.prepare_odata_filter(filter_expr)
+    assert sql == expected
+    assert params == {'order_id': 'O-1', 'status': 'SHIPPED'}
+
+
+def test_expand_filter_keeps_logical_operators():
+    join_sql, aliases, where_clause, params = parser.prepare_odata_joins(
+        "$expand=orders($filter=id eq 'a' $and status eq 'b')&$join=cid",
+        'customers',
+    )
+    assert aliases == ['orders']
+    assert (
+        where_clause == '(orders.id = @orders_id_ AND orders.status = @orders_status_)'
+    )
+    assert params == {'orders_id_': 'a', 'orders_status_': 'b'}
+
+
+def test_expand_filter_field_containing_an_operator_name():
+    # 'sequence' contains 'eq'; the field name must survive intact.
+    _, _, where_clause, params = parser.prepare_odata_joins(
+        '$expand=orders($filter=sequence eq 3)', 'customers'
+    )
+    assert where_clause == '(orders.sequence = @orders_sequence_)'
+    assert params == {'orders_sequence_': 3}

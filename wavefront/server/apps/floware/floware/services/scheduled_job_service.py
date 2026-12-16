@@ -13,6 +13,7 @@ from common_module.log.logger import logger
 from common_module.utils.serializer import serialize_values
 from datasource import DatasourcePlugin
 from datasource.executor import use_scheduled_limits
+from datasource.odata_parser import ODataFilterError, SQLODataParser
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from db_repo_module.database.connection import DatabaseClient
@@ -514,7 +515,14 @@ class ScheduledJobService:
         """Save-time checks: every job needs runnable queries; email jobs a sender."""
         if job_type not in JOB_TYPES:
             raise ValueError(f'Unsupported job_type: {job_type}')
-        self._merged_query_specs(payload)
+        for spec in self._merged_query_specs(payload):
+            # Reject a malformed filter here rather than fail on every run.
+            try:
+                SQLODataParser().prepare_odata_filter(spec.get('filter'))
+            except ODataFilterError as exc:
+                raise ValueError(
+                    f'Invalid filter for query_id={spec["query_id"]}: {exc}'
+                ) from exc
         if job_type == JOB_TYPE_EMAIL_DYNAMIC_QUERY:
             await self._validate_email_connection(payload)
 

@@ -120,3 +120,25 @@ async def test_unresolvable_queries_fail_the_run_but_others_still_run():
     assert ran == ['ok', 'later']
     loaded = [call.args[0] for call in service._get_datasource_plugin.await_args_list]
     assert loaded.count('ds-1') == 1
+
+
+async def test_validate_payload_rejects_a_malformed_filter():
+    service, _ = _service({})
+    payload = {
+        'datasource_id': 'ds-1',
+        'queries': [{'query_id': 'a', 'filter': "region eq 'north' junk"}],
+    }
+
+    with pytest.raises(ValueError, match='Invalid filter for query_id=a'):
+        await service._validate_payload('scheduled_query', payload)
+
+
+async def test_validate_payload_accepts_a_lowercase_and_filter():
+    service, _ = _service({})
+    payload = {
+        'datasource_id': 'ds-1',
+        'filter': "region eq 'north' and tier eq 'gold'",
+        'queries': [{'query_id': 'a'}],
+    }
+
+    await service._validate_payload('scheduled_query', payload)
