@@ -1,13 +1,14 @@
 import json
-import os
 from urllib.parse import quote
 
-import httpx
+import flo_lib.http as httpx
 
-FLOWARE_BASE_URL = os.getenv('FLOWARE_BASE_URL', 'http://localhost:8001').rstrip('/')
+from tools_module.floware_api import FlowareApiClient
 
 
-async def fetch_configuration(namespace: str, key: str) -> str:
+async def fetch_configuration(
+    api: FlowareApiClient, /, namespace: str, key: str
+) -> str:
     """Fetch a stored configuration document via wavefront's own REST API
     (GET /v1/configurations/{namespace}/{key}).
 
@@ -25,9 +26,9 @@ async def fetch_configuration(namespace: str, key: str) -> str:
             namespace: acme-dev
             key: thresholds
 
-    A message processor cannot fetch this itself — the JS runtime is sandboxed
-    with a short script timeout and no outbound access. It reads the document
-    from `node_outputs`, having selected this node in its `input_filter`:
+    A message processor can read it itself with `surfboard.configuration.get`,
+    or take it from this node: select the node in its `input_filter` and read
+    the document from `node_outputs`:
 
         const limits = (input.node_outputs || {})['fetch_thresholds'][0];
 
@@ -38,7 +39,7 @@ async def fetch_configuration(namespace: str, key: str) -> str:
     value would be dropped or would fail the consuming node outright.
     """
     url = (
-        f'{FLOWARE_BASE_URL}/floware/v1/configurations/'
+        f'{api.base_url}/floware/v1/configurations/'
         f'{quote(namespace, safe="")}/{quote(key, safe="")}'
     )
     async with httpx.AsyncClient() as client:
@@ -69,4 +70,4 @@ async def fetch_configuration(namespace: str, key: str) -> str:
             f'{response.text}'
         )
 
-    return json.dumps(body.get('data'))
+    return json.dumps(body.get('data'), ensure_ascii=False)

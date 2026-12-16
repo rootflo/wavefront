@@ -1,5 +1,5 @@
 import copy
-from typing import List, Optional, Dict, Any, Union, Type
+from typing import List, Optional, Dict, Any, Union, Type, Callable
 from flo_ai.models import AssistantMessage
 import yaml
 from flo_ai.agent import Agent
@@ -22,9 +22,11 @@ class AgentBuilder:
         self._name = 'AI Assistant'
         self._system_prompt: str | AssistantMessage = 'You are a helpful AI assistant.'
         self._llm: Optional[BaseLLM] = None
+        self._guardrail_provider: Optional[Callable[[BaseLLM, str], BaseLLM]] = None
         self._owns_llm = False
         self._temperature: Optional[float] = None
         self._generation_params: Dict[str, Any] = {}
+        self._rate_limit_max_wait: Optional[float] = None
         self._tools: List[Tool] = []
         self._max_retries = 3
         self._reasoning_pattern = ReasoningPattern.DIRECT
@@ -61,6 +63,13 @@ class AgentBuilder:
         """
         self._llm = llm
         self._owns_llm = owned
+        return self
+
+    def with_guardrail_provider(
+        self, decorator: Optional[Callable[[BaseLLM, str], BaseLLM]]
+    ) -> 'AgentBuilder':
+        """Set the LLM decorator, applied in build()"""
+        self._guardrail_provider = decorator
         return self
 
     def with_temperature(self, temperature: float) -> 'AgentBuilder':
@@ -182,6 +191,15 @@ class AgentBuilder:
         self._max_retries = max_retries
         return self
 
+    def with_rate_limit_wait(self, seconds: float) -> 'AgentBuilder':
+        """Set how long one LLM call may stall on rate limits before failing.
+
+        0 never retries a rate limit, and fails at once while another call on
+        the same provider key is cooling down.
+        """
+        self._rate_limit_max_wait = seconds
+        return self
+
     def with_output_schema(
         self, schema: Union[Dict[str, Any], Type[BaseModel]]
     ) -> 'AgentBuilder':
@@ -214,7 +232,11 @@ class AgentBuilder:
         # Applied here so the values reach whichever LLM the agent ends up
         # with, whatever order the builder was configured in.
         llm = self._llm
-        if self._temperature is not None or self._generation_params:
+        if (
+            self._temperature is not None
+            or self._generation_params
+            or self._rate_limit_max_wait is not None
+        ):
             if not self._owns_llm:
                 # On a copy: a base_llm shared between agents would otherwise
                 # give every one of them the last settings written to it,
@@ -225,6 +247,16 @@ class AgentBuilder:
                 llm.temperature = self._temperature
             if self._generation_params:
                 llm.apply_generation_params(self._generation_params)
+            if self._rate_limit_max_wait is not None:
+                llm.rate_limit_max_wait = self._rate_limit_max_wait
+
+        # Decorated last, so the wrapper sees the LLM at its final temperature and
+        # generation params rather than ones still to be mutated through it. A
+        # GuardedLLM forwards __setattr__ to its inner LLM, so decorating earlier
+        # would push this agent's settings onto a shared base_llm and defeat the
+        # copy guard above. Mirrors BaseLLMRouter.__init__.
+        if self._guardrail_provider is not None:
+            llm = self._guardrail_provider(llm, self._name)
 
         return Agent(
             name=self._name,
@@ -276,6 +308,7 @@ class AgentBuilder:
         tools: Optional[List[Tool]] = None,
         base_llm: Optional[BaseLLM] = None,
         tool_registry: Optional[Dict[str, Tool]] = None,
+        guardrail_provider: Optional[Callable[[BaseLLM, str], BaseLLM]] = None,
         **kwargs,
     ) -> 'AgentBuilder':
         """Create an agent builder from a YAML configuration string or file
@@ -338,6 +371,9 @@ class AgentBuilder:
                     'Model must be specified in YAML configuration or base_llm must be provided'
                 )
             builder.with_llm(base_llm)
+
+        if guardrail_provider is not None:
+            builder.with_guardrail_provider(guardrail_provider)
 
         # Applied here because several factories build their client without
         # it; an explicit settings.temperature below still wins.

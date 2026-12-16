@@ -21,6 +21,7 @@ import pytest
 import yaml
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 
+from common_module.blocking_io import BlockingPoolBusyError
 from agents_module.services.agent_inference_service import AgentInferenceService
 from agents_module.services.workflow_inference_service import WorkflowInferenceService
 from agents_module.utils.workflow_reference_utils import (
@@ -50,7 +51,7 @@ agent:
 
 
 def stored_config(**overrides) -> dict:
-    """A LlmInferenceConfig row as llm_inference_config_service.get_config returns it."""
+    """A LlmInferenceConfig row as get_runtime_config returns it."""
     config = {
         'llm_model': 'gpt-4.1-mini',
         'display_name': 'Configured in DB',
@@ -75,8 +76,9 @@ def agent_service() -> AgentInferenceService:
     service.cloud_storage_manager = Mock()
     service.message_processor_bucket_name = 'test-bucket'
     service.llm_inference_config_service = AsyncMock(
-        get_config=AsyncMock(return_value=stored_config())
+        get_runtime_config=AsyncMock(return_value=stored_config())
     )
+    service.guardrails_engine = None
     return service
 
 
@@ -101,11 +103,11 @@ class TestCreateAgentFromYamlResolvesConfig:
         """This is what workflow agents were missing entirely."""
         await agent_service.create_agent_from_yaml(ROOTFLO_YAML, 'test-agent')
 
-        agent_service.llm_inference_config_service.get_config.assert_awaited_once()
-        assert (
-            str(agent_service.llm_inference_config_service.get_config.await_args[0][0])
-            == CONFIG_ID
+        get_runtime_config = (
+            agent_service.llm_inference_config_service.get_runtime_config
         )
+        get_runtime_config.assert_awaited_once()
+        assert str(get_runtime_config.await_args[0][0]) == CONFIG_ID
 
         # The resolved row's parameters must reach the LLM that overrides the YAML one
         builder.with_llm.assert_called_once()
@@ -119,14 +121,14 @@ class TestCreateAgentFromYamlResolvesConfig:
 
         await agent_service.create_agent_from_yaml(ROOTFLO_YAML, 'test-agent', explicit)
 
-        agent_service.llm_inference_config_service.get_config.assert_not_awaited()
+        agent_service.llm_inference_config_service.get_runtime_config.assert_not_awaited()
         assert builder.with_llm.call_args[0][0].temperature == 0.9
 
     async def test_non_rootflo_yaml_is_left_alone(self, agent_service, builder):
         """A plain provider block stays owned by AgentBuilder.from_yaml."""
         await agent_service.create_agent_from_yaml(OPENAI_YAML, 'test-agent')
 
-        agent_service.llm_inference_config_service.get_config.assert_not_awaited()
+        agent_service.llm_inference_config_service.get_runtime_config.assert_not_awaited()
         builder.with_llm.assert_not_called()
 
     async def test_missing_config_service_is_reported(self, agent_service, builder):
@@ -166,9 +168,12 @@ class TestBuildReferencedAgents:
         create = workflow_service.agent_inference_service.create_agent_from_yaml
         assert create.await_count == 2
         # access_token/app_key must survive the hand-off
+        # The second call is checked because it uses 'second' as principal
         assert create.await_args.kwargs == {
             'access_token': 'token',
             'app_key': 'key',
+            'namespace': 'ns',
+            'principal_agent_id': 'second',
         }
 
     async def test_versioned_reference_keeps_its_key_and_resolves_the_version(
@@ -181,6 +186,15 @@ class TestBuildReferencedAgents:
         assert (
             workflow_service.agent_crud_service.get_agent_yaml_from_bucket.await_args[1]
             == {'version': 3}
+        )
+        assert (
+            workflow_service.agent_inference_service.create_agent_from_yaml.await_args.kwargs
+            == {
+                'access_token': None,
+                'app_key': None,
+                'namespace': 'ns',
+                'principal_agent_id': 'first',
+            }
         )
 
     async def test_malformed_reference_is_skipped(self, workflow_service):
@@ -199,6 +213,42 @@ class TestBuildReferencedAgents:
             ValueError, match='Failed to build referenced agent ns/first'
         ):
             await workflow_service._build_referenced_agents(['ns/first'])
+
+    async def test_busy_storage_pool_is_not_wrapped_when_building_references(
+        self, workflow_service
+    ):
+        workflow_service.agent_inference_service.create_agent_from_yaml.side_effect = (
+            BlockingPoolBusyError('storage', 10.0)
+        )
+
+        with pytest.raises(BlockingPoolBusyError):
+            await workflow_service._build_referenced_agents(['ns/first'])
+
+    async def test_busy_storage_pool_is_not_wrapped_when_building_inline(
+        self, workflow_service
+    ):
+        workflow_service.agent_inference_service.create_agent_from_yaml.side_effect = (
+            BlockingPoolBusyError('storage', 10.0)
+        )
+
+        with pytest.raises(BlockingPoolBusyError):
+            await workflow_service._build_inline_agents(
+                [('editor', {'name': 'editor', 'job': 'x'})]
+            )
+
+    async def test_build_inline_agents_passes_namespace(self, workflow_service):
+        agents = await workflow_service._build_inline_agents(
+            [('inline-agent', {'job': 'test'})],
+            namespace='test-ns',
+        )
+
+        assert list(agents.keys()) == ['inline-agent']
+        create = workflow_service.agent_inference_service.create_agent_from_yaml
+        assert create.await_args.kwargs == {
+            'access_token': None,
+            'app_key': None,
+            'namespace': 'test-ns',
+        }
 
 
 # The workflow shape that exposed the gap: agents written inline in the arium YAML

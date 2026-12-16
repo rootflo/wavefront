@@ -16,7 +16,7 @@ import pytest
 from common_module.feature.feature_flag import (
     DATASOURCE_AUDIT_ENABLED_FLAG,
     DATASOURCE_CHANGE_NOTIFICATION_FLAG,
-    feature_flag_config,
+    FeatureFlags,
 )
 from plugins_module.services.change_notification_service import (
     NOTIFICATION_TYPE,
@@ -33,30 +33,32 @@ ACTOR = AuditActor(user_id='actor-user', role_id='actor-role', request_id='req-1
 OCCURRED_AT = datetime(2026, 9, 8, 12, 0, 0)
 
 
-@pytest.fixture(autouse=True)
-def audit_flag_on():
-    """Audit must be on: notifications only fan out after an audit write.
+def _flags_enabled(self, feature: str, *, notify: bool) -> bool:
+    if feature == DATASOURCE_AUDIT_ENABLED_FLAG:
+        return True
+    if feature == DATASOURCE_CHANGE_NOTIFICATION_FLAG:
+        return notify
+    return False
 
-    Patches the dict rather than os.environ: feature_flag_config is populated at
-    import time, so setting the environment variable here would have no effect.
-    """
-    previous = feature_flag_config[DATASOURCE_AUDIT_ENABLED_FLAG]
-    feature_flag_config[DATASOURCE_AUDIT_ENABLED_FLAG] = 'true'
-    yield
-    feature_flag_config[DATASOURCE_AUDIT_ENABLED_FLAG] = previous
+
+@pytest.fixture(autouse=True)
+def audit_flag_on(monkeypatch):
+    """Audit must be on: notifications only fan out after an audit write."""
+    monkeypatch.setattr(
+        FeatureFlags,
+        'enabled',
+        lambda self, feature: _flags_enabled(self, feature, notify=False),
+    )
 
 
 @pytest.fixture
-def flag_on():
-    """Enable the notification feed for one test.
-
-    Patches the dict rather than os.environ: feature_flag_config is populated at
-    import time, so setting the environment variable here would have no effect.
-    """
-    previous = feature_flag_config[DATASOURCE_CHANGE_NOTIFICATION_FLAG]
-    feature_flag_config[DATASOURCE_CHANGE_NOTIFICATION_FLAG] = 'true'
-    yield
-    feature_flag_config[DATASOURCE_CHANGE_NOTIFICATION_FLAG] = previous
+def flag_on(monkeypatch):
+    """Enable the notification feed for one test."""
+    monkeypatch.setattr(
+        FeatureFlags,
+        'enabled',
+        lambda self, feature: _flags_enabled(self, feature, notify=True),
+    )
 
 
 @pytest.fixture
@@ -137,6 +139,14 @@ class TestFeatureFlag:
         assert audit_repository.create_all.await_count == 1
         assert notification_repository.create.await_count == 1
 
+    async def test_download_is_audited_but_not_published(
+        self, service, audit_repository, notification_repository, flag_on
+    ):
+        await _record(service, [_entry()], operation='download')
+
+        assert audit_repository.create_all.await_count == 1
+        notification_repository.create.assert_not_awaited()
+
     async def test_audit_service_without_notification_service_still_records(
         self, audit_repository, flag_on
     ):
@@ -204,16 +214,25 @@ class TestPayload:
             'request_id': 'req-1',
         }
 
-    async def test_update_carries_patch_and_diff(
+    async def test_update_carries_diff_without_duplicate_patch(
         self, service, notification_repository, flag_on
     ):
         await _record(service, [_entry()])
 
         table = _published(notification_repository)['data']['tables'][0]
-        assert table['meta']['patch'] == {'status': 'shipped'}
+        assert 'patch' not in table['meta']
         assert table['changes']['snapshot'] == 'diff'
         assert table['changes']['rows'][0]['before'] == {'status': 'pending'}
         assert table['changes']['rows'][0]['after'] == {'status': 'shipped'}
+
+    @pytest.mark.parametrize('rows', [None, []])
+    async def test_update_keeps_patch_when_no_rows_were_stored(
+        self, service, notification_repository, flag_on, rows
+    ):
+        await _record(service, [_entry(rows=rows, before_rows=None)])
+
+        table = _published(notification_repository)['data']['tables'][0]
+        assert table['meta']['patch'] == {'status': 'shipped'}
 
     async def test_delete_carries_the_whole_prior_row(
         self, service, notification_repository, flag_on
@@ -324,7 +343,16 @@ class TestBatchCap:
 
         await _record(
             service,
-            [_entry(table_name='orders'), _entry(table_name='line_items')],
+            [
+                _entry(table_name='orders'),
+                # Stored no rows, so it keeps its patch: the uncapped metadata.
+                _entry(
+                    table_name='line_items',
+                    rows=[],
+                    before_rows=None,
+                    meta={'multi_table': True, 'patch': {'status': 'x' * 400}},
+                ),
+            ],
         )
 
         data = _published(notification_repository)['data']
@@ -332,6 +360,35 @@ class TestBatchCap:
         assert all(t['meta'] is None for t in data['tables'])
         # Detail survived the metadata.
         assert data['tables'][0]['changes'] is not None
+
+    async def test_trimmed_update_gets_its_patch_back(
+        self, audit_repository, notification_repository, flag_on
+    ):
+        """The audit row drops patch as a duplicate of `changes`; once the feed
+        drops those `changes`, the patch is all that says what was set."""
+        # Step 1 is enough; step 2 would drop the restored patch again.
+        notifications = ChangeNotificationService(
+            notification_repository=notification_repository, max_payload_bytes=850
+        )
+        service = DatasourceAuditService(
+            audit_log_repository=audit_repository,
+            change_notification_service=notifications,
+        )
+
+        await _record(
+            service,
+            [_entry(table_name='orders'), _entry(table_name='line_items')],
+        )
+
+        leading, trailing = _published(notification_repository)['data']['tables']
+        assert trailing['changes'] is None
+        assert trailing['meta']['patch'] == {'status': 'shipped'}
+        # Untrimmed tables keep their changes and stay deduplicated.
+        assert leading['changes'] is not None
+        assert 'patch' not in leading['meta']
+        # The audit rows themselves stay deduplicated.
+        stored = audit_repository.create_all.await_args.args[0]
+        assert all('patch' not in record.meta for record in stored)
 
     async def test_leading_table_changes_go_last_when_nothing_else_is_left(
         self, audit_repository, notification_repository, flag_on
@@ -551,6 +608,13 @@ class TestTitle:
         title = _published(notification_repository)['title']
         assert title.endswith('…')
         assert len(title) < 100
+
+    async def test_upload_counts_files(self, service, notification_repository, flag_on):
+        await _record(service, [_entry(table_name='docs/a.pdf')], operation='upload')
+
+        assert _published(notification_repository)['title'] == (
+            '1 file uploaded to docs/a.pdf'
+        )
 
     async def test_unknown_operation_falls_back_instead_of_raising(
         self, service, notification_repository, flag_on

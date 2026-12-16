@@ -1,4 +1,4 @@
-import { Button } from '@app/components/ui/button';
+import { Button } from '@wavefront/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -6,7 +6,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@app/components/ui/dialog';
+} from '@wavefront/ui/dialog';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -155,7 +155,7 @@ const BulkUploadDialog = <T extends object = object>({
         </DialogHeader>
 
         <div className="flex items-center justify-between">
-          <p className="text-sm text-gray-600">
+          <p className="frost-text-muted text-sm">
             {files.length} of {maxFiles} files
           </p>
           <Button

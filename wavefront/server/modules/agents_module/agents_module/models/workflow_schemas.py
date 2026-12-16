@@ -2,7 +2,10 @@ import uuid
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator
 
-from agents_module.utils.validation_utils import validate_inference_variables
+from agents_module.utils.validation_utils import (
+    validate_inference_inputs,
+    validate_inference_variables,
+)
 
 
 class WorkflowInferenceRequest(BaseModel):
@@ -16,11 +19,13 @@ class WorkflowInferenceRequest(BaseModel):
             'and slashes; values may also contain spaces. At most 10 '
             'variables, names up to 64 characters and values up to 500.'
         ),
-        example={
-            'target_language': 'Spanish',
-            'tone': 'formal',
-            'text_to_process': 'Welcome to our application',
-        },
+        examples=[
+            {
+                'target_language': 'Spanish',
+                'tone': 'formal',
+                'text_to_process': 'Welcome to our application',
+            }
+        ],
     )
 
     # Validated on the model so every caller of this schema is covered — v1, v2
@@ -33,10 +38,18 @@ class WorkflowInferenceRequest(BaseModel):
     inputs: List[dict | str] | str = Field(
         ...,
         description='Inputs to use for inference',
-        example=[
-            'Process the following text: <text_to_process> with <target_language>'
+        examples=[
+            ['Process the following text: <text_to_process> with <target_language>']
         ],
     )
+
+    # Same rationale as check_variables: validated on the model so v1, v2 and the
+    # async v3 endpoint are all covered, since they share this schema.
+    @field_validator('inputs')
+    @classmethod
+    def check_inputs(cls, v):
+        return validate_inference_inputs(v)
+
     output_json_enabled: bool = Field(
         default=False,
         description='Whether to extract JSON from workflow response. If False, returns raw string output.',

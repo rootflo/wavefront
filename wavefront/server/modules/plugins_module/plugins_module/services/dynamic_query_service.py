@@ -1,6 +1,8 @@
+import asyncio
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 import yaml
 from common_module.log.logger import logger
+from datasource.executor import DatasourceBusyError, run_blocking
 from flo_cloud.cloud_storage import CloudStorageManager
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
 from sqlalchemy import func, select
@@ -18,6 +20,35 @@ class DynamicQueryService:
         self.dynamic_query_repo = dynamic_query_repo
         self.bucket_name = bucket_name
         self.prefix = 'dynamic_query/v1'
+
+    async def _save_file_and_record(
+        self, file_content: bytes, file_key: str, yaml_id: str, datasource_id: str
+    ) -> None:
+        await run_blocking(
+            self.cloud_storage_manager.save_small_file,
+            file_content=file_content,
+            bucket_name=self.bucket_name,
+            key=file_key,
+            disable_cache=True,
+        )
+        # Scoped by the composite (name, datasource_id) key so the same query
+        # name is independent per datasource.
+        await self.dynamic_query_repo.upsert(
+            filters={'name': yaml_id, 'datasource_id': datasource_id},
+            file_path=file_key,
+        )
+
+    async def _delete_file_and_record(
+        self, file_path: str, query_id: str, datasource_id: str
+    ) -> None:
+        await run_blocking(
+            self.cloud_storage_manager.delete_file, self.bucket_name, file_path
+        )
+        # Scoped to this datasource so another datasource's query with the same
+        # name is untouched.
+        await self.dynamic_query_repo.delete_all(
+            name=query_id, datasource_id=datasource_id
+        )
 
     async def store_yaml_to_bucket(self, yaml_content: dict, datasource_id: str):
         """Store YAML file to cloud storage and save metadata to database
@@ -42,23 +73,19 @@ class DynamicQueryService:
             yaml_string = yaml.dump(yaml_content, default_flow_style=False)
             file_content = yaml_string.encode('utf-8')
 
-            # storing to s3bucket
-            self.cloud_storage_manager.save_small_file(
-                file_content=file_content,
-                bucket_name=self.bucket_name,
-                key=file_key,
-                disable_cache=True,
-            )
-
-            # strogin to db, scoped by the composite (name, datasource_id) key
-            # so the same query name is independent per datasource
-            await self.dynamic_query_repo.upsert(
-                filters={'name': yaml_id, 'datasource_id': datasource_id},
-                file_path=file_key,
+            # Shielded: if the request is cancelled mid-upload, the file and its
+            # metadata row are still written together.
+            await asyncio.shield(
+                self._save_file_and_record(
+                    file_content, file_key, yaml_id, datasource_id
+                )
             )
 
         except ValueError as e:
             logger.error(f'Error uploading dynamic query YAML {yaml_id}: {str(e)}')
+            raise
+        except DatasourceBusyError:
+            # Overload, not a bad upload: let it reach the 503 handler.
             raise
         except Exception as e:
             logger.error(
@@ -130,8 +157,10 @@ class DynamicQueryService:
         if not query_record:
             return None, None
 
-        file_content = self.cloud_storage_manager.read_file(
-            self.bucket_name, query_record.file_path
+        file_content = await run_blocking(
+            self.cloud_storage_manager.read_file,
+            self.bucket_name,
+            query_record.file_path,
         )
         yaml_query = yaml.safe_load(file_content.decode('utf-8'))
         if not yaml_query:
@@ -172,12 +201,10 @@ class DynamicQueryService:
             if not query:
                 raise ValueError(f'Query {query_id} not found')
 
-            # deleting the file from the cloud storage
-            self.cloud_storage_manager.delete_file(self.bucket_name, query.file_path)
-            # deleting the record from the database, scoped to this datasource
-            # so another datasource's query with the same name is untouched
-            await self.dynamic_query_repo.delete_all(
-                name=query_id, datasource_id=datasource_id
+            # Shielded: if the request is cancelled mid-delete, the metadata row
+            # does not outlive the file it points to.
+            await asyncio.shield(
+                self._delete_file_and_record(query.file_path, query_id, datasource_id)
             )
 
         except Exception as e:

@@ -1,18 +1,50 @@
 """FastAPI router for handling proxy requests."""
 
+from authz_module import Legacy, ResourceRef, from_path, requires
+from fastapi import Depends
 from fastapi import APIRouter, Request, HTTPException, Response
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
+
+from pydantic import BaseModel, Field
 
 from .proxy import ApiProxy
 from .manager import ApiServicesManager
 from ..config.registry import ServiceRegistry
 from ..config.parser import ServiceDefinitionParser
+from ..models.service import ProxyResponse
 from fastapi.responses import JSONResponse
 from fastapi import status
 
+from common_module.blocking_io import BlockingPoolBusyError
 from common_module.response_formatter import ResponseFormatter
 from common_module.log.logger import logger
+
+
+class ExecuteApiRequest(BaseModel):
+    """Body of the internal execute endpoint: one API of a service, by id."""
+
+    api_id: str
+    api_version: str = 'v1'
+    payload: Any = None
+    path_params: Dict[str, Any] = Field(default_factory=dict)
+    query_params: Dict[str, Any] = Field(default_factory=dict)
+    headers: Dict[str, str] = Field(default_factory=dict)
+
+
+def _encode_path_params(path_params: Dict[str, Any]) -> Dict[str, str]:
+    """Encode each value as one path segment, so it can't change the backend URL."""
+    encoded = {}
+    for name, value in path_params.items():
+        value = str(value)
+        if value in ('', '.', '..'):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid value for path parameter '{name}': {value!r}",
+            )
+        encoded[name] = quote(value, safe='')
+    return encoded
 
 
 class ProxyRouter:
@@ -58,19 +90,52 @@ class ProxyRouter:
         """Setup service management and health check routes."""
 
         # Service management endpoints
-        @self.router.get('/v1/api-services/{service_id}')
+        @self.router.get(
+            '/v1/api-services/{service_id}',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:GetApiService',
+                        resource=from_path('api_service', 'service_id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def get_service_info(service_id: str):
             """Get information about a specific service."""
             service = self.proxy.get_service_info(service_id)
             return self.response_formatter.buildSuccessResponse(service)
 
-        @self.router.get('/v1/api-services')
+        @self.router.get(
+            '/v1/api-services',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:ListApiServices',
+                        resource=from_path('api_service'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def get_all_services():
             """Get information about all registered services."""
             services = self.proxy.get_all_services_info()
             return self.response_formatter.buildSuccessResponse(services)
 
-        @self.router.post('/v1/api-services/{service_id}/reload')
+        @self.router.post(
+            '/v1/api-services/{service_id}/reload',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:UpdateApiService',
+                        resource=from_path('api_service', 'service_id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def reload_service(service_id: str):
             """Reload a service configuration."""
             await self.proxy.reload_service(service_id)
@@ -79,9 +144,74 @@ class ProxyRouter:
             self.reload_service_routes(service_id)
             return {'message': f'Service {service_id} reloaded successfully'}
 
+        @self.router.post(
+            '/v1/api-services/{service_id}/execute',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:InvokeApi',
+                        resource=from_path('api_service', 'service_id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
+        async def execute_api(
+            service_id: str, body: ExecuteApiRequest, response: Response
+        ):
+            """Execute one API of a service by its id, for internal callers.
+
+            Workflow and agent tools call this instead of the dynamic route,
+            which is keyed by the API's path template and forwards the caller's
+            own headers to the backend. Only ``body.headers`` reach the backend
+            here, so the internal auth headers on this request (the passthrough
+            secret, the mesh client cert) never leave floware.
+
+            A function node hands the tool everything it collected — upstream
+            outputs, workflow variables — so when the API declares a payload
+            schema only those fields are sent, rather than workflow state.
+
+            Its callers parse the JSON envelope, so text sent as an attachment
+            and 204s come back in it; only binary replies go back raw.
+            """
+            proxy_response = await self.proxy.process_request(
+                service_id=service_id,
+                api_id=body.api_id,
+                api_version=body.api_version,
+                method='POST',
+                path='_workflow',
+                path_params=_encode_path_params(body.path_params),
+                query_params=body.query_params,
+                headers=body.headers,
+                body=body.payload,
+                restrict_payload_to_schema=True,
+                wrap_text_attachments=True,
+            )
+            if isinstance(proxy_response, Response):
+                if proxy_response.status_code != 204:
+                    return proxy_response  # binary: the bytes as sent
+                proxy_response = ProxyResponse.success(
+                    data=None,
+                    message='Request processed successfully',
+                    http_status_code=204,
+                )
+            # A 204 can't carry the JSON envelope the caller parses
+            status_code = proxy_response.http_status_code
+            response.status_code = 200 if status_code == 204 else status_code
+            return proxy_response
+
         # Authentication endpoint (for direct auth API calls)
         @self.router.post(
-            '/v1/api-services/{service_id}/authenticators/{auth_version}/{auth_id}'
+            '/v1/api-services/{service_id}/authenticators/{auth_version}/{auth_id}',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:InvokeApi',
+                        resource=from_path('api_service', 'service_id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
         )
         async def authenticate_direct(
             service_id: str, auth_version: str, auth_id: str, request: Request
@@ -98,7 +228,18 @@ class ProxyRouter:
                 detail='Direct authentication calls not implemented in Phase 1',
             )
 
-        @self.router.post('/v1/api-services')
+        @self.router.post(
+            '/v1/api-services',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:CreateApiService',
+                        resource=from_path('api_service'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def create_api_services(request: Request):
             yaml_content = (await request.body()).decode('utf-8')
             # Parse to get service_id before creating
@@ -115,7 +256,18 @@ class ProxyRouter:
                 ),
             )
 
-        @self.router.put('/v1/api-services/{id}')
+        @self.router.put(
+            '/v1/api-services/{id}',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:UpdateApiService',
+                        resource=from_path('api_service', 'id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def update_api_services(request: Request, id: str):
             yaml_content = (await request.body()).decode('utf-8')
             await self.proxy.update_api_services(id, yaml_content)
@@ -128,7 +280,18 @@ class ProxyRouter:
                 ),
             )
 
-        @self.router.delete('/v1/api-services/{id}')
+        @self.router.delete(
+            '/v1/api-services/{id}',
+            dependencies=[
+                Depends(
+                    requires(
+                        'api_services:DeleteApiService',
+                        resource=from_path('api_service', 'id'),
+                        legacy=Legacy.AUTHENTICATED,
+                    )
+                )
+            ],
+        )
         async def delete_api_services(request: Request, id: str):
             await self.proxy.delete_api_services(id)
             # Remove routes for the deleted service
@@ -306,16 +469,33 @@ class ProxyRouter:
                     trace=trace,
                 )
 
+                # A raw passthrough carries its own status and headers
+                if isinstance(proxy_response, Response):
+                    return proxy_response
+
                 # Set response status code
                 response.status_code = proxy_response.http_status_code
 
                 return proxy_response
 
-            except HTTPException:
+            except (HTTPException, BlockingPoolBusyError):
+                # Overload (a lazy definition load hit a full pool) must reach
+                # the app's 503 handler, not become a 500.
                 raise
             except Exception as e:
                 logger.error(f'Failed to process request: {str(e)}', exc_info=True)
                 raise HTTPException(status_code=500, detail=str(e))
+
+        # Every proxied API is one action on its service.
+        authorization = [
+            Depends(
+                requires(
+                    'api_services:InvokeApi',
+                    resource=ResourceRef('api_service', service_id),
+                    legacy=Legacy.AUTHENTICATED,
+                )
+            )
+        ]
 
         # Register the route with FastAPI
         # Clients always use POST to the proxy, backend uses api_method from config
@@ -329,6 +509,7 @@ class ProxyRouter:
                 dynamic_proxy_handler,
                 methods=['POST'],
                 name=f'proxy_{service_id}_{api_id}_{api_version}',
+                dependencies=authorization,
             )
 
             # Also add directly to app router if app is set (for dynamic route addition)
@@ -339,6 +520,7 @@ class ProxyRouter:
                     dynamic_proxy_handler,
                     methods=['POST'],
                     name=f'proxy_{service_id}_{api_id}_{api_version}_app',
+                    dependencies=authorization,
                 )
                 logger.info(f'Also registered route in app router: {full_pattern}')
 

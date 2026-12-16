@@ -32,28 +32,26 @@ const getAuthenticatorsKey = (appId: string) => ['authenticators', appId];
 const getAuthenticatorKey = (appId: string, authId: string) => ['authenticator', appId, authId];
 const getOAuthAppsKey = (appId: string) => ['oauth-apps', appId];
 const getOAuthAppKey = (appId: string, oauthAppId: string) => ['oauth-app', appId, oauthAppId];
+const getSecretsKey = (appId: string) => ['secrets', appId];
+const getHmacKeysKey = (appId: string) => ['hmac-keys', appId];
+const getPayloadEncryptionRulesKey = (appId: string) => ['payload-encryption-rules', appId];
 const getEmailConnectionsKey = (appId: string) => ['email-connections', appId];
 const getEmailConnectionKey = (appId: string, connectionId: string) => ['email-connection', appId, connectionId];
 const getLLMConfigsKey = (appId: string) => ['llm-configs', appId];
+const getGuardrailPoliciesKey = (appId: string) => ['guardrail-policies', appId];
+const getGuardrailPolicyKey = (appId: string, namespace: string) => ['guardrail-policy', appId, namespace];
+const getGuardrailAdaptersKey = (appId: string) => ['guardrail-adapters', appId];
+const getGuardrailPiiEntitiesKey = (appId: string) => ['guardrail-pii-entities', appId];
 const getLLMConfigKey = (appId: string, configId: string) => ['llm-config', appId, configId];
-const getModelsKey = (appId: string) => ['models', appId];
-const getModelKey = (appId: string, modelId: string) => ['model', appId, modelId];
 const getKnowledgeBasesKey = (appId: string) => ['knowledge-bases', appId];
 const getKnowledgeBaseKey = (appId: string, kbId: string) => ['knowledge-base', appId, kbId];
 const getKnowledgeBaseDocumentsKey = (appId: string, kbId: string) => ['knowledge-base-documents', appId, kbId];
-const getKnowledgeBaseInferencesKey = (appId: string, kbId: string) => ['knowledge-base-inferences', appId, kbId];
+const getKnowledgeBaseIndexStatusKey = (appId: string, kbId: string) => ['knowledge-base-index-status', appId, kbId];
 const getWorkflowsKey = (appId: string, namespace?: string) => {
   if (namespace) {
     return ['workflows', appId, namespace];
   }
   return ['workflows', appId];
-};
-const getWorkflowPipelinesKey = (appId: string) => ['workflow-pipelines', appId];
-const getWorkflowRunsKey = (appId: string, workflowPipelineId: string, offset?: number, limit?: number) => {
-  const key: (string | number)[] = ['workflow-runs', appId, workflowPipelineId];
-  if (offset !== undefined) key.push('offset', offset);
-  if (limit !== undefined) key.push('limit', limit);
-  return key;
 };
 const getVoiceAgentsKey = (appId: string) => ['voice-agents', appId];
 const getTtsConfigsKey = (appId: string) => ['tts-configs', appId];
@@ -63,6 +61,9 @@ const getVoiceAgentKey = (appId: string, agentId: string) => ['voice-agent', app
 const getTtsConfigKey = (appId: string, configId: string) => ['tts-config', appId, configId];
 const getSttConfigKey = (appId: string, configId: string) => ['stt-config', appId, configId];
 const getTelephonyConfigKey = (appId: string, configId: string) => ['telephony-config', appId, configId];
+/** Without a version this is the prefix of every version's key, so it refreshes them all. */
+const getWorkflowKey = (appId: string, workflowId: string, version?: number) =>
+  version !== undefined ? ['workflow', appId, workflowId, version] : ['workflow', appId, workflowId];
 const getAgentKey = (appId: string, agentId: string, version?: number) =>
   version !== undefined ? ['agent', appId, agentId, version] : ['agent', appId, agentId];
 const getAgentVersionsKey = (appId: string, agentId: string) => ['agent-versions', appId, agentId];
@@ -74,18 +75,11 @@ const getConfigurationsKey = (appId: string, namespace?: string) =>
 const getConfigurationKey = (appId: string, namespace: string, key: string) => ['configuration', appId, namespace, key];
 const getMessageProcessorsKey = (appId: string) => ['message-processors', appId];
 const getMessageProcessorKey = (appId: string, processorId: string) => ['message-processor', appId, processorId];
-const getPipelinesKey = (appId: string, statusFilter?: string) => {
-  if (statusFilter) {
-    return ['pipelines', appId, statusFilter];
-  }
-  return ['pipelines', appId];
-};
-const getPipelineKey = (appId: string, pipelineId: string) => ['pipeline', appId, pipelineId];
-const getPipelineFilesKey = (appId: string, pipelineId: string) => ['pipeline-files', appId, pipelineId];
 const getAppByIdKey = (appId: string) => ['app-by-id', appId];
 const getAppUsersKey = (appId: string) => ['app-users', appId];
 const getConsoleUsersKey = () => ['console-users'];
 const getUserKey = (userId: string) => ['user', userId];
+const getUserAppsKey = (userId: string) => ['user-apps', userId];
 const getVoiceAgentToolsKey = (appId: string) => ['voice-agent-tools', appId];
 const getVoiceAgentToolKey = (appId: string, toolId: string) => ['voice-agent-tool', appId, toolId];
 const getAgentToolsKey = (appId: string, agentId: string) => ['agent-tools', appId, agentId];
@@ -113,23 +107,25 @@ export {
   getEmailConnectionsKey,
   getOAuthAppKey,
   getOAuthAppsKey,
+  getSecretsKey,
+  getHmacKeysKey,
+  getPayloadEncryptionRulesKey,
   readDynamicQueryKey,
   getKnowledgeBaseDocumentsKey,
-  getKnowledgeBaseInferencesKey,
+  getKnowledgeBaseIndexStatusKey,
   getKnowledgeBaseKey,
   getKnowledgeBasesKey,
+  getGuardrailAdaptersKey,
+  getGuardrailPiiEntitiesKey,
+  getGuardrailPoliciesKey,
+  getGuardrailPolicyKey,
   getLLMConfigKey,
   getLLMConfigsKey,
   getConfigurationKey,
   getConfigurationsKey,
   getMessageProcessorKey,
   getMessageProcessorsKey,
-  getModelKey,
-  getModelsKey,
   getNamespacesKey,
-  getPipelineFilesKey,
-  getPipelineKey,
-  getPipelinesKey,
   getSttConfigKey,
   getSttConfigsKey,
   getTelephonyConfigKey,
@@ -138,13 +134,13 @@ export {
   getTtsConfigKey,
   getTtsConfigsKey,
   getUserKey,
+  getUserAppsKey,
   getConsoleUsersKey,
   getVoiceAgentKey,
   getVoiceAgentToolKey,
   getVoiceAgentToolsKey,
   getVoiceAgentsKey,
-  getWorkflowPipelinesKey,
-  getWorkflowRunsKey,
+  getWorkflowKey,
   getWorkflowsKey,
   getAppByIdKey,
   getAppUsersKey,

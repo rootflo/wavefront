@@ -1,7 +1,9 @@
+from authz_module import Legacy, from_path, requires
 from typing import Optional
 from uuid import UUID
 from agents_module.utils.input_processing_utils import process_inference_inputs
 from agents_module.utils.auth_utils import extract_auth_credentials
+from agents_module.utils.validation_utils import InvalidDefinitionError
 from fastapi import APIRouter, Depends, status, Path, Request, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from dependency_injector.wiring import inject, Provide
@@ -26,8 +28,8 @@ from agents_module.models.workflow_schemas import (
     WorkflowInferenceRequest,
     WorkflowInferenceResponse,
 )
-from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
-from db_repo_module.models.workflow_pipeline import WorkflowPipeline
+from agents_module.models.yaml_validation_schemas import YamlValidationResult
+from agents_module.utils.yaml_validation import decode_yaml_body
 
 workflows_router = APIRouter()
 
@@ -35,6 +37,15 @@ workflows_router = APIRouter()
 @workflows_router.post(
     '/v1/workflows/{namespace}/{workflow_id}/inference',
     response_model=WorkflowInferenceResponse,
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:InvokeWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def workflow_inference(
@@ -243,6 +254,15 @@ async def workflow_inference(
 @workflows_router.post(
     '/v2/workflows/{workflow_id}/inference',
     response_model=WorkflowInferenceResponse,
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:InvokeWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def workflow_inference_v2(
@@ -455,7 +475,19 @@ async def workflow_inference_v2(
         )
 
 
-@workflows_router.post('/v1/workflow-management/workflows/{name}')
+@workflows_router.post(
+    '/v1/workflow-management/workflows/{name}',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:CreateWorkflow',
+                resource=from_path('workflow'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def create_workflow(
     request: Request,
@@ -487,13 +519,19 @@ async def create_workflow(
     # Read raw YAML content from request body
     yaml_content = (await request.body()).decode('utf-8')
 
-    workflow = await workflow_crud_service.create_workflow(
-        name=name,
-        namespace=namespace,
-        yaml_content=yaml_content,
-        access_token=access_token,
-        app_key=app_key,
-    )
+    try:
+        workflow = await workflow_crud_service.create_workflow(
+            name=name,
+            namespace=namespace,
+            yaml_content=yaml_content,
+            access_token=access_token,
+            app_key=app_key,
+        )
+    except InvalidDefinitionError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
 
     logger.info(f'Successfully created workflow - namespace: {namespace}, name: {name}')
     return JSONResponse(
@@ -507,7 +545,82 @@ async def create_workflow(
     )
 
 
-@workflows_router.get('/v1/workflow-management/workflows/{workflow_id}')
+# A ':validate' custom method rather than '/workflows/validate', which the
+# '/workflows/{name}' create route above would shadow and which would reserve the
+# workflow name 'validate'
+@workflows_router.post(
+    '/v1/workflow-management/workflows:validate',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:ValidateWorkflow',
+                resource=from_path('workflow'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
+@inject
+async def validate_workflow(
+    request: Request,
+    workflow_crud_service: WorkflowCrudService = Depends(
+        Provide[AgentsContainer.workflow_crud_service]
+    ),
+    response_formatter: ResponseFormatter = Depends(
+        Provide[CommonContainer.response_formatter]
+    ),
+):
+    """
+    Validate workflow YAML without saving it
+
+    Runs flo_ai's workflow model and the graph rules the builder enforces (start
+    and end exist, edges point at known nodes, routers match their edge targets,
+    no orphan nodes), and checks that referenced agents, subworkflows, tools and
+    functions exist. No agent is built and no LLM client is constructed, so this
+    makes no network calls. A document with problems is not an error: it answers
+    200 with valid=false and one entry per problem.
+
+    Args:
+        request: Request containing raw YAML content as text/plain
+
+    Returns:
+        JSONResponse: {valid, errors: [{path, message}]}
+    """
+    yaml_content, errors = decode_yaml_body(await request.body())
+    if yaml_content is not None:
+        errors = await workflow_crud_service.validate_yaml(yaml_content)
+
+    result = YamlValidationResult(valid=not errors, errors=errors)
+    logger.info(
+        f'Validated workflow YAML - valid: {result.valid}, errors: {len(errors)}'
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=response_formatter.buildSuccessResponse(
+            {
+                'message': 'Workflow YAML is valid'
+                if result.valid
+                else f'Workflow YAML has {len(errors)} error(s)',
+                'data': result.model_dump(),
+            }
+        ),
+    )
+
+
+@workflows_router.get(
+    '/v1/workflow-management/workflows/{workflow_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:GetWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def get_workflow(
     workflow_id: UUID = Path(..., description='The UUID of the workflow to retrieve'),
@@ -547,7 +660,19 @@ async def get_workflow(
     )
 
 
-@workflows_router.get('/v1/workflow-management/workflows/{workflow_id}/versions')
+@workflows_router.get(
+    '/v1/workflow-management/workflows/{workflow_id}/versions',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:ListWorkflowVersions',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def list_workflow_versions(
     workflow_id: UUID = Path(..., description='The UUID of the workflow'),
@@ -586,7 +711,17 @@ async def list_workflow_versions(
 
 
 @workflows_router.patch(
-    '/v1/workflow-management/workflows/{workflow_id}/current-version'
+    '/v1/workflow-management/workflows/{workflow_id}/current-version',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:UpdateWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
 )
 @inject
 async def promote_workflow_version(
@@ -628,7 +763,17 @@ async def promote_workflow_version(
 
 
 @workflows_router.delete(
-    '/v1/workflow-management/workflows/{workflow_id}/versions/{version}'
+    '/v1/workflow-management/workflows/{workflow_id}/versions/{version}',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:DeleteWorkflowVersion',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
 )
 @inject
 async def delete_workflow_version(
@@ -670,7 +815,19 @@ async def delete_workflow_version(
     )
 
 
-@workflows_router.put('/v1/workflow-management/workflows/{workflow_id}')
+@workflows_router.put(
+    '/v1/workflow-management/workflows/{workflow_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:UpdateWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def update_workflow(
     request: Request,
@@ -711,14 +868,20 @@ async def update_workflow(
     # Read raw YAML content from request body
     yaml_content = (await request.body()).decode('utf-8')
 
-    workflow = await workflow_crud_service.update_workflow(
-        workflow_id=workflow_id,
-        yaml_content=yaml_content,
-        access_token=access_token,
-        app_key=app_key,
-        version=version,
-        create_new_version=create_new_version,
-    )
+    try:
+        workflow = await workflow_crud_service.update_workflow(
+            workflow_id=workflow_id,
+            yaml_content=yaml_content,
+            access_token=access_token,
+            app_key=app_key,
+            version=version,
+            create_new_version=create_new_version,
+        )
+    except InvalidDefinitionError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
 
     logger.info(f'Successfully updated workflow - ID: {workflow_id}')
     return JSONResponse(
@@ -732,7 +895,19 @@ async def update_workflow(
     )
 
 
-@workflows_router.get('/v1/workflow-management/workflows')
+@workflows_router.get(
+    '/v1/workflow-management/workflows',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:ListWorkflows',
+                resource=from_path('workflow'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def list_workflows(
     namespace: str | None = Query(
@@ -770,15 +945,24 @@ async def list_workflows(
     )
 
 
-@workflows_router.delete('/v1/workflow-management/workflows/{workflow_id}')
+@workflows_router.delete(
+    '/v1/workflow-management/workflows/{workflow_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'workflows:DeleteWorkflow',
+                resource=from_path('workflow', 'workflow_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def delete_workflow(
     workflow_id: UUID = Path(..., description='The UUID of the workflow to delete'),
     workflow_crud_service: WorkflowCrudService = Depends(
         Provide[AgentsContainer.workflow_crud_service]
-    ),
-    workflow_pipeline_repository: SQLAlchemyRepository[WorkflowPipeline] = Depends(
-        Provide[AgentsContainer.workflow_pipeline_repository]
     ),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
@@ -795,18 +979,6 @@ async def delete_workflow(
     """
     logger.info(f'Deleting workflow - ID: {workflow_id}')
 
-    # Check if there are any workflow pipelines associated with this workflow
-    workflow_pipeline = await workflow_pipeline_repository.find(workflow_id=workflow_id)
-
-    if len(workflow_pipeline) > 0:
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content=response_formatter.buildErrorResponse(
-                'Delete workflow pipelines associated with this workflow first'
-            ),
-        )
-
-    # No pipelines found, proceed with deletion
     await workflow_crud_service.delete_workflow(workflow_id)
 
     logger.info(f'Successfully deleted workflow - ID: {workflow_id}')

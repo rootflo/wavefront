@@ -29,24 +29,19 @@ def _config(**overrides) -> LlmInferenceConfig:
     return LlmInferenceConfig(**values)
 
 
-@pytest.fixture(autouse=True)
-def _azure_api_version(monkeypatch):
-    # AzureOpenAI will not construct without one.
-    monkeypatch.setenv('AZURE_OPENAI_API_VERSION', '2024-06-01')
-
-
 class TestAzureOpenAI:
     def test_uses_the_azure_client_not_openai(self):
         llm = build_llm(
-            _config(type='azure_openai', base_url='https://x.openai.azure.com')
+            _config(type='azure_openai', base_url='https://x.openai.azure.com'),
+            azure_openai_api_version='2024-06-01',
         )
         assert isinstance(llm, AzureOpenAI)
 
-    def test_api_version_falls_back_to_the_environment(self, monkeypatch):
-        monkeypatch.setenv('AZURE_OPENAI_API_VERSION', '2099-01-01')
+    def test_api_version_falls_back_to_startup_config(self):
         # Constructing at all is the assertion: a missing api_version raises.
         assert build_llm(
-            _config(type='azure_openai', base_url='https://x.openai.azure.com')
+            _config(type='azure_openai', base_url='https://x.openai.azure.com'),
+            azure_openai_api_version='2099-01-01',
         )
 
     def test_api_version_from_config_parameters_is_used(self):
@@ -131,3 +126,24 @@ class TestParameterHandling:
         llm = build_llm(_config(parameters={'max_tokens': None}))
         assert 'max_tokens' not in llm.kwargs
         assert 'max_completion_tokens' not in llm.kwargs
+
+
+class TestGeminiThinking:
+    @pytest.mark.parametrize(
+        'parameters',
+        [{'thinking_level': 'minimal'}, {'thinking_budget': 0}],
+    )
+    def test_flat_thinking_setting_reaches_the_generation_config(self, parameters):
+        llm = build_llm(_config(type='gemini', parameters=parameters))
+
+        config = llm._generation_config('system', {})
+        # The SDK normalises the level to its enum ('minimal' -> 'MINIMAL')
+        thinking = config.thinking_config.model_dump(mode='json', exclude_none=True)
+        assert {k: str(v).lower() for k, v in thinking.items()} == {
+            k: str(v).lower() for k, v in parameters.items()
+        }
+
+    def test_no_thinking_setting_leaves_the_model_default(self):
+        llm = build_llm(_config(type='gemini', parameters={'top_p': 0.9}))
+
+        assert llm._generation_config('system', {}).thinking_config is None

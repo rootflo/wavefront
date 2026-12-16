@@ -2,11 +2,12 @@ from typing import Dict, Any, List, Optional, AsyncIterator
 import aiohttp
 import json
 
-from flo_ai.models.chat_message import ImageMessageContent
+from flo_ai.models.chat_message import ImageMessageContent, VideoMessageContent
 from .base_llm import BaseLLM
 from flo_ai.helpers.generation_params import normalize_generation_params
 from flo_ai.tool.base_tool import Tool
 from flo_ai.telemetry.instrumentation import trace_llm_call, trace_llm_stream
+from flo_ai.llm.rate_limits import rate_limited, rate_limited_stream
 
 
 class OllamaLLM(BaseLLM):
@@ -73,6 +74,7 @@ class OllamaLLM(BaseLLM):
         payload.update(overrides)
         return payload
 
+    @rate_limited(provider='ollama')
     @trace_llm_call(provider='ollama')
     async def generate(
         self,
@@ -108,7 +110,14 @@ class OllamaLLM(BaseLLM):
                 f'{self.base_url}/api/generate', json=payload
             ) as response:
                 if response.status != 200:
-                    raise Exception(f'Ollama API error: {await response.text()}')
+                    # Typed so the status is classified; the body says why.
+                    raise aiohttp.ClientResponseError(
+                        response.request_info,
+                        response.history,
+                        status=response.status,
+                        message=await response.text(),
+                        headers=response.headers,
+                    )
 
                 result = await response.json()
                 return {
@@ -116,6 +125,7 @@ class OllamaLLM(BaseLLM):
                     'function_call': result.get('function_call'),
                 }
 
+    @rate_limited_stream(provider='ollama')
     @trace_llm_stream(provider='ollama')
     async def stream(
         self,
@@ -150,7 +160,14 @@ class OllamaLLM(BaseLLM):
                 f'{self.base_url}/api/generate', json=payload
             ) as response:
                 if response.status != 200:
-                    raise Exception(f'Ollama API error: {await response.text()}')
+                    # Typed so the status is classified; the body says why.
+                    raise aiohttp.ClientResponseError(
+                        response.request_info,
+                        response.history,
+                        status=response.status,
+                        message=await response.text(),
+                        headers=response.headers,
+                    )
 
                 async for raw_line in response.content:
                     line = raw_line.decode('utf-8').strip()
@@ -208,3 +225,7 @@ class OllamaLLM(BaseLLM):
     def format_image_in_message(self, image: ImageMessageContent) -> str:
         """Format a image in the message"""
         raise NotImplementedError('Not implemented image for LLM Ollama')
+
+    async def format_video_in_message(self, video: VideoMessageContent) -> str:
+        """Ollama is called with a text-only prompt here, so frames can't be sent."""
+        raise NotImplementedError('Not implemented video for LLM Ollama')

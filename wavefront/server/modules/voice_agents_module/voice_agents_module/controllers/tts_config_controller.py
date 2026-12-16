@@ -1,11 +1,13 @@
+from authz_module import Legacy, from_path, requires
 from uuid import UUID
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from authz_module.authn import require_secret_access
 from voice_agents_module.models.tts_schemas import (
     CreateTtsConfigPayload,
     UpdateTtsConfigPayload,
@@ -17,7 +19,18 @@ from voice_agents_module.voice_agents_container import VoiceAgentsContainer
 tts_config_router = APIRouter()
 
 
-@tts_config_router.post('/v1/tts-configs')
+@tts_config_router.post(
+    '/v1/tts-configs',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:CreateTtsConfig',
+                resource=from_path('tts_config'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def create_tts_config(
     request: Request,
@@ -59,7 +72,18 @@ async def create_tts_config(
     )
 
 
-@tts_config_router.get('/v1/tts-configs')
+@tts_config_router.get(
+    '/v1/tts-configs',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:ListTtsConfigs',
+                resource=from_path('tts_config'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def list_tts_configs(
     response_formatter: ResponseFormatter = Depends(
@@ -83,10 +107,25 @@ async def list_tts_configs(
     )
 
 
-@tts_config_router.get('/v1/tts-configs/{config_id}')
+@tts_config_router.get(
+    '/v1/tts-configs/{config_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:GetTtsConfig',
+                resource=from_path('tts_config', 'config_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def get_tts_config(
+    request: Request,
     config_id: UUID = Path(..., description='The ID of the TTS configuration'),
+    include_secrets: bool = Query(
+        False, description='Return the api_key in plaintext (internal services only)'
+    ),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
@@ -99,11 +138,18 @@ async def get_tts_config(
 
     Args:
         config_id: UUID of the configuration to retrieve
+        include_secrets: Return the api_key in plaintext. Only internal
+            service callers may set it. Used by call_processing.
 
     Returns:
-        JSONResponse: Configuration details (api_key excluded)
+        JSONResponse: Configuration details (has_api_key instead of api_key,
+        unless include_secrets)
     """
-    config_dict = await tts_config_service.get_config(config_id)
+    if include_secrets:
+        require_secret_access(request)
+        config_dict = await tts_config_service.get_runtime_config(config_id)
+    else:
+        config_dict = await tts_config_service.get_config(config_id)
 
     if not config_dict:
         return JSONResponse(
@@ -119,7 +165,18 @@ async def get_tts_config(
     )
 
 
-@tts_config_router.put('/v1/tts-configs/{config_id}')
+@tts_config_router.put(
+    '/v1/tts-configs/{config_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:UpdateTtsConfig',
+                resource=from_path('tts_config', 'config_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def update_tts_config(
     config_id: UUID = Path(..., description='The ID of the TTS configuration'),
@@ -182,7 +239,18 @@ async def update_tts_config(
     )
 
 
-@tts_config_router.delete('/v1/tts-configs/{config_id}')
+@tts_config_router.delete(
+    '/v1/tts-configs/{config_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'voice:DeleteTtsConfig',
+                resource=from_path('tts_config', 'config_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def delete_tts_config(
     config_id: UUID = Path(..., description='The ID of the TTS configuration'),

@@ -16,3 +16,6 @@ export const removeUnderscoreAndSentenceCase = (val: string): string => {
     })
     .join(' ');
 };
+
+/** Display helper: `my-cool_app` → `My Cool App`. Shared with the UI kit's breadcrumb. */
+export { formatAppName } from '@wavefront/ui/lib/format';

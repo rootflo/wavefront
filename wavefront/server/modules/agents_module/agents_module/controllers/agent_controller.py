@@ -1,7 +1,8 @@
+from authz_module import Legacy, from_path, requires
 from typing import Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, status, Path, Request, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from dependency_injector.wiring import inject, Provide
 
 from common_module.log.logger import logger
@@ -16,8 +17,12 @@ from agents_module.models.agent_schemas import (
     AgentInferenceRequest,
     AgentInferenceResponse,
 )
+from agents_module.models.yaml_validation_schemas import YamlValidationResult
 from agents_module.utils.input_processing_utils import process_inference_inputs
 from agents_module.utils.auth_utils import extract_auth_credentials
+from agents_module.utils.sse_utils import SSE_HEADERS, format_sse
+from agents_module.utils.validation_utils import InvalidDefinitionError
+from agents_module.utils.yaml_validation import decode_yaml_body
 from llm_inference_config_module.services.llm_inference_config_service import (
     LlmInferenceConfigService,
 )
@@ -28,7 +33,17 @@ agents_router = APIRouter()
 
 
 @agents_router.post(
-    '/v1/agents/{namespace}/{agent_id}/inference', response_model=AgentInferenceResponse
+    '/v1/agents/{namespace}/{agent_id}/inference',
+    response_model=AgentInferenceResponse,
+    dependencies=[
+        Depends(
+            requires(
+                'agents:InvokeAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def agent_inference(
@@ -75,7 +90,7 @@ async def agent_inference(
     # Fetch LLM config if provided
     llm_config = None
     if agent_inference_payload.llm_inference_config_id:
-        llm_config_dict = await llm_inference_config_service.get_config(
+        llm_config_dict = await llm_inference_config_service.get_runtime_config(
             agent_inference_payload.llm_inference_config_id
         )
         if not llm_config_dict:
@@ -128,7 +143,17 @@ async def agent_inference(
 
 
 @agents_router.post(
-    '/v2/agents/{agent_id}/inference', response_model=AgentInferenceResponse
+    '/v2/agents/{agent_id}/inference',
+    response_model=AgentInferenceResponse,
+    dependencies=[
+        Depends(
+            requires(
+                'agents:InvokeAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
 )
 @inject
 async def agent_inference_v2(
@@ -139,6 +164,13 @@ async def agent_inference_v2(
     ),
     version: Optional[int] = Query(
         None, description='Specific agent version to run; defaults to current_version'
+    ),
+    stream: bool = Query(
+        False,
+        description=(
+            'Stream the run as server-sent events instead of returning one '
+            'JSON response'
+        ),
     ),
     agent_inference_service: AgentInferenceService = Depends(
         Provide[AgentsContainer.agent_inference_service]
@@ -162,20 +194,69 @@ async def agent_inference_v2(
     LLM is built from that config. Any `llm_inference_config_id` on the payload
     is ignored in v2.
 
+    With `stream=true` the response is `text/event-stream` instead: one JSON
+    object per `data:` frame, carrying `agent_started`, `content_delta`,
+    `tool_called`/`tool_result` and finally `output` or `error`. See
+    AgentInferenceService.stream_agent_inference for which agents produce
+    deltas.
+
     Args:
         agent_id: The UUID of the agent
         request: Request containing variables for the agent
+        stream: Whether to return the run as an SSE stream
 
     Returns:
-        AgentInferenceResponse: Contains the inference result and metadata
+        AgentInferenceResponse: Contains the inference result and metadata.
+        When JSON output is requested but no valid JSON object is found,
+        returns HTTP 502 with an error instead of a successful empty result.
     """
-    logger.info(f'Starting v2 inference for agent_id: {agent_id}')
+    logger.info(f'Starting v2 inference for agent_id: {agent_id}, stream: {stream}')
 
     # Extract authentication credentials
     access_token, app_key = extract_auth_credentials(request)
 
     # Process inputs using common utility function
     resolved_inputs = process_inference_inputs(agent_inference_payload.inputs)
+
+    if stream:
+        # Built before the response, not inside the generator: an async
+        # generator does not run until Starlette iterates it, which is after
+        # the 200 and the headers have gone out. A missing agent or an
+        # unresolvable rootflo model_id would then be reported as a success
+        # with the error hidden in the stream.
+        try:
+            agent, namespace, name = await agent_inference_service.prepare_agent_v2(
+                agent_id,
+                access_token=access_token,
+                app_key=app_key,
+                version=version,
+            )
+        except ValueError as e:
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content=response_formatter.buildErrorResponse(str(e)),
+            )
+
+        async def event_stream():
+            events = agent_inference_service.stream_agent_inference(
+                agent=agent,
+                inputs=resolved_inputs
+                if isinstance(resolved_inputs, list)
+                else [resolved_inputs],
+                variables=agent_inference_payload.variables or {},
+                agent_name=name,
+                namespace=namespace,
+                agent_id=str(agent_id),
+                output_json_enabled=agent_inference_payload.output_json_enabled,
+            )
+            async for event in events:
+                yield format_sse(event)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type='text/event-stream',
+            headers=SSE_HEADERS,
+        )
 
     try:
         # Perform the complete inference workflow (v2)
@@ -201,7 +282,16 @@ async def agent_inference_v2(
         )
 
     if agent_inference_payload.output_json_enabled:
-        result = FloUtils.extract_jsons_from_string(result[-1].content)
+        try:
+            result = FloUtils.extract_jsons_from_string(result[-1].content, strict=True)
+        except ValueError:
+            return JSONResponse(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                content=response_formatter.buildErrorResponse(
+                    'Agent response contains no valid JSON object. '
+                    'Set output_json_enabled=false to receive plain-text output.'
+                ),
+            )
     else:
         result = result[-1].content
 
@@ -226,7 +316,19 @@ async def agent_inference_v2(
     )
 
 
-@agents_router.post('/v1/agent-management/agents/{name}')
+@agents_router.post(
+    '/v1/agent-management/agents/{name}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:CreateAgent',
+                resource=from_path('agent'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def create_agent(
     request: Request,
@@ -259,14 +361,20 @@ async def create_agent(
     # Read raw YAML content from request body
     yaml_content = (await request.body()).decode('utf-8')
 
-    agent = await agent_crud_service.create_agent(
-        name=name,
-        namespace=namespace,
-        yaml_content=yaml_content,
-        tool_available=tool_loader.load_all_tools(),
-        access_token=access_token,
-        app_key=app_key,
-    )
+    try:
+        agent = await agent_crud_service.create_agent(
+            name=name,
+            namespace=namespace,
+            yaml_content=yaml_content,
+            tool_available=tool_loader.load_all_tools(),
+            access_token=access_token,
+            app_key=app_key,
+        )
+    except InvalidDefinitionError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
 
     logger.info(f'Successfully created agent - namespace: {namespace}, name: {name}')
     return JSONResponse(
@@ -280,7 +388,80 @@ async def create_agent(
     )
 
 
-@agents_router.get('/v1/agent-management/agents/{agent_id}')
+# A ':validate' custom method rather than '/agents/validate', which the
+# '/agents/{name}' create route above would shadow and which would reserve the
+# agent name 'validate'
+@agents_router.post(
+    '/v1/agent-management/agents:validate',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:ValidateAgent',
+                resource=from_path('agent'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
+@inject
+async def validate_agent(
+    request: Request,
+    agent_crud_service: AgentCrudService = Depends(
+        Provide[AgentsContainer.agent_crud_service]
+    ),
+    response_formatter: ResponseFormatter = Depends(
+        Provide[CommonContainer.response_formatter]
+    ),
+    tool_loader: ToolLoader = Depends(Provide[AgentsContainer.tool_loader]),
+):
+    """
+    Validate agent YAML without saving it
+
+    Runs the same checks create and update run, except that no LLM client is
+    constructed, so this makes no network calls. A document with problems is not
+    an error: it answers 200 with valid=false and one entry per problem.
+
+    Args:
+        request: Request containing raw YAML content as text/plain
+
+    Returns:
+        JSONResponse: {valid, errors: [{path, message}]}
+    """
+    yaml_content, errors = decode_yaml_body(await request.body())
+    if yaml_content is not None:
+        errors = await agent_crud_service.validate_yaml(
+            yaml_content, tool_available=tool_loader.load_all_tools()
+        )
+
+    result = YamlValidationResult(valid=not errors, errors=errors)
+    logger.info(f'Validated agent YAML - valid: {result.valid}, errors: {len(errors)}')
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=response_formatter.buildSuccessResponse(
+            {
+                'message': 'Agent YAML is valid'
+                if result.valid
+                else f'Agent YAML has {len(errors)} error(s)',
+                'data': result.model_dump(),
+            }
+        ),
+    )
+
+
+@agents_router.get(
+    '/v1/agent-management/agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:GetAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def get_agent(
     agent_id: UUID = Path(..., description='The UUID of the agent to retrieve'),
@@ -320,7 +501,19 @@ async def get_agent(
     )
 
 
-@agents_router.get('/v1/agent-management/agents/{agent_id}/versions')
+@agents_router.get(
+    '/v1/agent-management/agents/{agent_id}/versions',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:ListAgentVersions',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def list_agent_versions(
     agent_id: UUID = Path(..., description='The UUID of the agent'),
@@ -358,7 +551,19 @@ async def list_agent_versions(
     )
 
 
-@agents_router.patch('/v1/agent-management/agents/{agent_id}/current-version')
+@agents_router.patch(
+    '/v1/agent-management/agents/{agent_id}/current-version',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:UpdateAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def promote_agent_version(
     agent_id: UUID = Path(..., description='The UUID of the agent'),
@@ -396,7 +601,19 @@ async def promote_agent_version(
     )
 
 
-@agents_router.delete('/v1/agent-management/agents/{agent_id}/versions/{version}')
+@agents_router.delete(
+    '/v1/agent-management/agents/{agent_id}/versions/{version}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:DeleteAgentVersion',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def delete_agent_version(
     agent_id: UUID = Path(..., description='The UUID of the agent'),
@@ -437,7 +654,19 @@ async def delete_agent_version(
     )
 
 
-@agents_router.put('/v1/agent-management/agents/{agent_id}')
+@agents_router.put(
+    '/v1/agent-management/agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:UpdateAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def update_agent(
     request: Request,
@@ -479,15 +708,21 @@ async def update_agent(
     # Read raw YAML content from request body
     yaml_content = (await request.body()).decode('utf-8')
 
-    agent = await agent_crud_service.update_agent(
-        agent_id=agent_id,
-        yaml_content=yaml_content,
-        tool_available=tool_loader.load_all_tools(),
-        access_token=access_token,
-        app_key=app_key,
-        version=version,
-        create_new_version=create_new_version,
-    )
+    try:
+        agent = await agent_crud_service.update_agent(
+            agent_id=agent_id,
+            yaml_content=yaml_content,
+            tool_available=tool_loader.load_all_tools(),
+            access_token=access_token,
+            app_key=app_key,
+            version=version,
+            create_new_version=create_new_version,
+        )
+    except InvalidDefinitionError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
 
     logger.info(f'Successfully updated agent - ID: {agent_id}')
     return JSONResponse(
@@ -501,7 +736,19 @@ async def update_agent(
     )
 
 
-@agents_router.get('/v1/agent-management/agents')
+@agents_router.get(
+    '/v1/agent-management/agents',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:ListAgents',
+                resource=from_path('agent'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def list_agents(
     namespace: str | None = Query(
@@ -539,7 +786,19 @@ async def list_agents(
     )
 
 
-@agents_router.delete('/v1/agent-management/agents/{agent_id}')
+@agents_router.delete(
+    '/v1/agent-management/agents/{agent_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'agents:DeleteAgent',
+                resource=from_path('agent', 'agent_id'),
+                legacy=Legacy.ADMIN,
+                deny_message='Admin access required',
+            )
+        )
+    ],
+)
 @inject
 async def delete_agent(
     agent_id: UUID = Path(..., description='The UUID of the agent to delete'),

@@ -22,16 +22,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from authz_module import principal_of
 from common_module.feature.feature_flag import (
     DATASOURCE_AUDIT_ENABLED_FLAG,
-    is_feature_enabled,
+    FeatureFlags,
 )
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
 from common_module.utils.serializer import serialize_values
 from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
-from user_management_module.utils.user_utils import get_current_user
 
 # Bounds on how much of a mutation is stored. Either can be set to None to lift
 # that limit entirely; `rows_affected` is taken from cursor.rowcount and is never
@@ -49,6 +49,9 @@ AUDIT_MAX_PAYLOAD_BYTES: Optional[int] = 256 * 1024  # 256 KiB of serialized row
 # caps at ~2704 bytes, so the column cannot simply be widened without dropping
 # that index.
 AUDIT_FILTER_MAX_CHARS = 512
+
+# Audited, but not changes: kept out of the change notification feed.
+READ_OPERATIONS = frozenset({'download'})
 
 # Held module-level: asyncio.create_task keeps only a weak reference to the task,
 # so one with no other referent can be garbage collected mid-await and vanish
@@ -122,10 +125,12 @@ class DatasourceAuditService:
         max_rows: Optional[int] = AUDIT_MAX_ROWS,
         max_payload_bytes: Optional[int] = AUDIT_MAX_PAYLOAD_BYTES,
         change_notification_service=None,
+        feature_flags: FeatureFlags | None = None,
     ) -> None:
         self.audit_log_repository = audit_log_repository
         self.max_rows = max_rows
         self.max_payload_bytes = max_payload_bytes
+        self.feature_flags = feature_flags or FeatureFlags()
         # Optional, and typed loosely, to keep the dependency one-way: the
         # notification service imports from this module, so naming its type here
         # would be a cycle. None means "audit only", which is what every caller
@@ -159,17 +164,14 @@ class DatasourceAuditService:
 
         Does not raise, so callers can put it on a success path unwrapped.
         """
-        if not is_feature_enabled(DATASOURCE_AUDIT_ENABLED_FLAG):
+        if not self.feature_flags.enabled(DATASOURCE_AUDIT_ENABLED_FLAG):
             return
 
         try:
-            # get_current_user returns (role_id, user_id, session_id) — that
-            # order reads backwards, so unpack into named locals and pass by
-            # keyword, which makes a transposition visible at review.
-            role_id, user_id, _session_id = get_current_user(request)
+            principal = principal_of(request)
             actor = AuditActor(
-                user_id=user_id,
-                role_id=role_id,
+                user_id=principal.id,
+                role_id=principal.role_id,
                 request_id=get_current_request_id(),
             )
             # The mutation committed now; the row may be written seconds later,
@@ -204,7 +206,7 @@ class DatasourceAuditService:
         batch_id: Optional[uuid.UUID] = None,
     ) -> None:
         """Write the audit rows. Awaitable, for tests and any blocking caller."""
-        if not is_feature_enabled(DATASOURCE_AUDIT_ENABLED_FLAG):
+        if not self.feature_flags.enabled(DATASOURCE_AUDIT_ENABLED_FLAG):
             return
 
         try:
@@ -235,14 +237,21 @@ class DatasourceAuditService:
             # expire_on_commit at its default, so once create_all commits and
             # closes its session these records are expired and detached, and
             # reading .changes off one raises DetachedInstanceError.
-            notification = self._build_change_notification(
-                datasource_id=datasource_id,
-                datasource_type=datasource_type,
-                operation=operation,
-                actor=actor,
-                occurred_at=occurred_at,
-                batch_id=batch_id,
-                records=records,
+            notification = (
+                None
+                if operation in READ_OPERATIONS
+                else self._build_change_notification(
+                    datasource_id=datasource_id,
+                    datasource_type=datasource_type,
+                    operation=operation,
+                    actor=actor,
+                    occurred_at=occurred_at,
+                    batch_id=batch_id,
+                    records=records,
+                    # Stored meta drops these as duplicates of `changes`; the feed
+                    # needs them back for any table whose `changes` it trims.
+                    patches=[entry.meta.get('patch') for entry in recordable],
+                )
             )
 
             # create_all opens one session and commits once, so a multi-table
@@ -272,6 +281,7 @@ class DatasourceAuditService:
         occurred_at: datetime,
         batch_id: uuid.UUID,
         records: List[DatasourceAuditLog],
+        patches: Sequence[Optional[Dict[str, Any]]],
     ) -> Optional[Tuple[str, Dict[str, Any]]]:
         """Build the feed payload, or None if there is nothing to publish.
 
@@ -292,6 +302,7 @@ class DatasourceAuditService:
                 occurred_at=occurred_at,
                 batch_id=batch_id,
                 records=records,
+                patches=patches,
             )
         except Exception as e:
             logger.error(f'Failed to build datasource change notification: {e}')
@@ -318,6 +329,10 @@ class DatasourceAuditService:
         audit_filter, filter_truncated = self._clip_filter(entry.filter)
 
         meta = dict(entry.meta)
+        # The stored rows already show the patched values; keep the patch only
+        # when no row was stored to show them.
+        if changes and changes.get('rows'):
+            meta.pop('patch', None)
         if truncation_reason:
             meta['truncation_reason'] = truncation_reason
         if filter_truncated:

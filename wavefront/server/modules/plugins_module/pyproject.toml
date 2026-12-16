@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "authenticator",
     "auth-module",
     "common-module",
@@ -15,12 +16,13 @@ dependencies = [
     "datasource",
     "mailer",
     "flo-cloud",
-    "user-management-module",
+    "flo-lib",
 
     "dependency-injector>=4.42.0,<5.0.0",
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 authenticator = { workspace = true }
 auth-module = { workspace = true }
 common-module = { workspace = true }
@@ -28,12 +30,15 @@ db-repo-module = { workspace = true }
 datasource = { workspace = true }
 mailer = { workspace = true }
 flo-cloud = { workspace = true }
+flo-lib = { workspace = true }
 user-management-module = { workspace = true}
 
 [dependency-groups]
 dev = [
     "pytest>=9.0.3,<10.0.0",
     "pytest-asyncio>=1.0.0,<2.0.0",
+    # The tests run the endpoints under floware's legacy resolver.
+    "user-management-module",
 ]
 
 [tool.uv]

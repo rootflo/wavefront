@@ -3,6 +3,8 @@ import uuid
 from typing import List, Optional, Tuple
 from uuid import UUID
 
+from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
+from common_module.call_processing_cache import CallProcessingCacheInvalidator
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.models.voice_agent import VoiceAgent
@@ -19,9 +21,6 @@ from voice_agents_module.utils.cache_utils import (
     get_voice_agent_cache_key,
     get_voice_agents_list_cache_key,
     get_welcome_message_url_cache_key,
-)
-from voice_agents_module.utils.cache_invalidation import (
-    invalidate_call_processing_cache,
 )
 from voice_agents_module.utils.storage_utils import generate_welcome_message_key
 from voice_agents_module.utils.language_validation import (
@@ -46,6 +45,7 @@ class VoiceAgentService:
         tts_generator_service: TTSGeneratorService,
         cloud_storage_manager: CloudStorageManager,
         voice_agent_bucket: str,
+        cache_invalidator: CallProcessingCacheInvalidator,
     ):
         """
         Initialize the voice agent service
@@ -60,6 +60,7 @@ class VoiceAgentService:
             tts_generator_service: Service for generating TTS audio
             cloud_storage_manager: Cloud storage manager for uploading audio
             voice_agent_bucket: Bucket name for storing voice agent audio files
+            cache_invalidator: Invalidates call_processing's cached configs
         """
         self.voice_agent_repository = voice_agent_repository
         self.telephony_config_service = telephony_config_service
@@ -70,6 +71,7 @@ class VoiceAgentService:
         self.tts_generator_service = tts_generator_service
         self.cloud_storage_manager = cloud_storage_manager
         self.voice_agent_bucket = voice_agent_bucket
+        self.cache_invalidator = cache_invalidator
         self.voice_agent_cache_time = 3600 * 24
 
     async def _validate_foreign_keys(
@@ -277,8 +279,8 @@ class VoiceAgentService:
         """
         logger.info(f'Generating welcome message audio for agent {agent_id}')
 
-        # Fetch TTS config (credentials only)
-        tts_config = await self.tts_config_service.get_config(tts_config_id)
+        # Fetch TTS config with the plaintext api_key (credentials only)
+        tts_config = await self.tts_config_service.get_runtime_config(tts_config_id)
         if not tts_config:
             raise ValueError(f'TTS config {tts_config_id} not found')
 
@@ -326,13 +328,17 @@ class VoiceAgentService:
         # Upload to cloud storage
         try:
             storage_key = generate_welcome_message_key(agent_id)
-            self.cloud_storage_manager.save_small_file(
+            await run_in_pool(
+                Pool.STORAGE,
+                self.cloud_storage_manager.save_small_file,
                 audio_bytes,
                 self.voice_agent_bucket,
                 storage_key,
                 content_type='audio/mpeg',
             )
             logger.info(f'Uploaded welcome message audio with key: {storage_key}')
+        except BlockingPoolBusyError:
+            raise  # overload: answer 503, don't swallow it
         except Exception as e:
             logger.error(f'Failed to upload audio to cloud storage: {str(e)}')
             raise Exception(f'Audio upload failed: {str(e)}')
@@ -371,7 +377,7 @@ class VoiceAgentService:
             stt_config_id: STT config ID
             telephony_config_id: Telephony config ID
             system_prompt: System prompt for the agent
-            welcome_message: Welcome message text (will be converted to audio)
+            welcome_message: Optional greeting spoken at call start (empty skips it)
             tts_voice_ids: TTS voice identifiers per language
             description: Description of the agent (optional)
             conversation_config: Conversation configuration (optional)
@@ -480,7 +486,7 @@ class VoiceAgentService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await invalidate_call_processing_cache('voice_agent', agent.id, 'create')
+        await self.cache_invalidator.invalidate('voice_agent', agent.id, 'create')
 
         # Invalidate inbound number cache for each number
         for number in inbound_numbers:
@@ -525,10 +531,10 @@ class VoiceAgentService:
 
     async def list_agents(self) -> List[dict]:
         """
-        List all voice agents (with caching)
+        List all voice agents as table-summary dicts (with caching).
 
-        Returns:
-            List of voice agents as dicts
+        Omits heavy fields (prompts, TTS/STT params, config IDs). Use
+        ``get_agent`` for the full detail payload.
         """
         list_cache_key = get_voice_agents_list_cache_key()
 
@@ -538,12 +544,14 @@ class VoiceAgentService:
             logger.info('Cache hit for voice agents list')
             return json.loads(cached_list_str)
 
-        # Cache miss - fetch from DB
+        # Cache miss - fetch from DB (newest first)
         logger.info('Cache miss - fetching voice agents list from DB')
-        agents = await self.voice_agent_repository.find(is_deleted=False)
+        agents = await self.voice_agent_repository.find(
+            is_deleted=False, order_by=('created_at', 'desc')
+        )
 
-        # Convert to dicts and cache
-        agents_dicts = [agent.to_dict() for agent in agents]
+        # Compact list payloads and cache
+        agents_dicts = [agent.to_list_dict() for agent in agents]
         self.cache_manager.add(
             list_cache_key, json.dumps(agents_dicts), expiry=self.voice_agent_cache_time
         )
@@ -761,7 +769,7 @@ class VoiceAgentService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await invalidate_call_processing_cache('voice_agent', agent_id, 'update')
+        await self.cache_invalidator.invalidate('voice_agent', agent_id, 'update')
 
         # Invalidate inbound number cache if numbers changed
         if old_inbound_numbers != new_inbound_numbers:
@@ -802,11 +810,13 @@ class VoiceAgentService:
             storage_key = generate_welcome_message_key(agent_id)
 
             # Generate presigned URL with 2-hour expiration
-            presigned_url = self.cloud_storage_manager.generate_presigned_url(
+            presigned_url = await run_in_pool(
+                Pool.STORAGE,
+                self.cloud_storage_manager.generate_presigned_url,
                 bucket_name=self.voice_agent_bucket,
                 key=storage_key,
-                type='get',
-                expiresIn=7200,  # 2 hours in seconds
+                operation='get',
+                expires_in=7200,  # 2 hours in seconds
             )
 
             # Cache the URL with expiry just under 2 hours (100 second buffer)
@@ -815,6 +825,8 @@ class VoiceAgentService:
             logger.info(f'Generated and cached presigned URL for agent {agent_id}')
             return presigned_url
 
+        except BlockingPoolBusyError:
+            raise  # overload: answer 503, don't swallow it
         except Exception as e:
             logger.error(
                 f'Failed to generate presigned URL for agent {agent_id}: {str(e)}'
@@ -851,7 +863,7 @@ class VoiceAgentService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await invalidate_call_processing_cache('voice_agent', agent_id, 'delete')
+        await self.cache_invalidator.invalidate('voice_agent', agent_id, 'delete')
 
         logger.info(f'Successfully deleted voice agent: {agent_id}')
         return True
@@ -863,7 +875,9 @@ class VoiceAgentService:
         self.cache_manager.remove(cache_key)
 
         # Also invalidate in call_processing
-        await invalidate_call_processing_cache('inbound_number', phone_number, 'update')
+        await self.cache_invalidator.invalidate(
+            'inbound_number', phone_number, 'update'
+        )
 
     async def get_agent_by_inbound_number(self, phone_number: str) -> Optional[dict]:
         """

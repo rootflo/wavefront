@@ -8,18 +8,19 @@ from .base_llm import (
     split_request_kwargs,
 )
 from flo_ai.models.chat_message import DocumentMessageContent, ImageMessageContent
-from flo_ai.tool.base_tool import Tool
+from .openai_tool_calling import OpenAIToolCallingMixin
 from flo_ai.telemetry.instrumentation import (
     trace_llm_call,
     trace_llm_stream,
     llm_metrics,
     add_span_attributes,
 )
+from flo_ai.llm.rate_limits import rate_limited, rate_limited_stream
 from flo_ai.telemetry import get_tracer
 from opentelemetry import trace
 
 
-class OpenAI(BaseLLM):
+class OpenAI(OpenAIToolCallingMixin, BaseLLM):
     provider_name = 'openai'
 
     def __init__(
@@ -34,6 +35,8 @@ class OpenAI(BaseLLM):
         client_kwargs, request_kwargs = split_client_kwargs(
             AsyncOpenAI, kwargs, reserved=('default_headers',)
         )
+        # llm.rate_limits owns retries; the SDK's own would hide 429s from it.
+        client_kwargs.setdefault('max_retries', 0)
 
         super().__init__(
             model=model,
@@ -76,6 +79,7 @@ class OpenAI(BaseLLM):
             declared['extra_body'] = extra
         return declared
 
+    @rate_limited(provider='openai')
     @trace_llm_call(provider='openai')
     async def generate(
         self,
@@ -89,20 +93,19 @@ class OpenAI(BaseLLM):
         if output_schema:
             # Convert output_schema to OpenAI format for structured output
             kwargs['response_format'] = {'type': 'json_object'}
-            kwargs['functions'] = [
-                {
-                    'name': output_schema.get('title', 'default'),
-                    'parameters': output_schema.get('schema', output_schema),
-                }
-            ]
-            kwargs['function_call'] = {'name': output_schema.get('title', 'default')}
+            kwargs.update(self._tool_request_kwargs(None, output_schema))
 
             # Add JSON format instruction to the system prompt
+            # A copy: rate-limit retries resend the caller's list.
+            messages = list(messages)
             if messages and messages[0]['role'] == 'system':
-                messages[0]['content'] = (
-                    messages[0]['content']
-                    + '\n\nPlease provide your response in JSON format according to the specified schema.'
-                )
+                messages[0] = {
+                    **messages[0],
+                    'content': (
+                        messages[0]['content']
+                        + '\n\nPlease provide your response in JSON format according to the specified schema.'
+                    ),
+                }
             else:
                 messages.insert(
                     0,
@@ -112,14 +115,13 @@ class OpenAI(BaseLLM):
                     },
                 )
         elif functions:
-            # Use functions for tool calling when output_schema is not provided
-            kwargs['functions'] = functions
+            kwargs.update(self._tool_request_kwargs(functions))
 
         # Prepare OpenAI API parameters
         openai_kwargs = self._create_kwargs(
             {
                 'model': self.model,
-                'messages': messages,
+                'messages': self._to_tool_messages(messages),
                 'temperature': self.temperature,
                 **flatten_extra_body(self.kwargs),
                 **flatten_extra_body(kwargs),
@@ -157,6 +159,7 @@ class OpenAI(BaseLLM):
         # Return the full message object instead of just the content
         return message
 
+    @rate_limited_stream(provider='openai')
     @trace_llm_stream(provider='openai')
     async def stream(
         self,
@@ -169,7 +172,7 @@ class OpenAI(BaseLLM):
         openai_kwargs = self._create_kwargs(
             {
                 'model': self.model,
-                'messages': messages,
+                'messages': self._to_tool_messages(messages),
                 'temperature': self.temperature,
                 'stream': True,
                 **flatten_extra_body(self.kwargs),
@@ -177,8 +180,7 @@ class OpenAI(BaseLLM):
             }
         )
 
-        if functions:
-            openai_kwargs['functions'] = functions
+        openai_kwargs.update(self._tool_request_kwargs(functions))
 
         # Stream the API call and yield content deltas
         response = await self.client.chat.completions.create(**openai_kwargs)
@@ -199,40 +201,16 @@ class OpenAI(BaseLLM):
             return str(response.content)
         return ''
 
-    def format_tool_for_llm(self, tool: 'Tool') -> Dict[str, Any]:
-        """Format a single tool for OpenAI's API"""
-        return {
-            'name': tool.name,
-            'description': tool.description,
-            'parameters': {
-                'type': 'object',
-                'properties': {
-                    name: {
-                        'type': info['type'],
-                        'description': info['description'],
-                        **(
-                            {'items': info['items']}
-                            if info.get('type') == 'array' and 'items' in info
-                            else {}
-                        ),
-                    }
-                    for name, info in tool.parameters.items()
-                },
-                'required': list(tool.parameters.keys()),
-            },
-        }
-
-    def format_tools_for_llm(self, tools: List['Tool']) -> List[Dict[str, Any]]:
-        """Format tools for OpenAI's API"""
-        return [self.format_tool_for_llm(tool) for tool in tools]
-
-    async def format_document_in_message(
+    async def _format_native_document(
         self, document: DocumentMessageContent
     ) -> list[dict]:
-        """Rasterized document pages, preceded by the file's name if known."""
-        blocks = await super().format_document_in_message(document)
+        """Rasterized document pages, preceded by the file's name if known.
+
+        Runs once per document per LLM class -- the base caches the result --
+        so the name block cannot stack up across agent nodes or retries.
+        """
+        blocks = await super()._format_native_document(document)
         name_block = file_name_text_block(document)
-        # New list — `blocks` is the cached value held on the document.
         return [name_block, *blocks] if name_block else blocks
 
     def format_image_in_message(self, image: ImageMessageContent) -> list[dict]:

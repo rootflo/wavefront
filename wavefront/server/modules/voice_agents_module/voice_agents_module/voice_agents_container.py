@@ -17,15 +17,20 @@ from voice_agents_module.services.exotel_service import ExotelService
 from voice_agents_module.services.smartflo_service import SmartfloService
 from voice_agents_module.services.tts_generator_service import TTSGeneratorService
 from voice_agents_module.services.tool_service import ToolService
+from voice_agents_module.services.webrtc_room_client import WebRTCRoomClient
+from voice_agents_module.services.call_prepare_client import CallPrepareClient
+from common_module.config_loader import is_truthy
 
 
 class VoiceAgentsContainer(containers.DeclarativeContainer):
-    config = providers.Configuration(ini_files=['config.ini'])
+    config = providers.Configuration()
 
     # External dependencies
     db_client = providers.Dependency()
     cache_manager = providers.Dependency()
     cloud_storage_manager = providers.Dependency()
+    call_processing_cache_invalidator = providers.Dependency()
+    secret_cipher = providers.Dependency()
 
     # Repositories
     telephony_config_repository = providers.Singleton(
@@ -75,18 +80,24 @@ class VoiceAgentsContainer(containers.DeclarativeContainer):
         TelephonyConfigService,
         telephony_config_repository=telephony_config_repository,
         cache_manager=cache_manager,
+        cache_invalidator=call_processing_cache_invalidator,
+        secret_cipher=secret_cipher,
     )
 
     tts_config_service = providers.Singleton(
         TtsConfigService,
         tts_config_repository=tts_config_repository,
         cache_manager=cache_manager,
+        cache_invalidator=call_processing_cache_invalidator,
+        secret_cipher=secret_cipher,
     )
 
     stt_config_service = providers.Singleton(
         SttConfigService,
         stt_config_repository=stt_config_repository,
         cache_manager=cache_manager,
+        cache_invalidator=call_processing_cache_invalidator,
+        secret_cipher=secret_cipher,
     )
 
     tts_generator_service = providers.Singleton(
@@ -103,7 +114,8 @@ class VoiceAgentsContainer(containers.DeclarativeContainer):
         cache_manager=cache_manager,
         tts_generator_service=tts_generator_service,
         cloud_storage_manager=cloud_storage_manager,
-        voice_agent_bucket=config.voice_agents.voice_agent_bucket,
+        voice_agent_bucket=config.storage.application_bucket,
+        cache_invalidator=call_processing_cache_invalidator,
     )
 
     twilio_service = providers.Singleton(
@@ -114,6 +126,7 @@ class VoiceAgentsContainer(containers.DeclarativeContainer):
     exotel_service = providers.Singleton(
         ExotelService,
         call_processing_base_url=config.voice_agents.call_processing_base_url,
+        exotel_app_id=config.voice_agents.exotel_app_id,
     )
 
     smartflo_service = providers.Singleton(
@@ -121,9 +134,26 @@ class VoiceAgentsContainer(containers.DeclarativeContainer):
         call_processing_base_url=config.voice_agents.call_processing_base_url,
     )
 
+    # Outbound calls: hands the ringing call's context to call_processing
+    call_prepare_client = providers.Singleton(
+        CallPrepareClient,
+        call_processing_base_url=config.voice_agents.call_processing_base_url,
+        passthrough_secret=config.env_config.passthrough_secret,
+    )
+
+    webrtc_room_client = providers.Singleton(
+        WebRTCRoomClient,
+        call_processing_base_url=config.voice_agents.call_processing_base_url,
+        passthrough_secret=config.env_config.passthrough_secret,
+        signaling_via_floware=providers.Callable(
+            is_truthy, config.voice_agents.webrtc_signaling_via_floware
+        ),
+    )
+
     tool_service = providers.Singleton(
         ToolService,
         tool_repository=tool_repository,
         tool_association_repository=tool_association_repository,
         cache_manager=cache_manager,
+        cache_invalidator=call_processing_cache_invalidator,
     )

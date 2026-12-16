@@ -1,10 +1,14 @@
 """Patching the caller's identity for controller tests.
 
-``get_current_user`` and ``check_is_admin`` are imported into each controller's
-own namespace, so they have to be patched there rather than at their definition
-site -- often in two namespaces at once, because the read paths reach
-``check_is_admin`` through ``user_utils.can_read_users`` instead. That detail is
-why every conftest grew its own pile of near-identical monkeypatch fixtures.
+``get_current_user`` is imported into each controller's own namespace, so it has
+to be patched there rather than at its definition site.
+
+``check_is_admin`` is no longer called by controllers: routes declare an action
+and the default authorizer's legacy resolver asks
+``user_utils.check_is_admin``, looked up on the module at call time. Patching it
+in ``user_utils`` (which ``include_user_utils`` does by default) decides every
+admin rule; the per-controller patches are kept for callers that still pass
+controller namespaces and are harmless no-ops.
 
 The two are patched separately because tests compose them: a test may want a
 real-looking admin check but a deliberately wrong ``role_id``. ``patch_auth``
@@ -68,7 +72,10 @@ def patch_is_admin(monkeypatch):
         async def fake_check_is_admin(role_id, role_repository=None):
             return is_admin
 
-        for namespace in _targets(namespaces, include_user_utils):
+        # user_utils always: it is where the default authorizer asks, so it is
+        # what decides every admin rule. include_user_utils is ignored here.
+        del include_user_utils
+        for namespace in _targets(namespaces, True):
             monkeypatch.setattr(
                 f'{namespace}.check_is_admin',
                 fake_check_is_admin,
@@ -107,14 +114,30 @@ def patch_auth(patch_current_user, patch_is_admin):
 
 
 @pytest.fixture
-def patch_feature_flag(monkeypatch):
-    """Force ``is_feature_enabled`` in a controller's namespace on or off."""
+def patch_feature_flag(core_containers):
+    """Turn every feature flag on or off for this test.
+
+    ``namespace`` is unused. Callers used to patch ``is_feature_enabled`` in one
+    module; flags are now one injected object, so the override covers every
+    caller.
+    """
 
     def _patch(namespace: str, enabled: bool) -> None:
-        monkeypatch.setattr(
-            f'{namespace}.is_feature_enabled',
-            lambda flag: enabled,
-            raising=False,
+        del namespace
+        from dependency_injector import providers
+
+        from common_module.feature.feature_flag import FeatureFlags
+
+        core_containers.common.feature_flags.override(
+            providers.Object(
+                FeatureFlags(
+                    allow_non_admin_all_data_access=enabled,
+                    datasource_audit_enabled=enabled,
+                    datasource_change_notification=enabled,
+                    inactive_account_disable=enabled,
+                    superset=enabled,
+                )
+            )
         )
 
     return _patch

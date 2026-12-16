@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from common_module.feature.feature_flag import (
     DATASOURCE_CHANGE_NOTIFICATION_FLAG,
-    is_feature_enabled,
+    FeatureFlags,
 )
 from common_module.log.logger import logger
 from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
@@ -53,7 +53,11 @@ _VERBS = {
     'insert': ('inserted', 'into'),
     'update': ('updated', 'in'),
     'delete': ('deleted', 'from'),
+    'upload': ('uploaded', 'to'),
 }
+
+# Operations whose audit entries are files (table_name holds the key), not rows.
+_FILE_OPERATIONS = frozenset({'upload'})
 
 # The table name is the caller's and its column allows 512 characters. The title
 # column is an unbounded String, so this is about keeping a feed readable rather
@@ -74,9 +78,11 @@ class ChangeNotificationService:
         self,
         notification_repository: 'SQLAlchemyRepository[Notification]',
         max_payload_bytes: Optional[int] = NOTIFICATION_MAX_PAYLOAD_BYTES,
+        feature_flags: FeatureFlags | None = None,
     ) -> None:
         self.notification_repository = notification_repository
         self.max_payload_bytes = max_payload_bytes
+        self.feature_flags = feature_flags or FeatureFlags()
 
     def build_payload(
         self,
@@ -88,6 +94,7 @@ class ChangeNotificationService:
         occurred_at: datetime,
         batch_id: uuid.UUID,
         records: Sequence[DatasourceAuditLog],
+        patches: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
     ) -> Optional[Tuple[str, Dict[str, Any]]]:
         """Build ``(title, data)`` for one mutating request, or None to skip.
 
@@ -101,7 +108,7 @@ class ChangeNotificationService:
         Returns None when the flag is off or there is nothing to report, which
         the caller reads as "do not publish".
         """
-        if not is_feature_enabled(DATASOURCE_CHANGE_NOTIFICATION_FLAG):
+        if not self.feature_flags.enabled(DATASOURCE_CHANGE_NOTIFICATION_FLAG):
             return None
 
         if not records:
@@ -142,7 +149,7 @@ class ChangeNotificationService:
             'tables': tables,
         }
 
-        self._apply_batch_cap(data)
+        self._apply_batch_cap(data, patches)
 
         return self._build_title(operation, total_rows, tables), data
 
@@ -161,7 +168,11 @@ class ChangeNotificationService:
         except Exception as e:
             logger.error(f'Failed to write datasource change notification: {e}')
 
-    def _apply_batch_cap(self, data: Dict[str, Any]) -> None:
+    def _apply_batch_cap(
+        self,
+        data: Dict[str, Any],
+        patches: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+    ) -> None:
         """Bound the whole document, not just each table's share of it.
 
         Every `changes` document arrives already capped, but those caps are per
@@ -179,10 +190,11 @@ class ChangeNotificationService:
         is never published over budget:
 
         1. trailing tables lose `changes`, keeping their metadata, so the feed
-           still reports that they changed and by how much;
-        2. every table loses `meta` -- uncapped, and the one field that is safe
-           to lose, since `patch` is the values that were set and
-           `changes.after` already shows those;
+           still reports that they changed and by how much; an update gets its
+           `patch` back, which the audit row drops only as a duplicate of
+           `changes`;
+        2. every table loses `meta` -- uncapped, and still held in full by the
+           audit row;
         3. the leading table loses `changes`;
         4. the table list itself is halved.
 
@@ -216,6 +228,11 @@ class ChangeNotificationService:
             if tables[index]['changes'] is None:
                 continue
             tables[index]['changes'] = None
+            patch = patches[index] if patches else None
+            meta = tables[index]['meta'] or {}
+            if patch and 'patch' not in meta:
+                # A new dict: `meta` is still the audit record's, not yet written.
+                tables[index]['meta'] = {**meta, 'patch': patch}
 
         # 2. `meta` only. It is uncapped, and `patch` -- the bulk of it on the
         #    update paths -- is the values that were set, which changes.after
@@ -258,7 +275,8 @@ class ChangeNotificationService:
         Denormalized on purpose: a feed should be renderable without unpacking
         the payload, and a client that wants to localize builds its own string.
         """
-        noun = '1 row' if total_rows == 1 else f'{total_rows} rows'
+        unit = 'file' if operation in _FILE_OPERATIONS else 'row'
+        noun = f'1 {unit}' if total_rows == 1 else f'{total_rows} {unit}s'
         # An operation outside the known set still produces a usable title. This
         # runs on a best-effort path after a committed mutation, so a KeyError
         # here must not be what loses the notification.

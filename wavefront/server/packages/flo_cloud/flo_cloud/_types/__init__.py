@@ -1,7 +1,9 @@
 from enum import Enum
-from .kms import FloKMS
-from .cloud_storage import CloudStorageHandler
+
+from .cloud_storage import CloudStorageHandler, FolderListing, StorageObject
+from .kms import FloCipher, FloSigner
 from .message_queue import MessageQueue, MessageQueueDict
+from .settings import KmsKeySettings, QueueSettings
 
 
 class CloudProvider(str, Enum):
@@ -12,8 +14,13 @@ class CloudProvider(str, Enum):
 
 __all__ = [
     'CloudProvider',
-    'FloKMS',
+    'FloSigner',
+    'FloCipher',
+    'KmsKeySettings',
+    'QueueSettings',
     'CloudStorageHandler',
+    'FolderListing',
+    'StorageObject',
     'MessageQueue',
     'MessageQueueDict',
 ]

@@ -3,7 +3,11 @@ import asyncio
 from typing import Dict, Any, List, Optional, AsyncIterator
 from .base_llm import BaseLLM
 from flo_ai.utils.logger import logger
-from flo_ai.models.chat_message import DocumentMessageContent, ImageMessageContent
+from flo_ai.models.chat_message import (
+    DocumentMessageContent,
+    ImageMessageContent,
+    VideoMessageContent,
+)
 from google import genai
 from google.genai import types
 from flo_ai.tool.base_tool import Tool
@@ -13,6 +17,7 @@ from flo_ai.telemetry.instrumentation import (
     llm_metrics,
     add_span_attributes,
 )
+from flo_ai.llm.rate_limits import rate_limited, rate_limited_stream
 from flo_ai.telemetry import get_tracer
 from opentelemetry import trace
 
@@ -30,23 +35,28 @@ class Gemini(BaseLLM):
         **kwargs,
     ):
         super().__init__(model, api_key, temperature, **kwargs)
+        self.base_url = base_url
         # Configure http_options for proxy or custom base_url
         http_options: types.HttpOptionsDict = {'base_url': base_url} if base_url else {}
-        if base_url and self.api_key:
-            # For custom base_url (proxy), set Authorization header explicitly
-            http_options['headers'] = {'Authorization': f'Bearer {self.api_key}'}
-            # Merge custom headers if provided (proxy scenario)
-            if custom_headers:
-                http_options['headers'].update(custom_headers)
+        # The key travels as `x-goog-api-key`, which the SDK sets from the key
+        # passed below. It used to also go out as `Authorization: Bearer`, but
+        # an Authorization header makes Google's frontend look for an OAuth2
+        # principal instead of accepting the key, and reject the request - so a
+        # proxy in front has to authenticate on the SDK's own header.
+        # `custom_headers` is unrelated: it identifies the caller to the proxy
+        # (X-Rootflo-Key), so it does not depend on an api_key having been
+        # passed - the SDK resolves that from the environment on its own, and
+        # gating on the argument would drop the caller's identity from a
+        # request that goes on to authenticate to Google perfectly well.
+        if base_url and custom_headers:
+            http_options['headers'] = dict(custom_headers)
 
         # Initialize client based on configuration
         if http_options:
-            # The key goes to the SDK as well as into the header above: the SDK
-            # refuses to construct without a key of some kind, so passing only
-            # the header made every base_url configuration raise `Missing key
-            # inputs argument!` unless the environment happened to carry one.
-            # A proxy that authenticates on Authorization ignores the header
-            # the SDK adds from this.
+            # The SDK refuses to construct without a key of some kind, so a
+            # base_url configuration has to pass one here too - otherwise it
+            # raises `Missing key inputs argument!` unless the environment
+            # happens to carry one.
             self.client = genai.Client(api_key=self.api_key, http_options=http_options)
         elif self.api_key:
             self.client = genai.Client(api_key=self.api_key)
@@ -106,6 +116,7 @@ class Gemini(BaseLLM):
             config_kwargs['system_instruction'] = system_prompt
         return types.GenerateContentConfig(**config_kwargs)
 
+    @rate_limited(provider='gemini')
     @trace_llm_call(provider='gemini')
     async def generate(
         self,
@@ -201,8 +212,9 @@ class Gemini(BaseLLM):
             return {'content': response_text}
 
         except Exception as e:
-            raise Exception(f'Error in Gemini API call: {str(e)}')
+            raise Exception(f'Error in Gemini API call: {str(e)}') from e
 
+    @rate_limited_stream(provider='gemini')
     @trace_llm_stream(provider='gemini')
     async def stream(
         self,
@@ -293,6 +305,19 @@ class Gemini(BaseLLM):
         """Format tools for Gemini's function declarations"""
         return [self.format_tool_for_llm(tool) for tool in tools]
 
+    async def _format_native_video(self, video: VideoMessageContent) -> types.Part:
+        """Gemini reads video natively, so the bytes go in as one Part."""
+        mime = video.mime_type or 'video/mp4'
+        if video.bytes:
+            return types.Part.from_bytes(data=video.bytes, mime_type=mime)
+        if video.base64:
+            return types.Part.from_bytes(
+                data=base64.b64decode(video.base64), mime_type=mime
+            )
+        if video.url:
+            return types.Part.from_uri(file_uri=video.url, mime_type=mime)
+        raise ValueError('VideoMessageContent has no bytes, base64, or url')
+
     def format_image_in_message(self, image: ImageMessageContent) -> types.Part:
         """Format a image in the message"""
 
@@ -313,31 +338,27 @@ class Gemini(BaseLLM):
             f'Image formatting for Gemini LLM requires either url or base64 data. Received: url={image.url}, base64={bool(image.base64)}'
         )
 
-    async def format_document_in_message(
+    def format_text_content(self, text: str) -> types.Part:
+        """Gemini takes text as a ``Part``, not an OpenAI-style block."""
+        return types.Part.from_text(text=text)
+
+    async def _format_native_document(
         self, document: DocumentMessageContent
     ) -> types.Part:
         """Return a Gemini native Part for this document.
 
-        Gemini accepts PDFs (and many other document formats) as `inline_data`
-        Parts, so there is no need to extract or rasterize locally.
+        Gemini accepts PDFs as `inline_data` Parts, so there is no need to
+        rasterize locally. Office formats never reach here: the base converts
+        them to text first, since Gemini reads PDF meaningfully and little
+        else. Caching is handled by the base.
         """
-        cache_key = self.__class__.__name__
-        cache = getattr(document, '_formatted_cache', None)
-        if isinstance(cache, dict) and cache_key in cache:
-            return cache[cache_key]
-
         mime = document.mime_type or 'application/pdf'
         if document.bytes:
-            part = types.Part.from_bytes(data=document.bytes, mime_type=mime)
-        elif document.base64:
-            part = types.Part.from_bytes(
+            return types.Part.from_bytes(data=document.bytes, mime_type=mime)
+        if document.base64:
+            return types.Part.from_bytes(
                 data=base64.b64decode(document.base64), mime_type=mime
             )
-        elif document.url:
-            part = types.Part.from_uri(file_uri=document.url, mime_type=mime)
-        else:
-            raise ValueError('DocumentMessageContent has no bytes, base64, or url')
-
-        if isinstance(cache, dict):
-            cache[cache_key] = part
-        return part
+        if document.url:
+            return types.Part.from_uri(file_uri=document.url, mime_type=mime)
+        raise ValueError('DocumentMessageContent has no bytes, base64, or url')

@@ -6,8 +6,26 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 
 import mssql_python
+from flo_cloud._sql import set_param_name
+from flo_cloud.postgres import RowMutationResult
+from flo_cloud.postgres.postgres import _block_comment_end
 
 logger = logging.getLogger(__name__)
+
+
+# One scan for :name placeholders. T-SQL literals, "quoted" and [bracketed]
+# identifiers, line comments and :: (as in ::fn_x()) are matched first and kept,
+# so a ':MI' inside a literal is not a placeholder. Block comments nest and are
+# handled by the caller.
+_NAMED_PARAM_SCAN = re.compile(
+    r"(?P<keep>'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r'|\[(?:[^\]]|\]\])*\]'
+    r'|--[^\r\n]*'
+    r'|::)'
+    r'|(?P<block>/\*)'
+    r'|:(?P<name>[A-Za-z_][A-Za-z0-9_]*)'
+)
 
 
 class MSSQLClient:
@@ -24,7 +42,10 @@ class MSSQLClient:
         encrypt: bool = True,
         trust_server_certificate: bool = False,
         timeout: int = 60,
+        statement_timeout: Optional[int] = None,
     ):
+        """``timeout`` bounds logging in, in seconds. ``statement_timeout``, in
+        seconds, cancels any statement that runs longer; None means no limit."""
         self.host = host
         self.port = port
         self.database = database
@@ -34,6 +55,7 @@ class MSSQLClient:
         self.encrypt = encrypt
         self.trust_server_certificate = trust_server_certificate
         self.timeout = timeout
+        self.statement_timeout = statement_timeout
 
     def _build_connection_string(self) -> str:
         parts = [
@@ -52,14 +74,31 @@ class MSSQLClient:
         """Convert :name style placeholders to %(name)s for mssql-python (pyformat)."""
         if not params:
             return query, params
-        converted = re.sub(r'(?<!:):([A-Za-z_][A-Za-z0-9_]*)', r'%(\1)s', query)
-        return converted, params
+        out = []
+        pos = 0
+        while (match := _NAMED_PARAM_SCAN.search(query, pos)) is not None:
+            out.append(query[pos : match.start()])
+            if match.group('block') is not None:
+                pos = _block_comment_end(query, match.start())
+                out.append(query[match.start() : pos])
+            else:
+                name = match.group('name')
+                out.append(f'%({name})s' if name else match.group(0))
+                pos = match.end()
+        out.append(query[pos:])
+        return ''.join(out), params
 
     @contextmanager
     def get_connection(self):
         connection = None
         try:
-            connection = mssql_python.connect(self._build_connection_string())
+            # mssql-python takes the login timeout as a pre-connect attribute;
+            # its `timeout` argument is the query timeout every cursor applies.
+            connection = mssql_python.connect(
+                self._build_connection_string(),
+                attrs_before={mssql_python.SQL_ATTR_LOGIN_TIMEOUT: self.timeout},
+                timeout=self.statement_timeout or 0,
+            )
             yield connection
         except Exception as e:
             logger.error(f'MSSQL connection error: {e}')
@@ -426,6 +465,63 @@ class MSSQLClient:
             except Exception as e:
                 conn.rollback()
                 logger.error(f'Insert error: {e}')
+                raise
+            finally:
+                cursor.close()
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> RowMutationResult:
+        """Update the rows matching ``where_clause``.
+
+        ``where_clause`` is the OData parser's ``:name`` predicate, bound from
+        ``params``. Like ``insert_rows_json`` it reads no prior state, so the
+        result carries only the row count.
+        """
+        if not data:
+            raise ValueError('At least one column is required to update rows')
+        if not where_clause or not where_clause.strip():
+            raise ValueError('A where clause is required to update rows')
+
+        if '.' not in table_name and self.schema:
+            table_name = f'{self.schema}.{table_name}'
+        quoted_table = '.'.join(
+            self._quote_identifier(part) for part in table_name.split('.')
+        )
+        # Converted on its own so a ':name' inside a quoted column is left alone.
+        converted_where, where_params = self._convert_named_params(where_clause, params)
+        where_params = where_params or {}
+        # Positional placeholder names: a column name can hold characters a
+        # parameter name cannot.
+        names = [set_param_name(i, where_params) for i in range(len(data))]
+        assignments = ', '.join(
+            f'{self._quote_identifier(col)} = %({name})s'
+            for name, col in zip(names, data)
+        )
+        set_params = {
+            name: json.dumps(value) if isinstance(value, (dict, list)) else value
+            for name, value in zip(names, data.values())
+        }
+        # Aliased as reads are (fetch_data uses ``AS a``), so a filter matches
+        # the same rows here as it does there.
+        query = (
+            f'UPDATE a SET {assignments} FROM {quoted_table} AS a '
+            f'WHERE {converted_where}'
+        )
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(query, {**where_params, **set_params})
+                rows_affected = cursor.rowcount
+                conn.commit()
+                return RowMutationResult(rows_affected=rows_affected)
+            except Exception as e:
+                conn.rollback()
+                logger.error(f'Update error: {e}')
                 raise
             finally:
                 cursor.close()

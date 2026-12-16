@@ -8,17 +8,26 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "common-module",
     "db-repo-module",
     "flo-cloud",
     "twilio",
-    "httpx>=0.27.0,<1.0.0",
+    "flo-lib",
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 common-module = { workspace = true }
 db-repo-module = { workspace = true }
 flo-cloud = { workspace = true }
+flo-lib = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+]
 
 [tool.uv]
 package = true

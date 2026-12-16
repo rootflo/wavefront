@@ -1,17 +1,17 @@
-import json
+from authz_module import Legacy, public_route, requires
 from typing import Optional
 from uuid import uuid4
 
 from auth_module.auth_container import AuthContainer
 from auth_module.services.token_service import TokenService
-from authlib.integrations.starlette_client import OAuth
 from common_module.common_container import CommonContainer
 from common_module.feature.feature_flag import (
     INACTIVE_ACCOUNT_DISABLE_FLAG,
-    is_feature_enabled,
+    FeatureFlags,
 )
+from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
-from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.cache.cache_manager import CacheManager, CacheUnavailableError
 from db_repo_module.models.resource import ResourceScope
 from db_repo_module.models.session import Session
 from db_repo_module.models.user import User
@@ -27,7 +27,6 @@ from pydantic import BaseModel
 from pydantic import EmailStr
 from pydantic import Field
 from pydantic import field_validator
-from user_management_module.models.oauth_provider import OAuthProviderConfig
 from user_management_module.models.user_schema import (
     EMAIL_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
@@ -45,13 +44,12 @@ from user_management_module.services.recaptcha_service import (
 )
 from user_management_module.user_container import UserContainer
 from user_management_module.services.user_service import UserService
-from user_management_module.utils.password_utils import verify_password
+from user_management_module.utils.password_utils import verify_password_async
 from user_management_module.utils.user_utils import create_account_lockout_response
-from user_management_module.utils.user_utils import get_session_cache_key
+from user_management_module.constants.cache import get_session_cache_key
 from user_management_module.utils.user_utils import normalize_email
 
 auth_router = APIRouter(prefix='/v1')
-oauth = OAuth()
 
 
 class AuthRequest(BaseModel):
@@ -65,12 +63,7 @@ class AuthRequest(BaseModel):
         return normalize_email(v)
 
 
-@auth_router.get('/health')
-def health_check():
-    return {'status': 'ok'}
-
-
-@auth_router.post('/authenticate')
+@auth_router.post('/authenticate', dependencies=[Depends(public_route)])
 @inject
 async def authenticate(
     request: Request,
@@ -96,6 +89,7 @@ async def authenticate(
     recaptcha_service: RecaptchaService = Depends(
         Provide[UserContainer.recaptcha_service]
     ),
+    feature_flags: FeatureFlags = Depends(Provide[CommonContainer.feature_flags]),
 ):
     is_recaptcha_valid, recaptcha_error = await recaptcha_service.verify(
         auth_data.recaptcha_token, action=RECAPTCHA_ACTION_LOGIN
@@ -115,14 +109,14 @@ async def authenticate(
             user
         )
         if is_locked:
-            if not verify_password(auth_data.password, user.password):
+            if not await verify_password_async(auth_data.password, user.password):
                 await account_lockout_service.record_locked_attempt(user)
             return create_account_lockout_response(
                 locked_until, account_lockout_service, response_formatter
             )
 
     # Check for account inactivity if feature is enabled and user exists
-    if user and is_feature_enabled(INACTIVE_ACCOUNT_DISABLE_FLAG):
+    if user and feature_flags.enabled(INACTIVE_ACCOUNT_DISABLE_FLAG):
         (
             is_inactive,
             days_since_login,
@@ -135,7 +129,9 @@ async def authenticate(
                 ),
             )
 
-    if user is None or not verify_password(auth_data.password, user.password):
+    if user is None or not await verify_password_async(
+        auth_data.password, user.password
+    ):
         # Handle failed login attempt
         if user:  # Only track attempts for existing users
             (
@@ -168,29 +164,6 @@ async def authenticate(
     # Get device info from headers
     device_info = request.headers.get('User-Agent')
 
-    existing_sessions = await session_repository.find(user_id=user.id, limit=1000)
-    for s in existing_sessions:
-        cache_manager.remove(get_session_cache_key(s.id))
-    await session_repository.delete_all(user_id=user.id)
-
-    # Create new session
-    session = await session_repository.create(
-        user_id=user.id, device_info=device_info, id=uuid4()
-    )
-
-    # Cache session data
-    session_cache_key = get_session_cache_key(session.id)
-    session_data = {
-        'id': str(session.id),
-        'user_id': str(session.user_id),
-        'device_info': session.device_info,
-    }
-    cache_manager.add(
-        session_cache_key,
-        json.dumps(session_data),
-        token_service.token_expiry,
-    )
-
     role_id = await user_service.get_user_role_for_scope(
         user_id=str(user.id), scope=ResourceScope.CONSOLE
     )
@@ -203,14 +176,43 @@ async def authenticate(
             ),
         )
 
-    # Include session_id in token payload
-    token = token_service.create_token(
+    # Sign the token BEFORE touching existing sessions: if signing fails (KMS
+    # down, kms pool busy) the user keeps their current session instead of
+    # ending up logged out with no replacement. The session id is chosen up
+    # front so the token can carry it.
+    session_id = uuid4()
+    token = await token_service.create_token_async(
         sub=user.email,
         user_id=str(user.id),
         role_id=role_id,
-        payload={'session_id': str(session.id)},
+        payload={'session_id': str(session_id)},
         expiry=token_service.token_expiry,
     )
+
+    # The account, password or console role may have changed while we waited on
+    # bcrypt and signing.
+    if not await user_service.is_login_still_valid(
+        str(user.id), role_id, password_hash=user.password
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content=response_formatter.buildErrorResponse('User account is disabled'),
+        )
+
+    await user_service.invalidate_user_sessions(str(user.id))
+
+    # Create new session
+    await session_repository.create(
+        user_id=user.id, device_info=device_info, id=session_id
+    )
+    # A reset or disable may have landed between the check and the insert.
+    if not await user_service.confirm_new_session(
+        str(session_id), str(user.id), role_id, password_hash=user.password
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content=response_formatter.buildErrorResponse('User account is disabled'),
+        )
 
     response_data = {'access_token': token, 'token_type': 'bearer'}
     return JSONResponse(
@@ -219,87 +221,10 @@ async def authenticate(
     )
 
 
-@auth_router.post('/authenticate/config')
-@inject
-def config_oauth(
-    config: OAuthProviderConfig,
-    response_formatter: ResponseFormatter = Depends(
-        Provide[CommonContainer.response_formatter]
-    ),
-):
-    oauth.register(
-        name=config.name,
-        client_id=config.client_id,
-        client_secret=config.client_secret,
-        redirect_uri=config.redirect_uri,
-        client_kwargs=config.client_kwargs,
-        server_metadata_url=config.server_metadata_url,
-    )
-    response_data = f'{config.name} OAuth provider registered successfully.'
-    return JSONResponse(
-        status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'message': response_data}),
-    )
-
-
-@auth_router.get('/google/login')
-async def google_login(request: Request):
-    redirect_uri = str(request.url_for('google_callback'))
-    return await oauth.google.authorize_redirect(request, redirect_uri)
-
-
-@auth_router.get('/google/login/callback')
-@inject
-async def google_callback(
-    request: Request,
-    response_formatter: ResponseFormatter = Depends(
-        Provide[CommonContainer.response_formatter]
-    ),
-):
-    token = await oauth.google.authorize_access_token(request)
-    user = token['userinfo']
-    return JSONResponse(
-        status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'user': dict(user)}),
-    )
-
-
-# @auth_router.get('/azure/login')
-# @inject
-# async def azure_login(
-#     request: Request,
-#     azure_connector: AzureConnector = Depends(Provide[AuthContainer.azure_connector]),
-# ):
-#     try:
-#         url = azure_connector.get_authorization_url()
-#         return RedirectResponse(url=url)
-#     except Exception as e:
-#         raise HTTPException(status_code=500, detail=str(e))
-
-
-# @auth_router.get('/oauth/azure/callback')
-# @inject
-# async def azure_callback(
-#     request: Request,
-#     code: str,
-#     azure_connector: AzureConnector = Depends(Provide[AuthContainer.azure_connector]),
-#     response_formatter: ResponseFormatter = Depends(
-#         Provide[CommonContainer.response_formatter]
-#     ),
-# ):
-#     try:
-#         token = azure_connector.get_credentials_after_auth(code)
-#         creds = azure_connector.get_credentials(token)
-#         user = await azure_connector.get_user(creds)
-#         return JSONResponse(
-#             status_code=status.HTTP_200_OK,
-#             content=response_formatter.buildSuccessResponse({'user': user.mail}),
-#         )
-#     except Exception as e:
-#         raise HTTPException(status_code=500, detail=str(e))
-
-
-@auth_router.post('/logout')
+@auth_router.post(
+    '/logout',
+    dependencies=[Depends(requires('auth:Logout', legacy=Legacy.AUTHENTICATED))],
+)
 @inject
 async def logout(
     request: Request,
@@ -311,15 +236,28 @@ async def logout(
         Provide[CommonContainer.response_formatter]
     ),
 ):
-    # Get the current session from request state
-    current_session = request.state.session
+    # The caller's session, as the authentication middleware found it
+    current_session = request.state.principal
 
-    # Delete the session from database
-    await session_repository.delete_all(id=current_session.session_id)
+    session_cache_key = get_session_cache_key(current_session.session_id)
 
-    # Clear both user and session cache
-    cache_manager.remove(current_session.user_id)
-    cache_manager.remove(get_session_cache_key(current_session.session_id))
+    # The middleware trusts a cached session before the database, so the DB
+    # delete is wrapped in a cache invalidation: strict before it (Redis down:
+    # 503 with nothing changed, retry-safe), best-effort after it, and fills
+    # that raced the logout can never bring the session back.
+    try:
+        async with cache_manager.invalidating(
+            current_session.user_id, session_cache_key
+        ):
+            await session_repository.delete_all(id=current_session.session_id)
+    except CacheUnavailableError as e:
+        logger.error(f'Logout could not invalidate the cached session: {e}')
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=response_formatter.buildErrorResponse(
+                'Logout could not be completed. Please try again shortly.'
+            ),
+        )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,

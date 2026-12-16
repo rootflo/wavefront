@@ -16,10 +16,14 @@ dependencies = [
     "opentelemetry-api>=1.28.2,<2.0.0",
     "opentelemetry-sdk>=1.28.2,<2.0.0",
     "opentelemetry-exporter-otlp>=1.28.2,<2.0.0",
-    "opentelemetry-instrumentation-fastapi>=0.49b0",
+    "opentelemetry-instrumentation-fastapi>=0.64b0",
     "opentelemetry-instrumentation-sqlalchemy>=0.49b0",
     "opentelemetry-instrumentation-redis>=0.49b0",
-    "opentelemetry-instrumentation-httpx>=0.49b0"
+    "opentelemetry-instrumentation-httpx>=0.49b0",
+    # Error reporting core; it pins sentry-sdk (below 3).
+    "flo-error-reporting",
+    "flo-lib",
+    "flo-utils",
 ]
 
 [dependency-groups]
@@ -28,6 +32,11 @@ dev = [
     "pytest-asyncio>=1.0.0,<2.0.0",
     "asyncpg>=0.30.0,<1.0.0",
 ]
+
+[tool.uv.sources]
+flo-error-reporting = { workspace = true }
+flo-lib = { workspace = true }
+flo-utils = { workspace = true }
 
 [tool.uv]
 package = true

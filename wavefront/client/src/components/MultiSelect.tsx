@@ -1,16 +1,10 @@
-import { Badge } from '@app/components/ui/badge';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@app/components/ui/command';
-import { Popover, PopoverContent, PopoverTrigger } from '@app/components/ui/popover';
+import { Badge } from '@wavefront/ui/badge';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@wavefront/ui/command';
+import { Popover, PopoverContent, PopoverTrigger } from '@wavefront/ui/popover';
 import { cn } from '@app/lib/utils';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { matchesSearch } from '@app/utils/search';
 
 const identity = (id: string) => id;
 
@@ -32,9 +26,11 @@ interface MultiSelectProps<T> {
   selectedGroupHeading?: string;
   allItemsGroupHeading?: string;
   selectedCountLabel?: (count: number) => string;
+  /** Forwarded to the trigger, so a label (htmlFor) and validation message (e.g. from FormControl) attach to it. */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
 }
-
-const matchesSearch = (value: string, search: string) => value.toLowerCase().includes(search.trim().toLowerCase());
 
 function MultiSelect<T>({
   items,
@@ -54,6 +50,9 @@ function MultiSelect<T>({
   selectedGroupHeading = 'Selected',
   allItemsGroupHeading = 'All items',
   selectedCountLabel = (count) => `${count} selected`,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
 }: MultiSelectProps<T>) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -99,12 +98,12 @@ function MultiSelect<T>({
   );
 
   const visibleSelectedItems = useMemo(
-    () => selectedItems.filter((item) => matchesSearch(getSearchValue?.(item) ?? getLabel(item), search)),
+    () => selectedItems.filter((item) => matchesSearch(search, getSearchValue?.(item) ?? getLabel(item))),
     [selectedItems, search, getSearchValue, getLabel]
   );
 
   const visibleUnselectedItems = useMemo(
-    () => unselectedItems.filter((item) => matchesSearch(getSearchValue?.(item) ?? getLabel(item), search)),
+    () => unselectedItems.filter((item) => matchesSearch(search, getSearchValue?.(item) ?? getLabel(item))),
     [unselectedItems, search, getSearchValue, getLabel]
   );
 
@@ -120,7 +119,7 @@ function MultiSelect<T>({
   }, [loading, selectedIds, sortedItems, getId, normalizeId]);
 
   const visibleUnresolvedSelectedIds = useMemo(
-    () => unresolvedSelectedIds.filter((id) => matchesSearch(id, search)),
+    () => unresolvedSelectedIds.filter((id) => matchesSearch(search, id)),
     [unresolvedSelectedIds, search]
   );
 
@@ -152,8 +151,11 @@ function MultiSelect<T>({
         <PopoverTrigger asChild>
           <button
             type="button"
+            id={id}
             role="combobox"
             aria-expanded={open}
+            aria-describedby={ariaDescribedBy}
+            aria-invalid={ariaInvalid}
             disabled={disabled || loading}
             className={cn(
               'frost-control ring-frost-border focus:border-brand/40 focus:ring-brand/25 flex min-h-9 w-full items-center justify-between rounded-md border px-3 py-2 text-[13px] tracking-normal normal-case ring-1 transition-colors focus:ring-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -171,7 +173,7 @@ function MultiSelect<T>({
               <div className="flex items-center justify-end gap-3 border-b px-3 py-1.5">
                 <button
                   type="button"
-                  className="cursor-pointer text-xs font-medium text-[#282828] no-underline hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+                  className="frost-text cursor-pointer text-xs font-medium no-underline hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                   disabled={visibleUnselectedItems.length === 0}
                   onClick={selectVisible}
                 >
@@ -179,7 +181,7 @@ function MultiSelect<T>({
                 </button>
                 <button
                   type="button"
-                  className="cursor-pointer text-xs font-medium text-[#282828] no-underline hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+                  className="frost-text cursor-pointer text-xs font-medium no-underline hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                   disabled={selectedIds.length === 0}
                   onClick={clearAll}
                 >

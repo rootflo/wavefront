@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "common-module",
     "flo-cloud",
     "fastapi>=0.115.2,<1.0.0",
@@ -15,18 +16,23 @@ dependencies = [
     "uvicorn>=0.30.5,<1.0.0",
     "bcrypt>=4.2.1,<5.0.0",
     "alembic>=1.15.2,<2.0.0",
-    "httpx>=0.28.1,<1.0.0",
+    "flo-lib",
     "sqlalchemy>=2.0.40,<3.0.0",
     "python-dotenv>=1.1.0,<2.0.0",
     "dependency-injector>=4.46.0,<5.0.0",
     "psycopg2-binary>=2.9.10,<3.0.0",
-    "python-jose[cryptography]>=3.3.0,<4.0.0",
     "async-lru>=2.0.5",
 ]
 
+[dependency-groups]
+dev = ["flo-testing"]
+
 [tool.uv.sources]
+authz-module = { workspace = true }
 common-module = { workspace = true }
 flo-cloud = { workspace = true }
+flo-lib = { workspace = true }
+flo-testing = { workspace = true }
 
 
 [build-system]

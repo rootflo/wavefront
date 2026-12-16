@@ -5,7 +5,7 @@ import json
 import base64 as _base64
 
 from flo_ai.models.chat_message import DocumentMessageContent, ImageMessageContent
-from .base_llm import BaseLLM, split_client_kwargs
+from .base_llm import BaseLLM, file_name_text_block, split_client_kwargs
 from flo_ai.tool.base_tool import Tool
 from flo_ai.telemetry.instrumentation import (
     trace_llm_call,
@@ -13,6 +13,7 @@ from flo_ai.telemetry.instrumentation import (
     llm_metrics,
     add_span_attributes,
 )
+from flo_ai.llm.rate_limits import rate_limited, rate_limited_stream
 from flo_ai.telemetry import get_tracer
 from opentelemetry import trace
 
@@ -32,6 +33,8 @@ class Anthropic(BaseLLM):
         client_kwargs, request_kwargs = split_client_kwargs(
             AsyncAnthropic, kwargs, reserved=('default_headers',)
         )
+        # llm.rate_limits owns retries; the SDK's own would hide 429s from it.
+        client_kwargs.setdefault('max_retries', 0)
 
         super().__init__(
             model=model,
@@ -47,6 +50,7 @@ class Anthropic(BaseLLM):
             **client_kwargs,
         )
 
+    @rate_limited(provider='anthropic')
     @trace_llm_call(provider='anthropic')
     async def generate(
         self,
@@ -163,8 +167,9 @@ class Anthropic(BaseLLM):
             return {'content': text_content}
 
         except Exception as e:
-            raise Exception(f'Error in Claude API call: {str(e)}')
+            raise Exception(f'Error in Claude API call: {str(e)}') from e
 
+    @rate_limited_stream(provider='anthropic')
     @trace_llm_stream(provider='anthropic')
     async def stream(
         self,
@@ -251,42 +256,55 @@ class Anthropic(BaseLLM):
         """Format tools for Claude's API"""
         return [self.format_tool_for_llm(tool) for tool in tools]
 
-    def format_image_in_message(self, image: ImageMessageContent) -> str:
-        """Format a image in the message"""
-        raise NotImplementedError('Not implemented image for LLM Anthropic')
+    def format_image_block(self, mime_type: str, b64: str) -> Dict[str, Any]:
+        return {
+            'type': 'image',
+            'source': {'type': 'base64', 'media_type': mime_type, 'data': b64},
+        }
 
-    async def format_document_in_message(
+    def format_image_in_message(
+        self, image: ImageMessageContent
+    ) -> List[Dict[str, Any]]:
+        """Claude image content block (base64 or URL source)."""
+        name_block = file_name_text_block(image)
+        if image.url and not (image.base64 or image.bytes):
+            block = {'type': 'image', 'source': {'type': 'url', 'url': image.url}}
+        else:
+            if not image.mime_type:
+                raise ValueError('Image mime type is required')
+            if image.base64:
+                b64 = image.base64
+            elif image.bytes:
+                b64 = _base64.b64encode(image.bytes).decode('utf-8')
+            else:
+                raise ValueError('ImageMessageContent has no bytes, base64, or url')
+            block = self.format_image_block(image.mime_type, b64)
+        return [name_block, block] if name_block else [block]
+
+    async def _format_native_document(
         self, document: DocumentMessageContent
     ) -> List[Dict[str, Any]]:
         """Return a native Claude document content block.
 
         Claude accepts PDFs directly as base64-encoded document blocks, so we
-        skip any local PDF parsing entirely.
+        skip any local PDF parsing entirely. Caching is handled by the base.
         """
-        cache_key = self.__class__.__name__
-        cache = getattr(document, '_formatted_cache', None)
-        if isinstance(cache, dict) and cache_key in cache:
-            return cache[cache_key]
-
         mime = document.mime_type or 'application/pdf'
         if document.base64:
             b64 = document.base64
         elif document.bytes:
             b64 = _base64.b64encode(document.bytes).decode('utf-8')
         elif document.url:
-            block = [
+            return [
                 {
                     'type': 'document',
                     'source': {'type': 'url', 'url': document.url},
                 }
             ]
-            if isinstance(cache, dict):
-                cache[cache_key] = block
-            return block
         else:
             raise ValueError('DocumentMessageContent has no bytes, base64, or url')
 
-        block = [
+        return [
             {
                 'type': 'document',
                 'source': {
@@ -296,9 +314,6 @@ class Anthropic(BaseLLM):
                 },
             }
         ]
-        if isinstance(cache, dict):
-            cache[cache_key] = block
-        return block
 
     def get_assistant_message_for_tool_call(
         self, response: Dict[str, Any]

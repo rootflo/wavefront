@@ -9,18 +9,20 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 # Deliberately light. The harness reaches into db_repo_module, common_module,
-# auth_module and user_management_module, but it imports them lazily inside the
+# auth_module, user_management_module and floware (whose auth middleware
+# build_app mounts), but it imports them lazily inside the
 # fixtures rather than declaring them here: those modules depend on flo-testing
 # from their own dev groups, and declaring the reverse edge would make the
 # workspace graph circular.
 dependencies = [
+    "authz-module",
     "pytest>=9.0.3,<10.0.0",
     "pytest-asyncio>=1.0.0,<2.0.0",
     "testing-postgresql>=1.3.0,<2.0.0",
     "sqlalchemy>=2.0.0,<3.0.0",
     "psycopg[binary]>=3.1.0",
     "fastapi>=0.115.2,<1.0.0",
-    "httpx>=0.27.0",
+    "flo-lib",
     "dependency-injector>=4.42.0,<5.0.0",
 ]
 
@@ -28,6 +30,10 @@ dependencies = [
 # by adding one dev dependency, with no conftest to copy.
 [project.entry-points.pytest11]
 flo_testing = "flo_testing.plugin"
+
+[tool.uv.sources]
+authz-module = { workspace = true }
+flo-lib = { workspace = true }
 
 [tool.uv]
 package = true

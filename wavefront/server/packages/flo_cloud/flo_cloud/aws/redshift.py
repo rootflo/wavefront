@@ -1,4 +1,3 @@
-import os
 import re
 import json
 import string
@@ -7,6 +6,8 @@ from typing import List, Dict, Any, Optional, Tuple
 from contextlib import contextmanager
 import redshift_connector
 from redshift_connector import Connection, Error as RedshiftError
+from flo_cloud._sql import set_param_name
+from flo_cloud.postgres import RowMutationResult
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ class RedshiftClient:
         ssl: bool = True,
         tcp_keepalive: bool = True,
         timeout: int = 60,
+        statement_timeout: Optional[int] = None,
         **kwargs,
     ):
         """
@@ -46,32 +48,45 @@ class RedshiftClient:
             region: AWS region
             ssl: Enable SSL connection (default: True)
             timeout: Connection timeout in seconds
+            statement_timeout: Seconds after which the server cancels a
+                statement; None leaves the server's own setting
             **kwargs: Additional connection parameters
         """
-        self.host = host or os.getenv('REDSHIFT_HOST')
+        self.host = host
         self.port = port
-        self.database = database or os.getenv('REDSHIFT_DATABASE')
-        self.user = user or os.getenv('REDSHIFT_USER')
-        self.password = password or os.getenv('REDSHIFT_PASSWORD')
-        self.cluster_identifier = cluster_identifier or os.getenv(
-            'REDSHIFT_CLUSTER_IDENTIFIER'
-        )
-        self.iam_profile = iam_profile or os.getenv('REDSHIFT_IAM_PROFILE')
-        self.region = region or os.getenv('AWS_REGION')
+        self.database = database
+        self.user = user
+        self.password = password
+        self.cluster_identifier = cluster_identifier
+        self.iam_profile = iam_profile
+        self.region = region
         self.ssl = ssl
         self.timeout = timeout
+        self.statement_timeout = statement_timeout
         self.connection_params = kwargs
         self.tcp_keepalive = tcp_keepalive
 
         if not self.host:
-            raise ValueError(
-                'Redshift host must be provided via parameter or REDSHIFT_HOST environment variable'
-            )
+            raise ValueError('Redshift host must be provided')
 
         if not self.database:
-            raise ValueError(
-                'Database name must be provided via parameter or REDSHIFT_DATABASE environment variable'
-            )
+            raise ValueError('Database name must be provided')
+
+    def _read_timeout(self) -> int:
+        return max(self.timeout, int(self.statement_timeout) + 30)
+
+    def _extend_read_timeout(self, connection: Connection) -> None:
+        """Give reads longer than the statement limit.
+
+        redshift_connector applies ``timeout`` to its socket for every read, not
+        just to connecting. Connecting uses the short limit; afterwards the
+        socket gets longer than the statement limit, so a long query is
+        cancelled by the server with a clear error rather than cut off by the
+        client mid-flight.
+        """
+        sock = getattr(connection, '_usock', None)
+        if sock is not None:
+            sock.settimeout(self._read_timeout())
 
     def _get_connection_params(self) -> Dict[str, Any]:
         """Get connection parameters for redshift-connector."""
@@ -111,6 +126,15 @@ class RedshiftClient:
         try:
             redshift_connector.paramstyle = 'named'
             connection = redshift_connector.connect(**self._get_connection_params())
+            if self.statement_timeout is not None:
+                self._extend_read_timeout(connection)
+                cursor = connection.cursor()
+                try:
+                    cursor.execute(
+                        f'SET statement_timeout TO {int(self.statement_timeout * 1000)}'
+                    )
+                finally:
+                    cursor.close()
             yield connection
         except RedshiftError as e:
             logger.error(f'Redshift connection error: {e}')
@@ -330,13 +354,17 @@ class RedshiftClient:
                 logger.error(f'Batch execution error: {e}')
                 raise
 
-    def _get_super_columns(self, table_name: str, columns: List[str]) -> set:
+    def _get_super_columns(
+        self, table_name: str, columns: List[str], *, strict: bool = False
+    ) -> set:
         """Return the subset of *columns* that are SUPER-typed in the target table.
 
         SUPER columns must be wrapped in JSON_PARSE on insert so that JSON
         payloads are stored as parsed objects instead of escaped strings. If the
         column types cannot be resolved, an empty set is returned so the insert
-        falls back to the previous string behaviour.
+        falls back to the previous string behaviour. With ``strict`` the lookup
+        error is raised instead: an update must not write a JSON value into a
+        SUPER column as a plain string.
         """
         parts = table_name.split('.')
         bare_table = parts[-1]
@@ -355,6 +383,8 @@ class RedshiftClient:
         try:
             rows = self.execute_query_as_dict(query, params)
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 f'Could not resolve column types for {table_name!r}; '
                 f'SUPER columns will not be JSON_PARSE-d: {e}'
@@ -368,6 +398,18 @@ class RedshiftClient:
             if str(row.get('data_type', '')).lower() == 'super'
             and row['column_name'] in requested
         }
+
+    @staticmethod
+    def _validate_identifiers(table_name: str, columns: List[str]) -> None:
+        identifier_pattern = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+        for part in table_name.split('.'):
+            if not identifier_pattern.match(part):
+                raise ValueError(f'Invalid table identifier: {table_name!r}')
+
+        for col in columns:
+            if not isinstance(col, str) or not identifier_pattern.match(col):
+                raise ValueError(f'Invalid column identifier: {col!r}')
 
     def insert_rows_json(self, table_name: str, data: List[Dict[str, Any]]) -> int:
         """
@@ -389,15 +431,7 @@ class RedshiftClient:
 
         columns = list(data[0].keys())
 
-        identifier_pattern = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
-
-        for part in table_name.split('.'):
-            if not identifier_pattern.match(part):
-                raise ValueError(f'Invalid table identifier: {table_name!r}')
-
-        for col in columns:
-            if not isinstance(col, str) or not identifier_pattern.match(col):
-                raise ValueError(f'Invalid column identifier: {col!r}')
+        self._validate_identifiers(table_name, columns)
 
         # Columns are derived from the first row; require every other row to
         # share the exact same keys so we never silently insert NULL for a
@@ -462,6 +496,72 @@ class RedshiftClient:
             except RedshiftError as e:
                 connection.rollback()
                 logger.error(f'Insert error: {e}')
+                raise
+            finally:
+                cursor.close()
+
+    def update_rows_json(
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where_clause: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> RowMutationResult:
+        """Update the rows matching ``where_clause`` and report how many changed.
+
+        ``where_clause`` is a parameterized predicate using ``:name`` placeholders
+        with its values in ``params``. SET placeholders are positional (``set_0``,
+        ``set_1``, ...) so they cannot collide with the predicate's parameters,
+        whatever the column names are. No alias is put on
+        the table: Redshift's UPDATE syntax documents none, and the predicate's
+        columns are unqualified.
+        """
+        if not data:
+            raise ValueError('No columns to update')
+        if not where_clause or not where_clause.strip():
+            raise ValueError('A where clause is required to update rows')
+
+        columns = list(data.keys())
+        self._validate_identifiers(table_name, columns)
+
+        super_columns = self._get_super_columns(table_name, columns, strict=True)
+
+        where_params = params or {}
+        set_params: Dict[str, Any] = {}
+        assignments = []
+        for i, (col, value) in enumerate(data.items()):
+            param_name = set_param_name(i, where_params)
+            if value is None:
+                set_params[param_name] = None
+            elif col in super_columns:
+                set_params[param_name] = (
+                    value if isinstance(value, str) else json.dumps(value)
+                )
+            elif isinstance(value, (dict, list)):
+                set_params[param_name] = json.dumps(value)
+            else:
+                set_params[param_name] = value
+            placeholder = (
+                f'JSON_PARSE(:{param_name})'
+                if col in super_columns
+                else f':{param_name}'
+            )
+            assignments.append(f'"{col}" = {placeholder}')
+
+        command = (
+            f'UPDATE {table_name} SET {", ".join(assignments)} ' f'WHERE {where_clause}'
+        )
+
+        with self.get_connection() as connection:
+            cursor = connection.cursor()
+            try:
+                cursor.execute(command, {**where_params, **set_params})
+                rows_affected = cursor.rowcount
+                connection.commit()
+                return RowMutationResult(rows_affected=rows_affected)
+            except RedshiftError as e:
+                connection.rollback()
+                logger.error(f'Update error: {e}')
                 raise
             finally:
                 cursor.close()

@@ -1,10 +1,18 @@
+from authz_module import (
+    Legacy,
+    define_action,
+    from_path,
+    is_allowed,
+    public_route,
+    requires,
+)
+from fastapi import Depends
 import secrets
 from typing import List, Optional
+from urllib.parse import quote
 
-from common_module.feature.feature_flag import (
-    ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG,
-    is_feature_enabled,
-)
+from common_module.feature.feature_flag import ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG
+from common_module.blocking_io import BlockingPoolBusyError
 from common_module.log.logger import logger
 from db_repo_module.models.resource import Resource
 from db_repo_module.models.resource import ResourceScope
@@ -15,7 +23,7 @@ from db_repo_module.models.user_group import UserGroup
 from db_repo_module.models.user_group_member import UserGroupMember
 from db_repo_module.models.user_role import UserRole
 from dependency_injector.wiring import inject
-from fastapi import Path, Query
+from fastapi import BackgroundTasks, Path, Query
 from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
@@ -46,8 +54,10 @@ from user_management_module.dependencies.injection import (
     UserRoleRepositoryDep,
     UserServiceDep,
 )
+from user_management_module.constants.auth import PASSWORD_RESET_TOKEN_PURPOSE
 from user_management_module.constants.cache import (
     USER_DATA_PATTERN,
+    password_reset_latest_key,
     user_by_id_cache_key,
     user_list_cache_key,
 )
@@ -61,10 +71,12 @@ from user_management_module.utils.email_templates import (
     PASSWORD_RESET_SUBJECT,
     build_password_reset_email,
 )
-from user_management_module.utils.password_utils import hash_password
+from user_management_module.utils.password_utils import hash_password_async
+from user_management_module.utils.rate_limit import (
+    password_reset_cooldown_seconds,
+    password_reset_rate_limited,
+)
 from user_management_module.utils.user_utils import (
-    can_read_users,
-    check_is_admin,
     normalize_email,
 )
 from user_management_module.utils.user_utils import get_current_user
@@ -77,6 +89,18 @@ from common_module.utils.serializer import serialize_values
 from common_module.utils.validators import is_valid_uuid
 
 user_router = APIRouter(prefix='/v1')
+
+define_action(
+    'users:ListUserDetails',
+    legacy=Legacy.ADMIN,
+    resource_type='user',
+    description='List users with roles, groups and usernames, and filter by role',
+)
+define_action(
+    'dashboards:AccessAllDashboards',
+    legacy=Legacy.ADMIN,
+    description='Every dashboard, with no row-level data filters',
+)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl='token')
 
@@ -101,6 +125,34 @@ def _password_reset_generic_response(response_formatter) -> JSONResponse:
     )
 
 
+PASSWORD_RESET_INVALID_MESSAGE = (
+    "Sorry, we couldn't verify your identity, or your password reset link "
+    'has expired. Please try again or request a new reset link.'
+)
+
+
+def _password_reset_invalid_response(response_formatter) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content=response_formatter.buildErrorResponse(PASSWORD_RESET_INVALID_MESSAGE),
+    )
+
+
+async def _deliver_password_reset_email(
+    email_sender, recipients: str, reset_url: str
+) -> None:
+    try:
+        email_response = await email_sender.send(
+            subject=PASSWORD_RESET_SUBJECT,
+            body_html=build_password_reset_email(reset_url),
+            recipients=recipients,
+        )
+        if not email_response:
+            logger.error('Error while sending password reset email')
+    except Exception as exc:
+        logger.error(f'Error while sending password reset email: {exc}')
+
+
 def _recaptcha_failure_response(
     response_formatter, error_message: Optional[str]
 ) -> JSONResponse:
@@ -112,37 +164,40 @@ def _recaptcha_failure_response(
     )
 
 
-@user_router.post('/users')
+@user_router.post(
+    '/users',
+    dependencies=[
+        Depends(
+            requires(
+                'users:CreateUser',
+                resource=from_path('user'),
+                legacy=Legacy.ADMIN,
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def create_user(
     new_user: NewUser,
-    request: Request,
     response_formatter: ResponseFormatterDep,
     user_repository: UserRepositoryDep,
     user_service: UserServiceDep,
     cache_manager: CacheManagerDep,
 ):
-    role_id, _, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
-
     # Groups can carry the admin role too, so admin status is decided over the
     # direct roles and the group roles together.
     assignment_role_ids = await user_service.resolve_assignment_role_ids(
         role_ids=new_user.role_id, group_ids=new_user.group_ids
     )
-    is_creating_admin = role_id in assignment_role_ids
+    is_creating_admin = await user_service.includes_admin_role(assignment_role_ids)
 
     existing_user = await user_repository.find_one(email=new_user.email)
     if existing_user:
         if existing_user.deleted:
             return await user_service.reactivate_user(
-                existing_user, new_user, role_id, response_formatter
+                existing_user, new_user, response_formatter
             )
         else:
             return JSONResponse(
@@ -190,7 +245,7 @@ async def create_user(
                         ),
                     )
 
-            hashed_password = hash_password(new_user.password)
+            hashed_password = await hash_password_async(new_user.password)
             user = User(
                 email=new_user.email,
                 username=new_user.username,
@@ -261,6 +316,9 @@ async def create_user(
                 ),
             )
 
+        except BlockingPoolBusyError:
+            await session.rollback()
+            raise
         except Exception as e:
             await session.rollback()
             logger.error(f'Error while creating user, {e}')
@@ -270,7 +328,20 @@ async def create_user(
             )
 
 
-@user_router.patch('/users')
+@user_router.patch(
+    '/users',
+    dependencies=[
+        Depends(
+            requires(
+                'users:UpdateUser',
+                resource=from_path('user'),
+                legacy=Legacy.ADMIN,
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def update_user(
     update_user: UpdateUser,
@@ -282,13 +353,6 @@ async def update_user(
     user_service: UserServiceDep,
 ):
     role_id, _, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
 
     target_user = await user_repository.find_one(id=update_user.user_id)
     if not target_user or target_user.deleted:
@@ -341,7 +405,7 @@ async def update_user(
         profile_updates['username'] = update_user.username
 
     if update_user.password is not None:
-        profile_updates['password'] = hash_password(update_user.password)
+        profile_updates['password'] = await hash_password_async(update_user.password)
     if update_user.first_name is not None:
         profile_updates['first_name'] = update_user.first_name
     if update_user.last_name is not None:
@@ -473,7 +537,20 @@ async def update_user(
     )
 
 
-@user_router.get('/users')
+@user_router.get(
+    '/users',
+    dependencies=[
+        Depends(
+            requires(
+                'users:ListUsers',
+                resource=from_path('user'),
+                legacy=Legacy.ADMIN_OR_FLAG(ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG),
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def get_all_user(
     request: Request,
@@ -496,16 +573,10 @@ async def get_all_user(
     nothing more — which is what the console needs to put a name to an id it
     already holds. Without the flag, non-admins are refused outright.
     """
-    # This is can_read_users' gate, inlined: the admin bit decides the payload
-    # shape here, not just access, and calling both would re-resolve the role.
-    role_id, _, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin and not is_feature_enabled(ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG):
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
+    # users:ListUsers (admins, or everyone while
+    # ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG is on) got the caller this far; the
+    # full directory entry, and filtering by role, take more.
+    is_admin = await is_allowed(request, 'users:ListUserDetails')
 
     # Refused rather than ignored: `?roles=admin` would partition the directory
     # by role and hand back exactly the membership the trimmed payload withholds,
@@ -652,7 +723,20 @@ def _admin_user_listing_query(roles: Optional[List[str]]):
     ).where(User.deleted.is_(False))
 
 
-@user_router.get('/users/{user_id}')
+@user_router.get(
+    '/users/{user_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'users:GetUser',
+                resource=from_path('user', 'user_id'),
+                legacy=Legacy.ADMIN_OR_FLAG(ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG),
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def get_user(
     request: Request,
@@ -675,12 +759,6 @@ async def get_user(
     clear it — there is no new invalidation to remember. Pass `force_fetch=1` to
     read through to the database.
     """
-    if not await can_read_users(request):
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
-
     # User.id is a uuid column, so a malformed id would otherwise reach the
     # database and come back as a 500 rather than a 400.
     if not is_valid_uuid(user_id):
@@ -718,7 +796,20 @@ async def get_user(
     )
 
 
-@user_router.get('/users/{user_id}/groups')
+@user_router.get(
+    '/users/{user_id}/groups',
+    dependencies=[
+        Depends(
+            requires(
+                'users:ListUserGroups',
+                resource=from_path('user', 'user_id'),
+                legacy=Legacy.ADMIN,
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def get_user_groups(
     request: Request,
@@ -731,14 +822,6 @@ async def get_user_groups(
     Returns an empty list for a user in no groups, which is a perfectly normal
     state -- group membership is optional.
     """
-    role_id, _, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
 
     if not is_valid_uuid(user_id):
         return JSONResponse(
@@ -780,7 +863,20 @@ async def get_user_groups(
     )
 
 
-@user_router.delete('/users')
+@user_router.delete(
+    '/users',
+    dependencies=[
+        Depends(
+            requires(
+                'users:DeleteUser',
+                resource=from_path('user'),
+                legacy=Legacy.ADMIN,
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def delete_user(
     request: Request,
@@ -791,13 +887,6 @@ async def delete_user(
     delete_id: str = Query(alias='id', min_length=1, max_length=100),
 ):
     role_id, user_id, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
 
     if not is_valid_uuid(delete_id):
         return JSONResponse(
@@ -846,10 +935,13 @@ async def delete_user(
     )
 
 
-@user_router.post('/user/send-reset-password-email')
+@user_router.post(
+    '/user/send-reset-password-email', dependencies=[Depends(public_route)]
+)
 @inject
 async def send_reset_url(
     payload: SendResetPasswordEmailRequest,
+    background_tasks: BackgroundTasks,
     user_repository: UserRepositoryDep,
     user_reset_cache: CommonCacheDep,
     response_formatter: ResponseFormatterDep,
@@ -865,10 +957,21 @@ async def send_reset_url(
     if not is_recaptcha_valid:
         return _recaptcha_failure_response(response_formatter, recaptcha_error)
 
+    email = normalize_email(payload.email)
     try:
+        # Rate-limit before the lookup so a 429 never depends on whether the
+        # account exists. Per-address only; the load balancer covers IP/volume.
+        if password_reset_rate_limited(user_reset_cache, config, email):
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content=response_formatter.buildErrorResponse(
+                    PASSWORD_RESET_GENERIC_MESSAGE
+                ),
+                headers={'Retry-After': str(password_reset_cooldown_seconds(config))},
+            )
+
         # checking if the user exists in the db
-        normalized_email = normalize_email(payload.email)
-        user_with_email = await user_repository.find_one(email=normalized_email)
+        user_with_email = await user_repository.find_one(email=email)
         if not user_with_email or user_with_email.deleted:
             logger.info('Password reset requested for an unknown or deleted account')
             return _password_reset_generic_response(response_formatter)
@@ -887,29 +990,36 @@ async def send_reset_url(
         # creating an jwt token for reseting the password
         random_digit = secrets.token_hex(16)
 
-        decoded_url = token_service.create_token(
-            payload={'code': random_digit},
+        decoded_url = await token_service.create_token_async(
+            payload={
+                'code': random_digit,
+                'purpose': PASSWORD_RESET_TOKEN_PURPOSE,
+            },
             is_temporary=True,
         )
 
-        # creating the user in the user_reset table
+        # A new request supersedes any earlier unused link for this user.
+        pointer_key = password_reset_latest_key(str(user_with_email.id))
+        previous_code = user_reset_cache.pop_str(pointer_key)
+        if previous_code:
+            user_reset_cache.remove(previous_code)
         user_reset_cache.add(random_digit, str(user_with_email.id), expiry=600)
+        user_reset_cache.add(pointer_key, random_digit, expiry=600)
 
         # generating the url
-        forget_url_link = f'{config["web"]["url"]}/reset-password?token={decoded_url}'
+        forget_url_link = (
+            f'{config["web"]["url"]}/reset-password?token={quote(decoded_url, safe="")}'
+        )
 
         # Sent from the primary email connection, so changing the platform
-        # sender is an admin action rather than a redeploy.
-        try:
-            email_response = await email_sender.send(
-                subject=PASSWORD_RESET_SUBJECT,
-                body_html=build_password_reset_email(forget_url_link),
-                recipients=normalized_email,
-            )
-            if not email_response:
-                logger.error('Error while sending password reset email')
-        except Exception as exc:
-            logger.error(f'Error while sending password reset email: {exc}')
+        # sender is an admin action rather than a redeploy. The send runs after
+        # the response so SMTP latency cannot distinguish a live address.
+        background_tasks.add_task(
+            _deliver_password_reset_email,
+            email_sender,
+            email,
+            forget_url_link,
+        )
 
         return _password_reset_generic_response(response_formatter)
     except Exception as exc:
@@ -917,7 +1027,7 @@ async def send_reset_url(
         return _password_reset_generic_response(response_formatter)
 
 
-@user_router.post('/user/reset-password')
+@user_router.post('/user/reset-password', dependencies=[Depends(public_route)])
 @inject
 async def reset_password(
     reset_user: ResetUser,
@@ -925,6 +1035,7 @@ async def reset_password(
     token_service: TokenServiceDep,
     user_reset_cache: CommonCacheDep,
     user_repository: UserRepositoryDep,
+    user_service: UserServiceDep,
     recaptcha_service: RecaptchaServiceDep,
 ):
     is_recaptcha_valid, recaptcha_error = await recaptcha_service.verify(
@@ -934,37 +1045,65 @@ async def reset_password(
         return _recaptcha_failure_response(response_formatter, recaptcha_error)
 
     try:
-        decoded_url = token_service.decode_token(reset_user.secret_token)
-        existing_user_id = user_reset_cache.get_str(decoded_url['code'])
-        if not existing_user_id:
-            return JSONResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                content=response_formatter.buildErrorResponse(
-                    "Sorry, we couldn't verify your identity, or your password reset link has expired. Please try again or request a new reset link."
-                ),
-            )
-        hashed_password = hash_password(reset_user.new_password)
-        await user_repository.find_one_and_update(
-            {'id': existing_user_id}, password=hashed_password
+        decoded = await token_service.decode_token_async(reset_user.secret_token)
+    except jwt.PyJWTError as exc:
+        logger.warning(f'Rejected password reset token: {exc}')
+        return _password_reset_invalid_response(response_formatter)
+
+    # Production verify failure returns {} rather than raising, and a token
+    # minted for another purpose must not be spendable here.
+    if not decoded or decoded.get('purpose') != PASSWORD_RESET_TOKEN_PURPOSE:
+        return _password_reset_invalid_response(response_formatter)
+    code = decoded.get('code')
+    if not code:
+        return _password_reset_invalid_response(response_formatter)
+
+    # Hash first: if the CPU pool is full this raises (503) before the code is
+    # burned, so the user can retry the same link. The token is signed and passed
+    # recaptcha by now, so this is not a cheap way to spend CPU.
+    hashed_password = await hash_password_async(reset_user.new_password)
+
+    # pop_str is GETDEL: two concurrent requests cannot both win the token.
+    # The token is burned before the write, so a failed update means
+    # requesting a fresh link — that is the price of a single-use guarantee.
+    existing_user_id = user_reset_cache.pop_str(code)
+    if not existing_user_id:
+        return _password_reset_invalid_response(response_formatter)
+
+    user = await user_repository.find_one(id=existing_user_id)
+    if not user or user.deleted:
+        return _password_reset_invalid_response(response_formatter)
+
+    updated_user = await user_repository.find_one_and_update(
+        {'id': existing_user_id}, password=hashed_password
+    )
+    if updated_user is None:
+        return _password_reset_invalid_response(response_formatter)
+
+    # Invalidate sessions before clearing the reset pointer. Auth trusts a
+    # session cache hit without a DB check, so a pointer-remove failure must
+    # not skip invalidation and leave existing sessions authorized.
+    await user_service.invalidate_user_sessions(str(existing_user_id))
+    try:
+        user_reset_cache.remove(password_reset_latest_key(str(existing_user_id)))
+    except Exception as exc:
+        logger.error(
+            f'Failed to clear password-reset pointer for user {existing_user_id}: {exc}'
         )
-        # removing the user from user reset table  after updating the password
-        user_reset_cache.remove(decoded_url['code'])
-        return JSONResponse(
-            status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse(
-                {'message': 'Your password has been updated successfully.'}
-            ),
-        )
-    except jwt.ExpiredSignatureError:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse(
-                'The password reset link has expired. Please request a new one.'
-            ),
-        )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=response_formatter.buildSuccessResponse(
+            {'message': 'Your password has been updated successfully.'}
+        ),
+    )
 
 
-@user_router.get('/whoami')
+@user_router.get(
+    '/whoami',
+    dependencies=[
+        Depends(requires('users:GetCurrentUser', legacy=Legacy.AUTHENTICATED))
+    ],
+)
 @inject
 async def get_resources(
     request: Request,
@@ -972,7 +1111,7 @@ async def get_resources(
     user_repository: UserRepositoryDep,
     user_service: UserServiceDep,
 ):
-    role_id, user_id, _ = get_current_user(request)
+    _, user_id, _ = get_current_user(request)
     user = await user_repository.find_one(id=user_id)
 
     if not user:
@@ -981,7 +1120,7 @@ async def get_resources(
             content=response_formatter.buildErrorResponse('User not found'),
         )
 
-    is_admin = await check_is_admin(role_id)
+    is_admin = await is_allowed(request, 'dashboards:AccessAllDashboards')
 
     # Console resources are the user's UI identity marker (e.g. admin_resource),
     # so they always stay role-based.
@@ -1023,7 +1162,20 @@ async def get_resources(
     )
 
 
-@user_router.patch('/users/{user_id}/unblock')
+@user_router.patch(
+    '/users/{user_id}/unblock',
+    dependencies=[
+        Depends(
+            requires(
+                'users:UnblockUser',
+                resource=from_path('user', 'user_id'),
+                legacy=Legacy.ADMIN,
+                deny_status=status.HTTP_401_UNAUTHORIZED,
+                deny_message='Access denied',
+            )
+        )
+    ],
+)
 @inject
 async def unblock_user(
     request: Request,
@@ -1031,15 +1183,6 @@ async def unblock_user(
     account_lockout_service: AccountLockoutServiceDep,
     user_id: str = Path(..., description='User id to unblock', max_length=100),
 ):
-    role_id, _, _ = get_current_user(request)
-    is_admin = await check_is_admin(role_id)
-
-    if not is_admin:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content=response_formatter.buildErrorResponse('Access denied'),
-        )
-
     if not is_valid_uuid(user_id):
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,

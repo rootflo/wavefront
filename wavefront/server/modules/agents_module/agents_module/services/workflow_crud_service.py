@@ -12,6 +12,7 @@ from db_repo_module.models.workflow_version import WorkflowVersion
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_cloud.exceptions import CloudStorageFileNotFoundError
+from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.log.logger import logger
 from agents_module.services.namespace_service import NamespaceService
 from agents_module.utils.workflow_utils import get_workflow_yaml_key
@@ -21,7 +22,17 @@ from agents_module.utils.cache_utils import (
     get_workflow_yaml_cache_key,
     get_workflows_list_cache_key,
 )
-from agents_module.utils.validation_utils import validate_agent_workflow_name
+from agents_module.models.yaml_validation_schemas import YamlValidationError
+from agents_module.utils.validation_utils import (
+    InvalidDefinitionError,
+    validate_agent_workflow_name,
+)
+from agents_module.utils.yaml_validation import (
+    format_validation_errors,
+    missing_tool_error,
+    parse_yaml_document,
+    validate_arium_document,
+)
 from agents_module.utils.version_reference_utils import (
     parse_versioned_reference,
     resolve_entity_current_version,
@@ -36,7 +47,6 @@ from flo_ai import AriumBuilder, Agent
 from agents_module.services.agent_crud_service import AgentCrudService
 from agents_module.services.agent_inference_service import AgentInferenceService
 from tools_module.registry.tool_loader import ToolLoader
-from tools_module.registry.function_node_registry import FUNCTION_NODE_REGISTRY
 
 
 class WorkflowCrudService:
@@ -137,11 +147,14 @@ class WorkflowCrudService:
                 agents_dict[agent_ref] = agent
                 logger.info(f'Successfully built agent for validation: {agent_ref}')
 
-            except Exception as e:
+            except ValueError as e:
                 logger.error(f'Error building referenced agent {agent_ref}: {str(e)}')
                 raise ValueError(
                     f'Failed to build referenced agent {agent_ref}: {str(e)}'
-                )
+                ) from e
+            except Exception:
+                logger.exception(f'Error building referenced agent {agent_ref}')
+                raise
 
         return agents_dict
 
@@ -196,9 +209,14 @@ class WorkflowCrudService:
 
                 agents_dict[agent_name] = agent
 
-            except Exception as e:
+            except ValueError as e:
                 logger.error(f'Error building inline agent {agent_name}: {str(e)}')
-                raise ValueError(f'Failed to build inline agent {agent_name}: {str(e)}')
+                raise ValueError(
+                    f'Failed to build inline agent {agent_name}: {str(e)}'
+                ) from e
+            except Exception:
+                logger.exception(f'Error building inline agent {agent_name}')
+                raise
 
         return agents_dict
 
@@ -258,42 +276,155 @@ class WorkflowCrudService:
                     f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
                 )
 
-        # Try YAML cache first
-        yaml_cache_key = get_workflow_yaml_cache_key(
-            namespace, workflow_name, resolved_version
-        )
-        cached_yaml = self.cache_manager.get_str(yaml_cache_key)
-
-        if cached_yaml:
-            logger.info(
-                f'Cache hit for workflow YAML - namespace: {namespace}, name: {workflow_name}, version: {resolved_version}'
-            )
-            return cached_yaml
-
-        # Fetch YAML from cloud storage
         yaml_key = get_workflow_yaml_key(namespace, workflow_name, resolved_version)
-        logger.info(f'Fetching workflow YAML from storage - key: {yaml_key}')
 
-        try:
-            yaml_bytes = self.cloud_storage_manager.read_file(
-                self.bucket_name, yaml_key
-            )
-            yaml_content = yaml_bytes.decode('utf-8')
+        async def load_yaml() -> str:
+            try:
+                yaml_bytes = await run_in_pool(
+                    Pool.STORAGE,
+                    self.cloud_storage_manager.read_file,
+                    self.bucket_name,
+                    yaml_key,
+                )
+            except CloudStorageFileNotFoundError:
+                logger.error(
+                    f'YAML not found in cloud storage for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
+                )
+                raise ValueError(
+                    f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
+                )
+            return yaml_bytes.decode('utf-8')
 
-            # Cache YAML
-            self.cache_manager.add(yaml_cache_key, yaml_content, expiry=self.cache_ttl)
-        except CloudStorageFileNotFoundError:
-            logger.error(
-                f'YAML not found in cloud storage for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
-            )
-            raise ValueError(
-                f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
-            )
+        yaml_content = await self.cache_manager.read_through(
+            get_workflow_yaml_cache_key(namespace, workflow_name, resolved_version),
+            load_yaml,
+            ttl=self.cache_ttl,
+        )
 
         logger.info(
             f'Successfully retrieved workflow YAML - namespace: {namespace}, name: {workflow_name}, version: {resolved_version}'
         )
         return yaml_content
+
+    async def _load_inlined_document(
+        self, yaml_content: str
+    ) -> Tuple[Optional[Dict[str, Any]], bool, List[YamlValidationError]]:
+        """
+        Parse workflow YAML and splice every subworkflow reference (at any nesting
+        depth) in as an inline arium, which is the shape the models and the
+        AriumBuilder validate.
+
+        Returns:
+            (document, inlined, errors). ``document`` is None when the YAML could
+            not be parsed or a reference could not be resolved (``errors`` says
+            why); ``inlined`` is True when a reference was spliced in, meaning the
+            YAML string no longer matches the document.
+        """
+        yaml_data, errors = parse_yaml_document(yaml_content)
+        if yaml_data is None:
+            return None, False, errors
+
+        arium_config = yaml_data.get('arium')
+        if not isinstance(arium_config, dict):
+            # Nothing to inline; the models report the missing or malformed arium
+            return yaml_data, False, []
+
+        try:
+            inlined_arium = await inline_subworkflow_references(
+                arium_config, self.get_workflow_yaml_from_bucket
+            )
+        except (ValueError, yaml.YAMLError) as e:
+            return (
+                None,
+                False,
+                [YamlValidationError(path='arium.ariums', message=str(e))],
+            )
+        except (AttributeError, TypeError):
+            # Malformed ariums entries; the models report them with a path
+            return yaml_data, False, []
+
+        if inlined_arium is arium_config:
+            return yaml_data, False, []
+        yaml_data['arium'] = inlined_arium
+        return yaml_data, True, []
+
+    async def _check_document(
+        self, yaml_data: Dict[str, Any]
+    ) -> List[YamlValidationError]:
+        """
+        Validate a parsed, reference-inlined workflow document statically: the
+        models, the graph rules, and that everything it names exists. Nothing is
+        built, so no LLM is created.
+        """
+        report = validate_arium_document(
+            yaml_data, function_names=self.tool_loader.function_node_registry
+        )
+        errors = list(report.errors)
+        if not report.schema_valid:
+            return errors
+
+        # Several nodes can point at one agent; look each reference up once
+        missing_agents: Dict[str, str] = {}
+        for agent_ref in report.agent_refs:
+            if agent_ref.reference not in missing_agents:
+                missing_agents[agent_ref.reference] = await self._find_agent_error(
+                    agent_ref.reference
+                )
+            if missing_agents[agent_ref.reference]:
+                errors.append(
+                    YamlValidationError(
+                        path=agent_ref.path,
+                        message=missing_agents[agent_ref.reference],
+                    )
+                )
+
+        if report.tool_refs:
+            tool_available = self.tool_loader.load_all_tools()
+            found_tools: Dict[str, bool] = {}
+            for tool_ref in report.tool_refs:
+                if tool_ref.name not in found_tools:
+                    found_tools[tool_ref.name] = bool(
+                        await self.agent_crud_service.resolve_tool(
+                            tool_ref.name, tool_available
+                        )
+                    )
+                if not found_tools[tool_ref.name]:
+                    errors.append(missing_tool_error(tool_ref))
+
+        return errors
+
+    async def _find_agent_error(self, agent_ref: str) -> str:
+        """Why a ``namespace/name[@version]`` agent reference cannot be resolved,
+        or an empty string when it can."""
+        namespace, rest = agent_ref.split('/', 1)
+        agent_name, version = parse_versioned_reference(rest)
+        try:
+            await self.agent_crud_service.get_agent_yaml_from_bucket(
+                agent_name, namespace, version=version
+            )
+        except ValueError as e:
+            return str(e)
+        return ''
+
+    async def validate_yaml(self, yaml_content: str) -> List[YamlValidationError]:
+        """
+        Validate workflow YAML without persisting or building anything.
+
+        Subworkflow and agent references are resolved against stored workflows and
+        agents, but no referenced agent is built and no LLM is created.
+
+        Args:
+            yaml_content: The YAML content to validate
+
+        Returns:
+            Every problem found, each with the path of the offending key; empty
+            when the YAML is valid. Unlike create/update this does not construct
+            the agents, so it cannot catch a failure that only happens there.
+        """
+        yaml_data, _, errors = await self._load_inlined_document(yaml_content)
+        if yaml_data is None:
+            return errors
+        return await self._check_document(yaml_data)
 
     async def _validate_yaml_content(
         self,
@@ -316,14 +447,16 @@ class WorkflowCrudService:
         """
         try:
             # Recursively inline subworkflow references at any nesting depth, then
-            # rebuild the YAML string the AriumBuilder validates.
-            yaml_data = yaml.safe_load(yaml_content) or {}
-            arium_config = yaml_data.get('arium', {}) or {}
-            inlined_arium = await inline_subworkflow_references(
-                arium_config, self.get_workflow_yaml_from_bucket
-            )
-            if inlined_arium is not arium_config:
-                yaml_data['arium'] = inlined_arium
+            # check the document statically before building anything.
+            yaml_data, inlined, errors = await self._load_inlined_document(yaml_content)
+            if yaml_data is not None:
+                errors = await self._check_document(yaml_data)
+            if errors:
+                raise ValueError(format_validation_errors(errors))
+
+            inlined_arium = yaml_data['arium']
+            if inlined:
+                # Rebuild the YAML string the AriumBuilder validates
                 yaml_content = yaml.dump(
                     yaml_data, default_flow_style=False, sort_keys=False
                 )
@@ -357,7 +490,7 @@ class WorkflowCrudService:
             arium_instance = AriumBuilder.from_yaml(
                 yaml_str=yaml_content,
                 agents=agents_dict,
-                function_registry=FUNCTION_NODE_REGISTRY,
+                function_registry=self.tool_loader.function_node_registry,
                 access_token=access_token,
                 app_key=app_key,
             ).build()
@@ -368,11 +501,23 @@ class WorkflowCrudService:
             logger.info(
                 f'YAML validation successful for namespace: {namespace}, workflow: {workflow_name}'
             )
-        except Exception as e:
+        except ValueError as e:
             logger.error(
                 f'YAML validation failed for namespace: {namespace}, workflow: {workflow_name}: {str(e)}'
             )
-            raise ValueError(f'Invalid workflow YAML configuration: {str(e)}')
+            raise InvalidDefinitionError(
+                f'Invalid workflow YAML configuration: {str(e)}'
+            ) from e
+        except BlockingPoolBusyError:
+            raise  # retryable overload: the app answers 503, not a 400
+        except Exception as e:
+            # Not a validation error: keep the details in the log, out of the response
+            logger.exception(
+                f'YAML validation failed unexpectedly for namespace: {namespace}, workflow: {workflow_name}'
+            )
+            raise InvalidDefinitionError(
+                'Invalid workflow YAML configuration: unknown reason'
+            ) from e
 
     async def create_workflow(
         self,
@@ -421,52 +566,59 @@ class WorkflowCrudService:
                 f'Workflow already exists with name: {name} in namespace: {namespace_dict["name"]}'
             )
 
-        # Create workflow identity row, then its first version row. These are two
-        # separate, non-atomic calls; if the second one fails, compensate by
-        # removing the identity row rather than leaving an orphaned workflow with
-        # zero versions that would permanently block this (name, namespace) pair.
-        workflow = await self.workflow_repository.create(
-            name=name, namespace=namespace_dict['name'], current_version=1
-        )
-        try:
-            await self.workflow_version_repository.create(
-                workflow_id=workflow.id, version=1, is_deleted=False
+        # Strict invalidation around the creation (lists, and any lookup of this
+        # name); the new workflow is cached by its first read, never written here.
+        async with self.cache_manager.invalidating(
+            get_workflows_list_cache_key(None),
+            get_workflows_list_cache_key(namespace),
+            get_workflow_current_version_cache_key(namespace, name),
+            get_workflow_yaml_cache_key(namespace, name, 1),
+        ):
+            # Create workflow identity row, then its first version row. These are two
+            # separate, non-atomic calls; if the second one fails, compensate by
+            # removing the identity row rather than leaving an orphaned workflow with
+            # zero versions that would permanently block this (name, namespace) pair.
+            workflow = await self.workflow_repository.create(
+                name=name, namespace=namespace_dict['name'], current_version=1
             )
-        except Exception:
-            logger.error(
-                f'Failed to create first version for workflow {workflow.id} - rolling back identity row'
-            )
-            await self.workflow_repository.delete_all(id=workflow.id)
-            raise
+            try:
+                await self.workflow_version_repository.create(
+                    workflow_id=workflow.id, version=1, is_deleted=False
+                )
+            except Exception:
+                logger.error(
+                    f'Failed to create first version for workflow {workflow.id} - rolling back identity row'
+                )
+                await self.workflow_repository.delete_all(id=workflow.id)
+                raise
 
-        # Upload YAML to cloud storage
-        yaml_key = get_workflow_yaml_key(namespace, name, 1)
-        yaml_bytes = yaml_content.encode('utf-8')
-        self.cloud_storage_manager.save_small_file(
-            file_content=yaml_bytes,
-            bucket_name=self.bucket_name,
-            key=yaml_key,
-            disable_cache=True,
-        )
+            # Upload YAML to cloud storage. If this fails (storage error, busy pool,
+            # cancelled request), roll back the identity and version rows (the FK
+            # cascade removes the version row), as agent create does, so a failed
+            # upload doesn't leave a YAML-less workflow blocking this name.
+            yaml_key = get_workflow_yaml_key(namespace, name, 1)
+            yaml_bytes = yaml_content.encode('utf-8')
+            try:
+                await run_in_pool(
+                    Pool.STORAGE,
+                    self.cloud_storage_manager.save_small_file,
+                    file_content=yaml_bytes,
+                    bucket_name=self.bucket_name,
+                    key=yaml_key,
+                    disable_cache=True,
+                )
+            except BaseException:
+                # Roll back, then re-raise: a busy pool still answers 503.
+                logger.error(
+                    f'Failed to upload YAML for new workflow {workflow.id} - rolling back identity and version rows'
+                )
+                await self.workflow_repository.delete_all(id=workflow.id)
+                raise
 
         # Build response with YAML content
         workflow_dict = workflow.to_dict()
         workflow_dict['version'] = 1
         workflow_dict['yaml_content'] = yaml_content
-
-        # Cache workflow metadata
-        workflow_cache_key = get_workflow_by_id_cache_key(workflow.id)
-        self.cache_manager.add(
-            workflow_cache_key, json.dumps(workflow.to_dict()), expiry=self.cache_ttl
-        )
-
-        # Cache YAML content
-        yaml_cache_key = get_workflow_yaml_cache_key(namespace, name, 1)
-        self.cache_manager.add(yaml_cache_key, yaml_content, expiry=self.cache_ttl)
-
-        # Invalidate list caches
-        self.cache_manager.remove(get_workflows_list_cache_key(None))
-        self.cache_manager.remove(get_workflows_list_cache_key(namespace))
 
         logger.info(
             f'Successfully created workflow - namespace: {namespace}, name: {name}'
@@ -490,27 +642,17 @@ class WorkflowCrudService:
         Raises:
             ValueError: If workflow not found
         """
-        # Try cache first
-        cache_key = get_workflow_by_id_cache_key(workflow_id)
-        cached_workflow = self.cache_manager.get_str(cache_key)
 
-        if cached_workflow:
-            logger.info(f'Cache hit for workflow ID: {workflow_id}')
-            workflow_dict = json.loads(cached_workflow)
-        else:
-            # Fetch from DB
-            logger.info(f'Fetching workflow from DB - ID: {workflow_id}')
+        async def load_workflow() -> Optional[str]:
             workflow = await self.workflow_repository.find_one(id=workflow_id)
+            return json.dumps(workflow.to_dict()) if workflow else None
 
-            if not workflow:
-                raise ValueError(f'Workflow not found with ID: {workflow_id}')
-
-            workflow_dict = workflow.to_dict()
-
-            # Cache workflow metadata
-            self.cache_manager.add(
-                cache_key, json.dumps(workflow_dict), expiry=self.cache_ttl
-            )
+        cached_workflow = await self.cache_manager.read_through(
+            get_workflow_by_id_cache_key(workflow_id), load_workflow, ttl=self.cache_ttl
+        )
+        if cached_workflow is None:
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
+        workflow_dict = json.loads(cached_workflow)
 
         resolved_version = (
             version if version is not None else workflow_dict['current_version']
@@ -526,32 +668,17 @@ class WorkflowCrudService:
                 )
 
         # Fetch YAML from cloud storage (with caching)
-        yaml_cache_key = get_workflow_yaml_cache_key(
+        yaml_key = get_workflow_yaml_key(
             workflow_dict['namespace'], workflow_dict['name'], resolved_version
         )
-        cached_yaml = self.cache_manager.get_str(yaml_cache_key)
 
-        if cached_yaml:
-            logger.info(
-                f'Cache hit for workflow YAML - namespace: {workflow_dict["namespace"]}, name: {workflow_dict["name"]}, version: {resolved_version}'
-            )
-            yaml_content = cached_yaml
-        else:
-            # Fetch YAML from cloud storage
-            yaml_key = get_workflow_yaml_key(
-                workflow_dict['namespace'], workflow_dict['name'], resolved_version
-            )
-            logger.info(f'Fetching workflow YAML from storage - key: {yaml_key}')
-
+        async def load_yaml() -> str:
             try:
-                yaml_bytes = self.cloud_storage_manager.read_file(
-                    self.bucket_name, yaml_key
-                )
-                yaml_content = yaml_bytes.decode('utf-8')
-
-                # Cache YAML
-                self.cache_manager.add(
-                    yaml_cache_key, yaml_content, expiry=self.cache_ttl
+                yaml_bytes = await run_in_pool(
+                    Pool.STORAGE,
+                    self.cloud_storage_manager.read_file,
+                    self.bucket_name,
+                    yaml_key,
                 )
             except CloudStorageFileNotFoundError:
                 logger.error(
@@ -560,6 +687,15 @@ class WorkflowCrudService:
                 raise ValueError(
                     f'Workflow YAML not found for workflow ID: {workflow_id}, version: {resolved_version}'
                 )
+            return yaml_bytes.decode('utf-8')
+
+        yaml_content = await self.cache_manager.read_through(
+            get_workflow_yaml_cache_key(
+                workflow_dict['namespace'], workflow_dict['name'], resolved_version
+            ),
+            load_yaml,
+            ttl=self.cache_ttl,
+        )
 
         # Add version/YAML to response
         workflow_dict['version'] = resolved_version
@@ -645,27 +781,43 @@ class WorkflowCrudService:
                 )
             write_version = target_version
 
-        # Write YAML to cloud storage at the resolved version's key
-        yaml_key = get_workflow_yaml_key(
-            workflow.namespace, workflow.name, write_version
-        )
-        yaml_bytes = yaml_content.encode('utf-8')
-        self.cloud_storage_manager.save_small_file(
-            file_content=yaml_bytes,
-            bucket_name=self.bucket_name,
-            key=yaml_key,
-            disable_cache=True,
-        )
-
-        # Invalidate caches
-        yaml_cache_key = get_workflow_yaml_cache_key(
-            workflow.namespace, workflow.name, write_version
-        )
-        self.cache_manager.remove(yaml_cache_key)
-
-        # Invalidate list caches
-        self.cache_manager.remove(get_workflows_list_cache_key(None))
-        self.cache_manager.remove(get_workflows_list_cache_key(workflow.namespace))
+        # Strict invalidation around the write: with Redis down this fails (503)
+        # before storage changes, and a read racing the edit can never put the
+        # old YAML back for this version. When branching, the new version row
+        # already exists, so it is rolled back on ANY failure before the upload
+        # lands: the strict pre-invalidation, a refused or failed upload, or a
+        # cancelled request. An in-place edit has no new row to remove.
+        uploaded = False
+        try:
+            async with self.cache_manager.invalidating(
+                get_workflow_yaml_cache_key(
+                    workflow.namespace, workflow.name, write_version
+                ),
+                get_workflows_list_cache_key(None),
+                get_workflows_list_cache_key(workflow.namespace),
+            ):
+                yaml_key = get_workflow_yaml_key(
+                    workflow.namespace, workflow.name, write_version
+                )
+                await run_in_pool(
+                    Pool.STORAGE,
+                    self.cloud_storage_manager.save_small_file,
+                    file_content=yaml_content.encode('utf-8'),
+                    bucket_name=self.bucket_name,
+                    key=yaml_key,
+                    disable_cache=True,
+                )
+                uploaded = True
+        except BaseException:
+            # Roll back, then re-raise: a busy pool or Redis outage still answers 503.
+            if create_new_version and not uploaded:
+                logger.error(
+                    f'Failed to write YAML for new version {write_version} of workflow {workflow_id} - rolling back the new version row'
+                )
+                await self.workflow_version_repository.delete_all(
+                    workflow_id=workflow.id, version=write_version
+                )
+            raise
 
         # Build response
         workflow_dict = workflow.to_dict()
@@ -703,36 +855,34 @@ class WorkflowCrudService:
             workflow_id=workflow.id, limit=100000
         )
 
-        # Delete from DB (cascades to workflow_versions)
-        await self.workflow_repository.delete_all(id=workflow_id)
+        cache_keys = [
+            get_workflow_by_id_cache_key(workflow_id),
+            get_workflow_current_version_cache_key(workflow.namespace, workflow.name),
+            get_workflows_list_cache_key(None),
+            get_workflows_list_cache_key(workflow.namespace),
+        ] + [
+            get_workflow_yaml_cache_key(workflow.namespace, workflow.name, v.version)
+            for v in versions
+        ]
+        async with self.cache_manager.invalidating(*cache_keys):
+            # Delete from DB (cascades to workflow_versions)
+            await self.workflow_repository.delete_all(id=workflow_id)
 
-        async def _delete_version_yaml(version: int) -> None:
-            yaml_key = get_workflow_yaml_key(workflow.namespace, workflow.name, version)
-            try:
-                await asyncio.to_thread(
-                    self.cloud_storage_manager.delete_file, self.bucket_name, yaml_key
+            async def _delete_version_yaml(version: int) -> None:
+                yaml_key = get_workflow_yaml_key(
+                    workflow.namespace, workflow.name, version
                 )
-            except Exception as e:
-                logger.error(f'Failed to delete YAML from cloud storage: {str(e)}')
-                # Continue - DB record is deleted
+                try:
+                    await asyncio.to_thread(
+                        self.cloud_storage_manager.delete_file,
+                        self.bucket_name,
+                        yaml_key,
+                    )
+                except Exception as e:
+                    logger.error(f'Failed to delete YAML from cloud storage: {str(e)}')
+                    # Continue - DB record is deleted
 
-            yaml_cache_key = get_workflow_yaml_cache_key(
-                workflow.namespace, workflow.name, version
-            )
-            self.cache_manager.remove(yaml_cache_key)
-
-        await asyncio.gather(*(_delete_version_yaml(v.version) for v in versions))
-
-        # Invalidate caches
-        workflow_cache_key = get_workflow_by_id_cache_key(workflow_id)
-        self.cache_manager.remove(workflow_cache_key)
-        self.cache_manager.remove(
-            get_workflow_current_version_cache_key(workflow.namespace, workflow.name)
-        )
-
-        # Invalidate list caches
-        self.cache_manager.remove(get_workflows_list_cache_key(None))
-        self.cache_manager.remove(get_workflows_list_cache_key(workflow.namespace))
+            await asyncio.gather(*(_delete_version_yaml(v.version) for v in versions))
 
         logger.info(f'Successfully deleted workflow - ID: {workflow_id}')
         return True
@@ -747,28 +897,21 @@ class WorkflowCrudService:
         Returns:
             List[dict]: List of workflows (without YAML content)
         """
-        # Try cache first
-        cache_key = get_workflows_list_cache_key(namespace)
-        cached_list = self.cache_manager.get_str(cache_key)
 
-        if cached_list:
-            logger.info(f'Cache hit for workflows list - namespace: {namespace}')
-            return json.loads(cached_list)
+        async def load() -> str:
+            if namespace:
+                workflows = await self.workflow_repository.find(namespace=namespace)
+            else:
+                workflows = await self.workflow_repository.find()
+            return json.dumps([workflow.to_dict() for workflow in workflows])
 
-        # Fetch from DB
-        logger.info(f'Fetching workflows list from DB - namespace: {namespace}')
-
-        if namespace:
-            workflows = await self.workflow_repository.find(namespace=namespace)
-        else:
-            workflows = await self.workflow_repository.find()
-
-        workflows_list = [workflow.to_dict() for workflow in workflows]
-
-        # Cache the result (shorter TTL for lists)
-        self.cache_manager.add(
-            cache_key, json.dumps(workflows_list), expiry=1800
-        )  # 30 min
+        workflows_list = json.loads(
+            await self.cache_manager.read_through(
+                get_workflows_list_cache_key(namespace),
+                load,
+                ttl=1800,  # 30 min
+            )
+        )
 
         logger.info(
             f'Successfully retrieved {len(workflows_list)} workflows - namespace: {namespace}'
@@ -803,16 +946,17 @@ class WorkflowCrudService:
                 f'Workflow {workflow_id} has no live version {version} to promote'
             )
 
-        updated_workflow = await self.workflow_repository.find_one_and_update(
-            {'id': workflow_id}, current_version=version, refresh=True
-        )
-
-        self.cache_manager.remove(get_workflow_by_id_cache_key(workflow_id))
-        self.cache_manager.remove(
-            get_workflow_current_version_cache_key(workflow.namespace, workflow.name)
-        )
-        self.cache_manager.remove(get_workflows_list_cache_key(None))
-        self.cache_manager.remove(get_workflows_list_cache_key(workflow.namespace))
+        # Strict: default reads resolve current_version through these keys, so
+        # an acknowledged promotion must be visible to them.
+        async with self.cache_manager.invalidating(
+            get_workflow_by_id_cache_key(workflow_id),
+            get_workflow_current_version_cache_key(workflow.namespace, workflow.name),
+            get_workflows_list_cache_key(None),
+            get_workflows_list_cache_key(workflow.namespace),
+        ):
+            updated_workflow = await self.workflow_repository.find_one_and_update(
+                {'id': workflow_id}, current_version=version, refresh=True
+            )
 
         logger.info(
             f'Successfully promoted workflow {workflow_id} to version {version}'
@@ -890,13 +1034,12 @@ class WorkflowCrudService:
                 f'Workflow {workflow_id} has no live version {version} to delete'
             )
 
-        await self.workflow_version_repository.find_one_and_update(
-            {'workflow_id': workflow.id, 'version': version}, is_deleted=True
-        )
-
-        self.cache_manager.remove(
+        async with self.cache_manager.invalidating(
             get_workflow_yaml_cache_key(workflow.namespace, workflow.name, version)
-        )
+        ):
+            await self.workflow_version_repository.find_one_and_update(
+                {'workflow_id': workflow.id, 'version': version}, is_deleted=True
+            )
 
         logger.info(f'Successfully deleted workflow {workflow_id} version {version}')
         return True

@@ -3,7 +3,7 @@
   <img src="./images/wavefront-icon.png" alt="Wavefront" width="300"/>
   </a>
 </p>
-<h2 align="center">Enterprise AI Middleware For Building Production Ready AI Applications</h1>
+<h2 align="center">Enterprise AI Middleware For Building Production Ready AI Applications</h2>
 <h3 align="center">Open source alternative to UnifyApps, LyzrAI, SuperAGI & AgentGPT</h3>
 <h4 align="center">Alternative to n8n, for building enterprise grade AI workflows</h4>
 
@@ -28,7 +28,7 @@
    •
     <a href="https://rootflo.ai" target="_blank">Website</a>
    •
-    <a href="https://flo-ai.rootflo.ai" target="_blank">Documentation</a>
+    <a href="https://wavefront.rootflo.ai" target="_blank">Documentation</a>
    •
     <a href="https://discord.gg/BPXsNwfuRU" target="_blank">Discord</a>
   </p>
@@ -45,17 +45,18 @@
 
 ## What is Wavefront ?
 
-Wavefront AI is an open-source middleware platform designed to:
-- Seamlessly connect to any API, database or file storage system
-- Connect to any LLM or SLM
-- Build AI-driven agents, workflows, and automations across enterprise by connecting to multiple data sources, knowledge bases, and services
-- Provide authentication, authorization, observability, monitoring & evaluation for all agents & workflows
+Wavefront AI is an open-source middleware platform for building production AI applications on enterprise data. It lets you:
+- Connect to databases, APIs and cloud storage, and query them with access control and audit logging
+- Use any LLM or SLM, hosted or self-hosted
+- Build agents, multi-agent workflows, chatbots and voice agents on top of that data, configured in YAML and versioned
+- Add authentication, role-based access control, observability and evaluation to all of them
 
 ## What people build with Wavefront ?
-- To build AI agents & workflows to audit, underwrite, supervise contact center, and automate business processes
-- To build knowledge bases & RAG ready applications for internal enterprise use
-- To build voice & conversational agents collections and sales use-cases
-- To build AI workflows to connect multiple data sources, knowledge bases, and services
+- AI agents and workflows that audit, underwrite, supervise contact centers and automate business processes
+- Knowledge bases and RAG applications for internal enterprise use
+- Voice agents for collections and sales, over inbound and outbound phone calls
+- Chatbots that give each user a persistent conversation with a configured model
+- Workflows that combine multiple data sources, knowledge bases and services
 
 
 <p align="center">
@@ -70,69 +71,150 @@ Wavefront AI is an open-source middleware platform designed to:
 
 ## ✨ Key Capabilities
 
-- **🔌 Unified API Layer**  
-  Standardized APIs for developing, deploying, and managing AI workflows & agents across multiple use cases and frameworks.
+- **🤖 Agents & Workflows**  
+  Define agents and multi-agent workflows in YAML, built on [flo-ai](flo_ai). Every save creates a new version, validated by building the agent or compiling the workflow, and you can promote or roll back versions. Workflows can reference saved agents, define agents inline, or embed other workflows. Run them synchronously with streamed events, or asynchronously on background workers.
 
-- **🔐 Enterprise-Grade Authentication & Authorization**  
-  Native integrations with Google Auth and Microsoft AD/Entra for seamless SSO and access controls for client applications
+- **💬 Chatbots & Sessions**  
+  Configure a chatbot as a system prompt bound to a model. Each user gets persistent chat sessions with stored history and streaming replies. Sessions keep a snapshot of the prompt they started with, so editing a chatbot never rewrites past conversations.
 
-- **🌐 Comprehensive Data Connectivity**  
-  Ingest data from OLAP/OLTP systems (BigQuery, Redshift), HDFS, cloud storage (S3, GCS), databases (PostgreSQL, MongoDB), and enterprise APIs (Salesforce, SAP).
+- **🔊 Voice Agents**  
+  Voice-to-voice agents for inbound and outbound phone calls, built on [Pipecat](https://github.com/pipecat-ai/pipecat). They support multiple languages, tool calls during a call, smart turn detection, and LLM-based evaluation after each call.
+  - Telephony: Twilio, Exotel, Smartflo
+  - Speech-to-text: Deepgram, AssemblyAI, Whisper, Google, Azure, Sarvam, ElevenLabs
+  - Text-to-speech: ElevenLabs, Deepgram, Cartesia, Azure, Google, AWS, Sarvam
 
-- **👥 Granular Role-Based Access Control**  
-  Fine-grained permissions for both AI agents and data sources, ensuring compliance and least-privilege access.
+- **🌐 Data Connectivity**  
+  Connect to BigQuery, Redshift, PostgreSQL and SQL Server as datasources, and to S3, Google Cloud Storage and Azure Blob Storage for files. Write through an OData-style API, and read with parameterised dynamic queries defined in YAML, with row-level data permissions. Writes and file transfers can be recorded in an [audit trail](https://wavefront.rootflo.ai/wavefront/audit-trail). API services connect any REST backend, with API key, Basic and Bearer authentication.
+
+- **⚙️ Functions & Configurations**  
+  Sandboxed JavaScript functions for the deterministic steps of a workflow (computing, comparing, deciding), and namespaced JSON configurations that workflows read at run time, so thresholds, rule tables and scoring models can change without a redeploy. See [Functions](https://wavefront.rootflo.ai/wavefront/functions) and [Configurations](https://wavefront.rootflo.ai/wavefront/configurations).
+
+- **🧠 Knowledge Bases & RAG**  
+  Upload documents to knowledge bases, with background ingestion and embedding. Retrieval combines vector (pgvector) and keyword search with reranking, and supports image search.
+
+- **🛠️ Tools & Triggers**  
+  Agents can use datasources, knowledge bases, API services, email and your own functions as tools. Triggers start an agent or workflow from external events, starting with Gmail.
 
 - **🤖 Open Source & Proprietary Model Support**  
-  Works seamlessly with open-source LLMs/SLMs, custom models, and proprietary AI services.
+  OpenAI, Azure OpenAI, Anthropic, Google Gemini, Groq, Ollama and vLLM, managed centrally as reusable model configurations. flo-ai also supports Vertex AI and AWS Bedrock.
+
+- **🔐 Authentication & Authorization**  
+  Email/password, Google OAuth, Microsoft OAuth (Entra) and Microsoft ADFS sign-in. Role-based access control with users, groups, roles and resources, plus account lockout and reCAPTCHA protection.
 
 - **📊 Observability, Monitoring & Evaluation**  
-  Built-in OpenTelemetry telemetry pushed to any APM backend — local Jaeger, Azure Application Insights, AWS X-Ray/CloudWatch, GCP Cloud Trace, or any OTLP-compatible vendor. Track agent performance, audit trails, and guardrail enforcement in real-time.
+  Built-in OpenTelemetry telemetry pushed to any APM backend — local Jaeger, Azure Application Insights, AWS X-Ray/CloudWatch, GCP Cloud Trace, or any OTLP-compatible vendor. See the [OpenTelemetry guide](OPENTELEMETRY_ARCHITECTURE_GUIDE.md).
 
-- **🤖 No Code Agent & Workflow Builder**
-  Built-in capabilities to build and customize AI agents, and AI Workflows, connecting Data Sources, Knowledge Bases, in minutes
+- **🖥️ Web Console**  
+  A web console for configuring agents, workflows, chatbots, voice agents, datasources, knowledge bases, triggers and model providers across all your applications.
 
-- **🔊 Voice & Conversational Agents**  
-  Integrated Voice-to-Voice Bots, ASR models, and agentic flows for contact center and conversational use cases.
+## Architecture
 
-- **🧠 Knowledge Bases & RAG Ready**  
-  Native support for Retrieval-Augmented Generation with MCP connectors and external knowledge bases.
+Each application runs as its own deployment, and a single console manages all of them.
 
-- **🎯 Modular AI Application Integration (Coming Soon)**  
-Deploy diverse AI agents for auditing, underwriting, contact center supervision, and business process automation without rebuilding infrastructure.
+```
+                ┌──────────────────────────────┐
+                │  floconsole                  │  manages apps, builders and access
+                └──────┬───────────────┬───────┘
+                       │               │
+          ┌────────────▼───┐     ┌─────▼──────────┐
+          │ floware (app A)│     │ floware (app B)│  one core server per application
+          └────────────────┘     └────────────────┘
+```
+
+| Service | Role |
+|---------|------|
+| **floconsole** | Creates and manages applications, their users and access, and proxies requests to each app's floware |
+| **floware** | The core server for one application: agents, workflows, chatbots, datasources, knowledge bases, tools, RBAC |
+| **call_processing** | The real-time voice runtime that handles phone calls for voice agents |
+| **Background jobs** | Celery workers for async agent and workflow runs, RAG ingestion, and scheduled workflow jobs |
+| **inference_app** | Hosts custom PyTorch models (experimental) |
+
+Because each application has its own floware, each gets its own database, storage and secrets.
 
 ## Quick Start
 
 **Option 1**: [Schedule a demo](https://calendly.com/meetings-rootflo/30min) and we help you build immediately. 
 
-**Option 2**: Self-host for maximum control and customization. Please find the self-hosting instructions in the [Wavefront Documentation](https://github.com/rootflo/wavefront/tree/develop/wavefront).
+**Option 2**: Self-host for maximum control and customization. Start with the [Docker setup guide](DOCKER_SETUP.md), then see [Architecture](https://wavefront.rootflo.ai/operations/architecture) and [Environment and configuration](https://wavefront.rootflo.ai/operations/environment) in the documentation.
 
+**Option 3**: Run Wavefront locally for development with the interactive scripts.
+
+### Local development setup
+
+[`wavefront/dev-start.sh`](wavefront/dev-start.sh) sets up and starts selected services on your machine. [`wavefront/dev-stop.sh`](wavefront/dev-stop.sh) stops them (running ones are pre-checked). Both are safe to re-run: services that are already running are left as they are on start.
+
+**Prerequisites**: Python 3.11+, [uv](https://docs.astral.sh/uv/), Docker (running), Node.js 20+, pnpm (`corepack enable`) and openssl. `dev-start.sh` checks for all of them first.
+
+```bash
+cd wavefront
+./dev-start.sh   # first-time setup + start selected services
+./dev-stop.sh    # stop selected services
+```
+
+`dev-start.sh`:
+1. Lets you choose which apps to start (floconsole, floware, web client, celery, RAG ingestion, inference, call processing).
+2. Creates each selected service's `.env` from its checked-in sample (`.env.example` / `.env.sample`). Existing `.env` files are kept by default; turn on **replace .env files** to recreate them (with a backup). Secrets such as `PASSTHROUGH_SECRET` are generated or synced across services.
+3. Starts Postgres (pgvector), Redis and [LocalStack](https://github.com/localstack/localstack) with `server/docker-compose.yml`. LocalStack provides S3, SQS and KMS locally, so no cloud account is needed.
+4. Creates the databases, the S3 bucket, the RAG ingestion queue and the KMS keys used to sign tokens.
+5. Installs the Python dependencies into `server/.venv` and the web client's dependencies (when selected).
+6. Starts each selected service in its own terminal window, and waits until it is healthy.
+
+| Service | URL | Reloads on code changes |
+|---------|-----|-------------------------|
+| Web client | http://localhost:5173 | Yes |
+| floconsole | http://localhost:8002 | Yes |
+| floware | http://localhost:8001 | Yes |
+| inference_app *(optional)* | http://localhost:8003 | Yes |
+| call_processing *(optional)* | http://localhost:8004 | Yes |
+| Celery worker *(optional)* | Redis queue | No, restart it |
+| RAG ingestion worker *(optional)* | LocalStack SQS queue | No, restart it |
+
+Optional services default to off in the checkbox. The inference app downloads its models (several GB) from Hugging Face on first run, and needs a Hugging Face token with access to the gated DINOv3 model. It runs on CPU on Linux and Apple Silicon Macs; with all three models loaded (CLIP, DINOv3 and BGE-M3) it needs roughly 4–5 GB of free memory. Intel Macs have no PyTorch build at the supported version (2.6 or later), so there it runs in mock mode: the same API returning synthetic embeddings, for integration testing, with no models to download. Set `INFERENCE_MOCK_MODELS=true` to use mock mode anywhere.
+
+When the script finishes:
+1. Open the web client at http://localhost:5173 and log in with the seed user from `server/apps/floconsole/floconsole/.env` (`CONSOLE_EMAIL` / `CONSOLE_PASSWORD`).
+2. Add floware as an app: **Apps → Create new app**, with App Name `localhost`, Deployment Type **Manual**, and `http://localhost:8001` as both the Public and Private URL. With `VITE_APP_ENV=local` in `client/.env`, you can tick “Create local app for development” to fill these in.
+3. Start building: follow the [Quickstart](https://wavefront.rootflo.ai/wavefront/quickstart) to create a model, an agent and a workflow, and run them from the console and the API.
+
+To stop services, run `./dev-stop.sh` (or close their terminal windows). To start again, re-run `./dev-start.sh`.
+
+
+## Documentation
+
+The full documentation is at **[wavefront.rootflo.ai](https://wavefront.rootflo.ai)**. Where to start:
+
+| If you want to… | Read |
+|---|---|
+| Understand the building blocks | [How Wavefront fits together](https://wavefront.rootflo.ai/wavefront/overview), [Concepts](https://wavefront.rootflo.ai/wavefront/concepts), [Tour of the Wavefront Console](https://wavefront.rootflo.ai/wavefront/console-tour) |
+| Build something in 15 minutes | [Quickstart](https://wavefront.rootflo.ai/wavefront/quickstart) |
+| Create agents | [LLM Repository](https://wavefront.rootflo.ai/wavefront/llm-configs), [Agents](https://wavefront.rootflo.ai/wavefront/agents), [Structured output](https://wavefront.rootflo.ai/wavefront/structured-output), [Tools](https://wavefront.rootflo.ai/wavefront/tools), [Images, documents and video](https://wavefront.rootflo.ai/wavefront/media) |
+| Build workflows | [Workflows](https://wavefront.rootflo.ai/wavefront/workflows), [How a workflow runs](https://wavefront.rootflo.ai/wavefront/workflow-execution-model), [Passing data between nodes](https://wavefront.rootflo.ai/wavefront/workflow-data-flow), [Sub-workflows](https://wavefront.rootflo.ai/wavefront/sub-workflows), [Routing and iteration](https://wavefront.rootflo.ai/wavefront/routing-and-iteration), [Function nodes](https://wavefront.rootflo.ai/wavefront/function-nodes), [Versions](https://wavefront.rootflo.ai/wavefront/versions) |
+| Work with data | [Datasources](https://wavefront.rootflo.ai/wavefront/datasources), [Dynamic queries](https://wavefront.rootflo.ai/wavefront/dynamic-queries), [File storage](https://wavefront.rootflo.ai/wavefront/file-storage), [Configurations](https://wavefront.rootflo.ai/wavefront/configurations), [Audit trail](https://wavefront.rootflo.ai/wavefront/audit-trail) |
+| Connect your application | [Running workflows](https://wavefront.rootflo.ai/wavefront/running-workflows), [Integrating an application](https://wavefront.rootflo.ai/wavefront/integrating-an-app), [Users and access](https://wavefront.rootflo.ai/wavefront/users-and-access), [Chatbots](https://wavefront.rootflo.ai/wavefront/chatbots), [Deploying from git](https://wavefront.rootflo.ai/wavefront/deploy-as-code) |
+| Follow an end-to-end example | Guides: [document verification](https://wavefront.rootflo.ai/guides/document-verification), [configurable rules and scoring](https://wavefront.rootflo.ai/guides/rules-and-scoring), [a chat assistant beside a record](https://wavefront.rootflo.ai/guides/record-chat-assistant), [a review dashboard](https://wavefront.rootflo.ai/guides/review-dashboard) |
+| Fix a problem | [Troubleshooting](https://wavefront.rootflo.ai/wavefront/troubleshooting) (including known issues), [Patterns and best practices](https://wavefront.rootflo.ai/wavefront/patterns) |
+| Run Wavefront | [Architecture](https://wavefront.rootflo.ai/operations/architecture), [Environment and configuration](https://wavefront.rootflo.ai/operations/environment), [Running several apps](https://wavefront.rootflo.ai/operations/multi-app), [Upgrades](https://wavefront.rootflo.ai/operations/upgrades) |
+| Use the FloAI engine directly | [FloAI documentation](https://wavefront.rootflo.ai/flo-ai) |
+
+The documentation source lives in [`documentation/`](documentation); run `mint dev` there to preview it locally.
 
 ## Platform Components
-
-As part of the project, we are building the following components
 
 | Component | Description |
 |---------|-------------|
 | **flo-ai** | [FloAI](https://github.com/rootflo/flo-ai/tree/develop/flo_ai) library for Agent Building & A2A Orchestration. Detailed documentation is available [here](https://wavefront.rootflo.ai/flo-ai). |
-| **wavefront-server** | Core Middleware Service, which connects everything and orchestrates the flows. Detailed documentation is available [here](https://github.com/rootflo/wavefront/tree/develop/wavefront). |
-| **wavefront-client** | Unified frontend for configuring agents, workflows, AI models, Guardrails developer-friendly, RBAC etc. Details [here](https://github.com/rootflo/wavefront/tree/develop/wavefront). |
-| **wavefront-cli** | for configuring through cli, for full developer-friendly control (**Coming Soon**) |
+| **wavefront-server** | The backend services: floconsole, floware, call processing and background workers. See [Architecture](https://wavefront.rootflo.ai/operations/architecture). |
+| **wavefront-client** | The Wavefront Console, for configuring agents, workflows, chatbots, voice agents, models, datasources and RBAC. See the [console tour](https://wavefront.rootflo.ai/wavefront/console-tour). |
+| **wavefront-cli** | For configuring through the command line, for full developer control (**Coming Soon**) |
 
-## Release Timeline
-
-| Quarter | Milestone | Features |
-|---------|-----------|----------|
-| **Nov 2025** | Public README.md | Publish readme and take in community feedback |
-| **Dec 2025** | Open-source Beta Release | Beta with basic features |
-| **Q1 2026** | GA Release | Advanced RBAC, More Data source Integrations|
-| **Q1 2026** | Rootflo Wavefront Cloud | Multi-tenant Cloud offering |
+## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for detailed feature plans and contribution opportunities.
 
 > [!WARNING]
 > 
 > - This project is under active development and APIs may change without notice. Please checkout the [platform docs](https://wavefront.rootflo.ai) for the latest information.
-> - The platform is not in the GA state, and there are unimplemented feature. Checkout [ROADMAP.md](../ROADMAP.md) for the list of features, and whats missing.
+> - The platform is not in the GA state, and there are unimplemented features. Checkout [ROADMAP.md](ROADMAP.md) for the list of features, and what's missing.
 
 ## ⭐ Show Your Support
 

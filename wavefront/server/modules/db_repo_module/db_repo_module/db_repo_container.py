@@ -1,11 +1,12 @@
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.cache.redis_settings import RedisSettings
 from db_repo_module.database.connection import DatabaseClient
 from db_repo_module.database.connection import DatabaseConfig
 from db_repo_module.models.auth_secrets import AuthSecrets
 from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.email_connection import EmailConnection
 from db_repo_module.models.oauth_app import OAuthApp
-from db_repo_module.models.kb_inferences import KnowledgeBaseInferences
+from db_repo_module.models.secret import Secret
 from db_repo_module.models.knowledge_base_documents import KnowledgeBaseDocuments
 from db_repo_module.models.knowledge_base_embeddings import KnowledgeBaseEmbeddings
 from db_repo_module.models.knowledge_bases import KnowledgeBase
@@ -23,8 +24,6 @@ from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
 from db_repo_module.models.config import Config
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
 from db_repo_module.models.model_schema import ModelSchema
-from db_repo_module.models.workflow_pipeline import WorkflowPipeline
-from db_repo_module.models.workflow_runs import WorkflowRuns
 from db_repo_module.models.scheduled_job import ScheduledJob
 from db_repo_module.models.scheduled_job_execution import ScheduledJobExecution
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
@@ -50,7 +49,7 @@ from dependency_injector import providers
 
 
 class DatabaseModuleContainer(containers.DeclarativeContainer):
-    config = providers.Configuration(ini_files=['config.ini'])
+    config = providers.Configuration()
 
     db_config = providers.Factory(
         DatabaseConfig,
@@ -67,6 +66,28 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
 
     db_client = providers.Singleton(DatabaseClient, db_config=db_config)
 
+    # Same database, separate pool. RAG ingestion writes (bulk embedding
+    # inserts with HNSW index maintenance) can run long under load; on the
+    # shared pool that starves everything else -- including logins, which
+    # touch a completely unrelated table but wait on the same connection
+    # slots. Isolating it here means ingestion can only exhaust its own pool.
+    ingestion_db_config = providers.Factory(
+        DatabaseConfig,
+        username=config.database.username,
+        password=config.database.password,
+        host=config.database.host,
+        port=config.database.port,
+        db_name=config.database.db_name,
+        pool_size=config.database.ingestion_pool_size,
+        max_overflow=config.database.ingestion_max_overflow,
+        pool_timeout=config.database.ingestion_pool_timeout,
+        pool_recycle=config.database.ingestion_pool_recycle,
+    )
+
+    ingestion_db_client = providers.Singleton(
+        DatabaseClient, db_config=ingestion_db_config
+    )
+
     oauth_app_repository = providers.Singleton(
         SQLAlchemyRepository[OAuthApp],
         model=OAuthApp,
@@ -76,6 +97,12 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
     email_connection_repository = providers.Singleton(
         SQLAlchemyRepository[EmailConnection],
         model=EmailConnection,
+        db_client=db_client,
+    )
+
+    secret_repository = providers.Singleton(
+        SQLAlchemyRepository[Secret],
+        model=Secret,
         db_client=db_client,
     )
 
@@ -111,8 +138,28 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
         db_client=db_client,
     )
 
+    redis_settings = providers.Factory(
+        RedisSettings,
+        host=config.redis.host,
+        port=config.redis.port,
+        protocol=config.redis.protocol,
+        password=config.redis.password,
+        db=config.redis.db,
+        pool_size=config.redis.pool_size,
+        pool_timeout=config.redis.pool_timeout,
+        socket_timeout=config.redis.socket_timeout,
+        connection_timeout=config.redis.connection_timeout,
+        max_retries=config.redis.max_retries,
+        initial_backoff=config.redis.initial_backoff,
+        max_backoff=config.redis.max_backoff,
+        async_pool_size=config.redis.async_pool_size,
+        async_command_timeout=config.redis.async_command_timeout,
+    )
+
     cache_manager = providers.Singleton(
-        CacheManager, namespace=config.env_config.app_name
+        CacheManager,
+        namespace=config.env_config.app_name,
+        settings=redis_settings,
     )
 
     knowledge_base_repository = providers.Singleton(
@@ -130,12 +177,6 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
     knowledge_base_embeddings_repository = providers.Singleton(
         SQLAlchemyRepository[KnowledgeBaseEmbeddings],
         model=KnowledgeBaseEmbeddings,
-        db_client=db_client,
-    )
-
-    kb_inference_repository = providers.Singleton(
-        SQLAlchemyRepository[KnowledgeBaseInferences],
-        model=KnowledgeBaseInferences,
         db_client=db_client,
     )
 
@@ -190,18 +231,6 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
     sift_features_repository = providers.Singleton(
         SQLAlchemyRepository[SIFTFeatures],
         model=SIFTFeatures,
-        db_client=db_client,
-    )
-
-    workflow_pipeline_repository = providers.Singleton(
-        SQLAlchemyRepository[WorkflowPipeline],
-        model=WorkflowPipeline,
-        db_client=db_client,
-    )
-
-    workflow_runs_repository = providers.Singleton(
-        SQLAlchemyRepository[WorkflowRuns],
-        model=WorkflowRuns,
         db_client=db_client,
     )
 
@@ -265,11 +294,6 @@ class DatabaseModuleContainer(containers.DeclarativeContainer):
     scheduled_job_execution_repository = providers.Singleton(
         SQLAlchemyRepository[ScheduledJobExecution],
         model=ScheduledJobExecution,
-        db_client=db_client,
-    )
-    knowledge_base_inference_repository = providers.Singleton(
-        SQLAlchemyRepository[KnowledgeBaseInferences],
-        model=KnowledgeBaseInferences,
         db_client=db_client,
     )
 

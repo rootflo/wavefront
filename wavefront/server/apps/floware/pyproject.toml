@@ -8,21 +8,21 @@ authors = [
 requires-python = ">=3.11"
 
 dependencies = [
+    "authz-module",
     "auth-module",
     "common-module",
     "db-repo-module",
-    "gold-module",
+    "deprecated-api-module",
     "knowledge-base-module",
     "user-management-module",
     "plugins-module",
     "product-analysis-module",
     "agents-module",
-    "inference-module",
     "llm-inference-config-module",
+    "guardrails-module",
     "tools-module",
     "api-services-module",
     "voice-agents-module",
-    "triggers-module",
     "chatbots-module",
 
 
@@ -34,6 +34,7 @@ dependencies = [
     "pottery>=3.0.1,<4.0.0",
     "psycopg2-binary>=2.9.10,<3.0.0",
     "openpyxl>=3.1.5,<4.0.0",
+    "flo-lib",
 ]
 
 [dependency-groups]
@@ -42,23 +43,24 @@ dev = [
 ]
 
 [tool.uv.sources]
+authz-module = { workspace = true }
 flo-testing = { workspace = true }
 auth-module = { workspace = true }
 common-module = { workspace = true }
 db-repo-module = { workspace = true }
-gold-module = { workspace = true }
+deprecated-api-module = { workspace = true }
 knowledge-base-module = { workspace = true }
 user-management-module = { workspace = true }
 plugins-module = {workspace = true}
 product-analysis-module = {workspace = true }
 agents-module = {workspace = true}
-inference-module = {workspace = true}
 llm-inference-config-module = {workspace = true}
+guardrails-module = {workspace = true}
 tools-module = {workspace = true}
 api-services-module = {workspace = true}
 voice-agents-module = {workspace = true}
-triggers-module = {workspace = true}
 chatbots-module = {workspace = true}
+flo-lib = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

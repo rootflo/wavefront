@@ -1,5 +1,5 @@
-import { Button } from '@app/components/ui/button';
-import { Checkbox } from '@app/components/ui/checkbox';
+import { Button } from '@wavefront/ui/button';
+import { Checkbox } from '@wavefront/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -7,7 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@app/components/ui/dialog';
+} from '@wavefront/ui/dialog';
 import { useEffect, useMemo, useState } from 'react';
 
 const BulkDownloadDialog = <T,>({
@@ -74,7 +74,7 @@ const BulkDownloadDialog = <T,>({
         </DialogHeader>
 
         <div className="flex items-center justify-between">
-          <p className="text-sm text-gray-600">
+          <p className="frost-text-muted text-sm">
             {selectedIds.length} of {sortedItems.length} selected
           </p>
           <div className="flex gap-2">

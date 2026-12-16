@@ -1,10 +1,8 @@
+from authz_module import Legacy, from_path, requires
 from uuid import UUID
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
-from db_repo_module.models.notification_users import NotificationUser
-from db_repo_module.models.notifications import Notification
-from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from dependency_injector.wiring import inject
 from dependency_injector.wiring import Provide
 from fastapi import Depends
@@ -20,7 +18,14 @@ from floware.services.notification_service import NotificationService
 notification_router = APIRouter()
 
 
-@notification_router.get('/v1/notifications')
+@notification_router.get(
+    '/v1/notifications',
+    dependencies=[
+        Depends(
+            requires('notifications:ListNotifications', legacy=Legacy.AUTHENTICATED)
+        )
+    ],
+)
 @inject
 async def get_notifications(
     request: Request,
@@ -40,7 +45,7 @@ async def get_notifications(
     mutating datasource request, so the unbounded listing this replaced would
     have grown without limit.
     """
-    current_id = request.state.session.user_id
+    current_id = request.state.principal.id
     notification_res = await notification_service.fetch_notification(
         user_id=current_id, limit=limit, offset=offset, unseen_only=unseen_only
     )
@@ -77,19 +82,27 @@ async def get_notifications(
     )
 
 
-@notification_router.patch('/v1/notifications/{notification_id}')
+@notification_router.patch(
+    '/v1/notifications/{notification_id}',
+    dependencies=[
+        Depends(
+            requires(
+                'notifications:UpdateNotification',
+                resource=from_path('notification', 'notification_id'),
+                legacy=Legacy.AUTHENTICATED,
+            )
+        )
+    ],
+)
 @inject
 async def updateNotification(
     notification_id: str,
     request: Request,
+    notification_service: NotificationService = Depends(
+        Provide[ApplicationContainer.notification_service]
+    ),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
-    ),
-    notification_user_repository: SQLAlchemyRepository[NotificationUser] = Depends(
-        Provide[ApplicationContainer.notification_user_repository]
-    ),
-    notification_repository: SQLAlchemyRepository[Notification] = Depends(
-        Provide[ApplicationContainer.notification_repository]
     ),
 ):
     """Mark one notification seen for the calling user.
@@ -105,7 +118,7 @@ async def updateNotification(
     # pass a validity check but Postgres then rejects -- an unbalanced trailing
     # '}' from an unsubstituted URL template among them. Validating one string
     # and querying with another leaves exactly that gap, so the canonical form is
-    # what reaches the repository.
+    # what reaches the service.
     try:
         canonical_id = str(UUID(notification_id))
     except (ValueError, AttributeError, TypeError):
@@ -118,21 +131,16 @@ async def updateNotification(
             ),
         )
 
-    # notification_user.notification_id is a foreign key, so writing a marker for
-    # a notification that does not exist violates it and fails as a 500. Checked
-    # first so a stale or mistyped id is the 404 it should be.
-    if not await notification_repository.find_one(id=canonical_id):
+    updated = await notification_service.mark_seen(
+        notification_id=canonical_id, user_id=request.state.principal.id
+    )
+    if not updated:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content=response_formatter.buildErrorResponse(
                 f'Notification not found: {canonical_id}'
             ),
         )
-
-    current_id = request.state.session.user_id
-    await notification_user_repository.upsert(
-        {'notification_id': canonical_id, 'user_id': current_id}, seen=True
-    )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
