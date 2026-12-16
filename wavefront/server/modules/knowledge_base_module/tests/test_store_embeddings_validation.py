@@ -88,15 +88,24 @@ def bge_doc(kb_id, doc_id, chunks=1, dense_dim=TEXT_DIM, sparse=None):
     return doc
 
 
-def image_doc(kb_id, doc_id, chunks=1, clip_dim=CLIP_DIM, dino_dim=DINO_DIM, dino=True):
-    """An image document: CLIP (+ DINO) vectors per chunk."""
+def image_doc(
+    kb_id,
+    doc_id,
+    chunks=1,
+    clip_dim=CLIP_DIM,
+    dino_dim=DINO_DIM,
+    dino=True,
+    clip=True,
+):
+    """An image document: CLIP and/or DINO vectors per chunk."""
     doc = {
-        'embedding_vector': [[0.1] * clip_dim for _ in range(chunks)],
         'document_id': str(doc_id),
         'kb_id': str(kb_id),
         'chunk_text': ['image data'] * chunks,
         'chunk_index': [f'chunk_{i}' for i in range(chunks)],
     }
+    if clip:
+        doc['embedding_vector'] = [[0.1] * clip_dim for _ in range(chunks)]
     if dino:
         doc['embedding_vector_1'] = [[0.2] * dino_dim for _ in range(chunks)]
     return doc
@@ -275,6 +284,74 @@ async def test_invalid_image_documents_are_rejected(
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert 'vector size' in error(response)
+
+
+async def stored_image_rows(test_session, doc_id):
+    async with test_session() as session:
+        result = await session.execute(
+            select(
+                KnowledgeBaseEmbeddings.chunk_index,
+                KnowledgeBaseEmbeddings.embedding_vector,
+                KnowledgeBaseEmbeddings.embedding_vector_1,
+            )
+            .where(KnowledgeBaseEmbeddings.document_id == doc_id)
+            .order_by(KnowledgeBaseEmbeddings.chunk_index)
+        )
+        return result.all()
+
+
+@pytest.mark.asyncio
+async def test_dino_only_image_document_is_stored_without_clip(
+    seeded, test_client, auth_token, test_session
+):
+    # The inference service stops computing CLIP once INFERENCE_ENABLE_CLIP is
+    # off; the worker then sends embedding_vector_1 (DINO) alone.
+    kb_id = await create_kb(test_session, 'image')
+    doc_id = await create_doc(test_session, kb_id)
+
+    response = store(
+        test_client, auth_token, image_doc(kb_id, doc_id, chunks=2, clip=False)
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()['data']['rejected'] == []
+    rows = await stored_image_rows(test_session, doc_id)
+    assert [row.chunk_index for row in rows] == [0, 1]
+    for row in rows:
+        assert row.embedding_vector is None
+        assert row.embedding_vector_1 is not None
+
+
+@pytest.mark.asyncio
+async def test_dino_only_image_document_with_wrong_size_is_rejected(
+    seeded, test_client, auth_token, test_session
+):
+    kb_id = await create_kb(test_session, 'image')
+    doc_id = await create_doc(test_session, kb_id)
+
+    response = store(
+        test_client, auth_token, image_doc(kb_id, doc_id, clip=False, dino_dim=3)
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert 'vector size' in error(response)
+
+
+@pytest.mark.asyncio
+async def test_text_document_with_dino_vectors_is_rejected(
+    seeded, test_client, auth_token, test_session
+):
+    kb_id = await create_kb(test_session, 'text')
+    doc_id = await create_doc(test_session, kb_id)
+    doc = {
+        **bge_doc(kb_id, doc_id),
+        'embedding_vector_1': [[0.2] * DINO_DIM],
+    }
+
+    response = store(test_client, auth_token, doc)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert 'not both' in error(response)
 
 
 # --- text (BGE-M3) documents -------------------------------------------------

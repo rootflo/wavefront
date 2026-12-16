@@ -24,7 +24,8 @@ class ImageEmbeddingResult:
 
 
 class ImageEmbedding:
-    """Image embeddings via the inference service (CLIP + DINO)."""
+    """Image embeddings via the inference service (DINO, plus CLIP while the
+    service still computes it)."""
 
     def __init__(
         self,
@@ -91,7 +92,7 @@ class ImageEmbedding:
             return [ImageEmbeddingResult(error=err) for _ in chunk]
         return [
             ImageEmbeddingResult(embedding=self._to_embedding(clip, dino))
-            for clip, dino in zip(clips, dinos)
+            for clip, dino in zip(clips or [None] * len(dinos), dinos)
         ]
 
     def _embed_one(self, content: bytes) -> ImageEmbeddingResult:
@@ -113,43 +114,47 @@ class ImageEmbedding:
     def _parse_response(body: Any, expected_count: Optional[int]):
         """Pull the CLIP and DINO vectors out of a (batch) embedding response.
 
+        The response is a list of one-key entries, one per model, e.g.
+        ``[{"clip": ...}, {"dino": ...}]``. Entries are found by name, not by
+        position. DINO is required; CLIP is optional (the inference service
+        stops computing it once INFERENCE_ENABLE_CLIP is off), and is None
+        when absent.
+
         Returns (clip, dino): single vectors when expected_count is None, else
         lists of expected_count vectors.
         """
         embeddings = (
             body.get('data', {}).get('response') if isinstance(body, dict) else None
         )
-        if not isinstance(embeddings, list) or len(embeddings) < 2:
+        if not isinstance(embeddings, list) or not embeddings:
             raise ValueError(
-                f'Unexpected embedding response shape — expected list of at least 2 entries: {body!r}'
+                f'Unexpected embedding response shape — expected a non-empty list: {body!r}'
             )
 
-        clip_entry, dino_entry = embeddings[0], embeddings[1]
-        if not isinstance(clip_entry, dict) or 'clip' not in clip_entry:
-            raise ValueError(
-                f'Missing CLIP embedding in response entry: {clip_entry!r}'
-            )
-        if not isinstance(dino_entry, dict) or 'dino' not in dino_entry:
-            raise ValueError(
-                f'Missing DINO embedding in response entry: {dino_entry!r}'
-            )
+        vectors = {}
+        for entry in embeddings:
+            if isinstance(entry, dict):
+                vectors.update(entry)
+        if 'dino' not in vectors:
+            raise ValueError(f'Missing DINO embedding in response: {body!r}')
 
-        clip, dino = clip_entry['clip'], dino_entry['dino']
+        clip, dino = vectors.get('clip'), vectors['dino']
         if expected_count is not None and (
-            len(clip) != expected_count or len(dino) != expected_count
+            len(dino) != expected_count
+            or (clip is not None and len(clip) != expected_count)
         ):
             raise ValueError(
                 f'Expected {expected_count} embeddings per model, got '
-                f'{len(clip)} CLIP and {len(dino)} DINO'
+                f'{"no" if clip is None else len(clip)} CLIP and {len(dino)} DINO'
             )
         return clip, dino
 
     @staticmethod
     def _to_embedding(
-        clip: List[float], dino: List[float]
+        clip: Optional[List[float]], dino: List[float]
     ) -> KnowledgeBaseEmbeddingObject:
         return KnowledgeBaseEmbeddingObject(
-            embedding_vector=clip,
+            embedding_vector=clip or [],
             embedding_vector_1=dino,
             chunk_text='image data',
             chunk_index='chunk_0',

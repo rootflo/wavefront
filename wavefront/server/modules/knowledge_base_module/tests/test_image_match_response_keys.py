@@ -179,3 +179,90 @@ async def test_exact_match_thresholds_before_rounding(monkeypatch):
     )
 
     assert [row['primary_score'] for row in rows] == [0.88]
+
+
+async def test_dino_only_matches_score_every_field_with_dino():
+    # No CLIP vector (INFERENCE_ENABLE_CLIP off): DINO alone ranks results, and
+    # combined_score / similarity carry the DINO score instead of half of it.
+    best, other = uuid.uuid4(), uuid.uuid4()
+    retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=MagicMock())
+    retriever.image_retrieve_clip = AsyncMock()
+    retriever.image_retrieve_dino = AsyncMock(
+        return_value=[_row(other, similarity=0.71234), _row(best, similarity=0.9)]
+    )
+
+    results = await retriever.image_retrieve_dino_matches([0.2], uuid.uuid4(), None, '')
+    payloads = [dataclasses.asdict(match) for match in results]
+
+    assert [p['document_id'] for p in payloads] == [best, other]
+    for payload in payloads:
+        _assert_no_model_names(payload)
+        assert payload['secondary_score'] == 0
+        assert payload['combined_score'] == payload['primary_score']
+        assert payload['similarity'] == payload['primary_score']
+    assert payloads[1]['primary_score'] == 0.71
+    retriever.image_retrieve_clip.assert_not_called()
+    assert retriever.image_retrieve_dino.await_args.args[2] == 10  # default top_k
+
+
+class _FakeInferenceClient:
+    def __init__(self, embeddings):
+        self.embeddings = embeddings
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, json):
+        return httpx.Response(
+            200,
+            json={'data': {'response': self.embeddings}},
+            request=httpx.Request('POST', url),
+        )
+
+
+async def _retrieve_with_inference_response(monkeypatch, embeddings):
+    from knowledge_base_module.services import image_rag_retrieve
+
+    monkeypatch.setattr(
+        image_rag_retrieve.httpx,
+        'AsyncClient',
+        lambda *args, **kwargs: _FakeInferenceClient(embeddings),
+    )
+    retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=MagicMock())
+    retriever.image_retrieve_clip_dino_union = AsyncMock(return_value=['union'])
+    retriever.image_retrieve_dino_matches = AsyncMock(return_value=['dino-only'])
+    result = await retriever.retrieve_images(
+        'aW1hZ2U=', 'http://inference', uuid.uuid4(), 5, '', filter1='BR-1'
+    )
+    return retriever, result
+
+
+async def test_retrieve_images_uses_dino_alone_when_clip_is_absent(monkeypatch):
+    retriever, result = await _retrieve_with_inference_response(
+        monkeypatch, [{'dino': [0.2]}]
+    )
+
+    assert result == ['dino-only']
+    retriever.image_retrieve_clip_dino_union.assert_not_called()
+    kwargs = retriever.image_retrieve_dino_matches.await_args.kwargs
+    assert kwargs['filter1'] == 'BR-1'
+
+
+async def test_retrieve_images_keeps_the_union_while_clip_is_present(monkeypatch):
+    retriever, result = await _retrieve_with_inference_response(
+        monkeypatch, [{'clip': [0.1]}, {'dino': [0.2]}]
+    )
+
+    assert result == ['union']
+    retriever.image_retrieve_dino_matches.assert_not_called()
+
+
+async def test_retrieve_images_without_dino_returns_nothing(monkeypatch):
+    retriever, result = await _retrieve_with_inference_response(
+        monkeypatch, [{'clip': [0.1]}]
+    )
+
+    assert result == []

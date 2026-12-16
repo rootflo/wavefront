@@ -99,26 +99,29 @@ class ImageRagRetrieve:
         clip_embedding = next((e['clip'] for e in embedding if 'clip' in e), None)
         dino_embedding = next((e['dino'] for e in embedding if 'dino' in e), None)
 
+        filters = dict(
+            filter1=filter1,
+            filter2=filter2,
+            filter3=filter3,
+            filter4=filter4,
+            filter5=filter5,
+            filter6=filter6,
+            document_date_start=document_date_start,
+            document_date_end=document_date_end,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+        )
         if clip_embedding and dino_embedding:
             return await self.image_retrieve_clip_dino_union(
-                clip_embedding,
-                dino_embedding,
-                kb_id,
-                top_k,
-                query_filter,
-                filter1=filter1,
-                filter2=filter2,
-                filter3=filter3,
-                filter4=filter4,
-                filter5=filter5,
-                filter6=filter6,
-                document_date_start=document_date_start,
-                document_date_end=document_date_end,
-                created_at_start=created_at_start,
-                created_at_end=created_at_end,
+                clip_embedding, dino_embedding, kb_id, top_k, query_filter, **filters
             )
-        else:
-            return []
+        if dino_embedding:
+            # The inference service no longer computes CLIP
+            # (INFERENCE_ENABLE_CLIP off): search on DINO alone.
+            return await self.image_retrieve_dino_matches(
+                dino_embedding, kb_id, top_k, query_filter, **filters
+            )
+        return []
 
     async def exact_match_dino(
         self,
@@ -336,6 +339,71 @@ class ImageRagRetrieve:
             )
         except SQLAlchemyError as e:
             raise RuntimeError(f'Failed to execute the query for retrieval images: {e}')
+
+    async def image_retrieve_dino_matches(
+        self,
+        dino_embedding,
+        kb_id,
+        top_k,
+        query_filter,
+        filter1: Optional[str] = None,
+        filter2: Optional[str] = None,
+        filter3: Optional[str] = None,
+        filter4: Optional[str] = None,
+        filter5: Optional[str] = None,
+        filter6: Optional[str] = None,
+        document_date_start=None,
+        document_date_end=None,
+        created_at_start=None,
+        created_at_end=None,
+    ) -> list[ImageMatch]:
+        """
+        DINO-only nearest-neighbor search, in the same `ImageMatch` shape as
+        `image_retrieve_clip_dino_union`, for when there is no CLIP query
+        vector. Every score is the DINO similarity (`secondary_score` is 0):
+        `combined_score` and `similarity` are not halved by the CLIP/DINO
+        weighting, so callers that read them keep a 0-1 DINO score.
+        """
+        top_k = 10 if top_k is None else int(top_k)
+        rows = await self.image_retrieve_dino(
+            dino_embedding,
+            kb_id,
+            top_k,
+            query_filter,
+            filter1,
+            filter2,
+            filter3,
+            filter4,
+            filter5,
+            filter6,
+            document_date_start,
+            document_date_end,
+            created_at_start,
+            created_at_end,
+        )
+        results = []
+        for row in rows:
+            score = row.get('similarity', 0) or 0
+            results.append(
+                ImageMatch(
+                    document_id=row['document_id'],
+                    embedding_id=row.get('embedding_id'),
+                    file_path=row.get('file_path'),
+                    file_name=row.get('file_name'),
+                    knowledge_base_id=row.get('knowledge_base_id'),
+                    metadata_value=row.get('metadata_value'),
+                    primary_score=score,
+                    combined_score=score,
+                    similarity=score,
+                )
+            )
+        results.sort(key=lambda m: m.primary_score, reverse=True)
+        # Round only after sorting so ranking uses full-precision scores.
+        for match in results:
+            match.primary_score = _round_score(match.primary_score)
+            match.combined_score = _round_score(match.combined_score)
+            match.similarity = _round_score(match.similarity)
+        return results
 
     async def image_retrieve_clip_dino_union(
         self,

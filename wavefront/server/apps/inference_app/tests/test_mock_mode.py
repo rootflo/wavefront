@@ -178,6 +178,9 @@ def mock_app():
     with (
         container.config.models.mock_models.override('true'),
         container.rate_limiter.override(providers.Object(SlidingWindowRateLimiter([]))),
+        container.model_rate_limiter.override(
+            providers.Object(SlidingWindowRateLimiter([]))
+        ),
     ):
         with TestClient(server.app) as client:  # runs the lifespan
             yield client

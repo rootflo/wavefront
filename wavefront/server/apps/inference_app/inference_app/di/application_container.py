@@ -49,7 +49,21 @@ class ApplicationContainer(containers.DeclarativeContainer):
     # models.bge_m3_uri is set, unavailable (503) otherwise.
     text_embedding_provider = providers.Singleton(TextEmbeddingProvider)
 
+    # Front door: every embedding request, checked on the event loop before
+    # the request is read. A flood guard, set above the model limit so
+    # requests served from the embedding cache aren't throttled.
     rate_limiter = providers.Singleton(
+        SlidingWindowRateLimiter,
+        limits=providers.Callable(
+            _rate_limit_windows,
+            config.inference.front_rate_limit_requests_per_second,
+            config.inference.front_rate_limit_requests_per_minute,
+        ),
+    )
+
+    # Model limit: only requests that will run a model (image cache misses,
+    # every text request). These are the original rate_limit_* settings.
+    model_rate_limiter = providers.Singleton(
         SlidingWindowRateLimiter,
         limits=providers.Callable(
             _rate_limit_windows,

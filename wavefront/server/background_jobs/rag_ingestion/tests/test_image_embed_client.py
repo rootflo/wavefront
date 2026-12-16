@@ -248,3 +248,64 @@ def test_429_waits_for_retry_after_capped_at_60s(
     assert results[0].error is None
     # initial_delay is 0 in these tests, so any wait comes from Retry-After
     assert sleeps == [expected_wait]
+
+
+class DinoOnlyInferenceService(FakeInferenceService):
+    """Answers like the inference app with INFERENCE_ENABLE_CLIP off."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        response = super().__call__(request)
+        if response.status_code != 200:
+            return response
+        entries = json.loads(response.content)['data']['response']
+        dino_only = [entry for entry in entries if 'dino' in entry]
+        return httpx.Response(200, json={'data': {'response': dino_only}})
+
+
+def test_dino_only_responses_are_embedded_without_clip(make_client):
+    client = make_client(DinoOnlyInferenceService(), batch_size=2)
+
+    results = client.embed_images([b'a', b'bb', b'ccc'])
+
+    assert all(r.error is None for r in results)
+    assert [r.embedding.embedding_vector for r in results] == [[], [], []]
+    assert [r.embedding.embedding_vector_1 for r in results] == [
+        [-v for v in vector_for(c)] for c in (b'a', b'bb', b'ccc')
+    ]
+
+
+def test_dino_only_single_image_is_embedded(make_client):
+    client = make_client(DinoOnlyInferenceService())
+
+    embedding = client.embed_image(b'a')
+
+    assert embedding.embedding_vector == []
+    assert embedding.embedding_vector_1 == [-v for v in vector_for(b'a')]
+
+
+def test_response_entries_are_found_by_name_not_position():
+    body = {'data': {'response': [{'dino': [[2.0]]}, {'clip': [[1.0]]}]}}
+
+    clip, dino = ImageEmbedding._parse_response(body, expected_count=1)
+
+    assert (clip, dino) == ([[1.0]], [[2.0]])
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        {'data': {'response': []}},
+        {'data': {'response': [{'clip': [[1.0]]}]}},
+        {'unexpected': True},
+    ],
+)
+def test_responses_without_dino_are_rejected(body):
+    with pytest.raises(ValueError):
+        ImageEmbedding._parse_response(body, expected_count=1)
+
+
+def test_dino_count_mismatch_is_rejected():
+    body = {'data': {'response': [{'dino': [[2.0]]}]}}
+
+    with pytest.raises(ValueError, match='Expected 2 embeddings'):
+        ImageEmbedding._parse_response(body, expected_count=2)

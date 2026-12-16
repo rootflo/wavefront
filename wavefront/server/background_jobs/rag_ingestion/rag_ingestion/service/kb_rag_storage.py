@@ -364,7 +364,12 @@ class KBRagStorage:
                 'chunk_index': [chunk.chunk_index for chunk in data],
             }
             if embedding_obj.file_type == DocumentType.IMAGE:
-                payload['embedding_vector'] = [chunk.embedding_vector for chunk in data]
+                # CLIP (embedding_vector) is sent only when every chunk has
+                # one; without CLIP, floware stores the DINO vector alone.
+                if all(chunk.embedding_vector for chunk in data):
+                    payload['embedding_vector'] = [
+                        chunk.embedding_vector for chunk in data
+                    ]
                 payload['embedding_vector_1'] = [
                     chunk.embedding_vector_1 for chunk in data
                 ]

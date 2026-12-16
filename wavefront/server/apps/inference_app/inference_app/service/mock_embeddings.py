@@ -54,13 +54,18 @@ def _decode(image_content: bytes) -> Image.Image:
 
 
 class MockImageEmbedding:
-    """Same interface as ImageEmbedding (CLIP 512 + DINOv3 1024)."""
+    """Same interface as ImageEmbedding (DINOv3 1024, plus CLIP 512 unless
+    enable_clip is False)."""
+
+    def __init__(self, enable_clip: bool = True):
+        self.model_names = ['clip', 'dino'] if enable_clip else ['dino']
 
     def _vectors(self, image: Image.Image) -> Dict[str, List[float]]:
         pixels = image.tobytes() + repr(image.size).encode()
+        dims = {'clip': CLIP_DIM, 'dino': DINO_DIM}
         return {
-            'clip': _unit_vector(_stable_hash(b'clip', pixels), CLIP_DIM),
-            'dino': _unit_vector(_stable_hash(b'dino', pixels), DINO_DIM),
+            name: _unit_vector(_stable_hash(name.encode(), pixels), dims[name])
+            for name in self.model_names
         }
 
     def query_embed(self, image_content: bytes) -> List[Dict[str, List[float]]]:
@@ -69,7 +74,7 @@ class MockImageEmbedding:
         except Exception as e:
             raise ValueError(f'Failed to decode image: {e}') from e
         vectors = self._vectors(image)
-        return [{'clip': vectors['clip']}, {'dino': vectors['dino']}]
+        return [{name: vectors[name]} for name in self.model_names]
 
     def query_embed_batch(
         self, image_batch: List[bytes]
@@ -82,10 +87,7 @@ class MockImageEmbedding:
                 vectors.append(self._vectors(_decode(image_content)))
             except Exception as e:
                 raise ValueError(f'Failed to decode image at index {idx}: {e}') from e
-        return [
-            {'clip': [v['clip'] for v in vectors]},
-            {'dino': [v['dino'] for v in vectors]},
-        ]
+        return [{name: [v[name] for v in vectors]} for name in self.model_names]
 
 
 class MockTextEmbedding:
