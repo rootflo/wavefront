@@ -21,12 +21,10 @@ from celery_worker.tasks.helpers import (
 
 async def _run(task, payload: Dict) -> None:
     execution_id = payload['execution_id']
-    # Checked at worker startup (signals.check_result_cache), so this is the
-    # one cache every status event goes to, even when get_services() fails.
-    cache = get_result_cache()
     in_progress_published = False
 
     try:
+        cache = get_result_cache()
         publish_result(
             cache,
             execution_id,
@@ -105,10 +103,9 @@ async def _run(task, payload: Dict) -> None:
         error_msg = str(exc)
         logger.error(f'Workflow execution failed: {execution_id} — {error_msg}')
 
+        # Avoid another Redis retry cycle if setup or the first publish failed.
         if in_progress_published:
             publish_failure(cache, execution_id, error_msg)
-        # Otherwise Redis already failed the in_progress publish, after its
-        # retries; skip a second round so the worker slot frees up sooner.
         raise  # triggers Celery retry if MAX_RETRIES > 0
 
 

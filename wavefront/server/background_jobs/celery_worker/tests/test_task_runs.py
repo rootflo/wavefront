@@ -262,6 +262,25 @@ async def test_run_publishes_failed_when_services_setup_fails(task_module):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('task_module', [agent_task, workflow_task])
+async def test_cache_setup_failure_logs_execution_id_without_publishing(task_module):
+    execution_id = str(uuid4())
+    with (
+        patch.object(
+            task_module, 'get_result_cache', side_effect=ConnectionError('redis down')
+        ),
+        patch.object(task_module, 'publish_failure') as publish_failure,
+        patch.object(task_module.logger, 'error') as log_error,
+    ):
+        with pytest.raises(ConnectionError, match='redis down'):
+            await task_module._run(MagicMock(), {'execution_id': execution_id})
+
+    publish_failure.assert_not_called()
+    log_error.assert_called_once()
+    assert execution_id in log_error.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task_module', [agent_task, workflow_task])
 async def test_run_skips_failed_publish_when_in_progress_publish_fails(
     task_module,
 ):
