@@ -520,7 +520,7 @@ class ScheduledJobService:
             try:
                 SQLODataParser().prepare_odata_filter(spec.get('filter'))
             except ODataFilterError as exc:
-                raise ValueError(
+                raise ODataFilterError(
                     f'Invalid filter for query_id={spec["query_id"]}: {exc}'
                 ) from exc
         if job_type == JOB_TYPE_EMAIL_DYNAMIC_QUERY:
