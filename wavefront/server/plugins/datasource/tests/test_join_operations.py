@@ -6,6 +6,7 @@ Test script for join operations in the OData parser
 import pytest
 from datasource.odata_parser import (
     JoinBuilder,
+    ODataFilterError,
     ODataQueryParser,
     Lexer,
     SQLFilterParser,
@@ -246,8 +247,41 @@ class TestJoinBuilder:
         expected_sql = 'JOIN orders\n    ON customers.customer_id = orders.customer_id'
         assert join_sql == expected_sql
         assert table_aliases == ['orders']
-        assert where_clause == 'orders.id = @orders_id_'
+        assert where_clause == '(orders.id = @orders_id_)'
         assert filter_params == {'orders_id_': 'test'}
+
+    def test_build_joins_rejects_filter_with_trailing_tokens(self):
+        """A rejected join filter raises instead of being dropped"""
+        builder = JoinBuilder()
+        with pytest.raises(ODataFilterError, match='Unexpected token'):
+            builder.build_joins(
+                [{'name': 'orders', 'filters': ['id eq "test" junk']}],
+                ['customer_id'],
+                'customers',
+            )
+
+    def test_build_joins_filter_with_colon_placeholders(self):
+        """Postgres-style ':' placeholders are renamed along with the params"""
+        builder = JoinBuilder(':')
+        _, _, where_clause, filter_params = builder.build_joins(
+            [{'name': 'orders', 'filters': ["id eq 'a' $or id eq 'b'"]}],
+            ['customer_id'],
+            'customers',
+        )
+        assert where_clause == '(orders.id = :orders_id_ OR orders.id = :orders_id_1_)'
+        assert filter_params == {'orders_id_': 'a', 'orders_id_1_': 'b'}
+
+    def test_build_joins_qualifies_columns_inside_parentheses(self):
+        """Every column is qualified, not just the first token"""
+        builder = JoinBuilder()
+        _, _, where_clause, _ = builder.build_joins(
+            [{'name': 'orders', 'filters': ["(id eq 'a') $and status eq 'b'"]}],
+            ['customer_id'],
+            'customers',
+        )
+        assert where_clause == (
+            '((orders.id = @orders_id_) AND orders.status = @orders_status_)'
+        )
 
     def test_build_joins_with_multiple_filters(self):
         """Test building joins with multiple filters"""
@@ -270,7 +304,7 @@ class TestJoinBuilder:
         assert table_aliases == ['orders', 'payments']
         assert (
             where_clause
-            == 'orders.status = @orders_status_ AND payments.amount > @payments_amount_'
+            == '(orders.status = @orders_status_) AND (payments.amount > @payments_amount_)'
         )
         assert filter_params == {'orders_status_': 'active', 'payments_amount_': 100}
 
@@ -474,7 +508,7 @@ class TestSQLODataParserJoinOperations:
         expected_sql = 'JOIN orders\n    ON customers.customer_id = orders.customer_id'
         assert sql_expr == expected_sql
         assert table_aliases == ['orders']
-        assert where_clause == 'orders.id = @orders_id_'
+        assert where_clause == '(orders.id = @orders_id_)'
         assert filter_params == {'orders_id_': 'test'}
 
     def test_prepare_odata_joins_with_multiple_filters(self):
@@ -495,7 +529,7 @@ class TestSQLODataParserJoinOperations:
         assert table_aliases == ['orders', 'payments']
         assert (
             where_clause
-            == 'orders.status = @orders_status_ AND payments.amount > @payments_amount_'
+            == '(orders.status = @orders_status_) AND (payments.amount > @payments_amount_)'
         )
         assert filter_params == {'orders_status_': 'active', 'payments_amount_': 100}
 
@@ -515,7 +549,7 @@ class TestSQLODataParserJoinOperations:
         )
         assert sql_expr == expected_sql
         assert table_aliases == ['orders', 'payments']
-        assert where_clause == 'payments.status = @payments_status_'
+        assert where_clause == '(payments.status = @payments_status_)'
         assert filter_params == {'payments_status_': 'pending'}
 
 
@@ -604,10 +638,35 @@ class TestIntegrationJoinOperations:
         assert table_aliases == ['orders', 'payments']
         assert (
             where_clause
-            == 'orders.id = @orders_id_ AND payments.amount > @payments_amount_'
+            == '(orders.id = @orders_id_) AND (payments.amount > @payments_amount_)'
         )
         assert join_filter_params == {'orders_id_': 'test', 'payments_amount_': 100}
 
 
 if __name__ == '__main__':
     pytest.main([__file__])
+
+
+def test_fetch_data_keeps_an_or_filter_inside_the_join_filter():
+    """`a $or b` must not escape the AND with the join filter."""
+    from unittest.mock import MagicMock
+
+    from datasource import DatasourcePlugin
+    from datasource.dialect import PostgresSqlDialect
+
+    plugin = DatasourcePlugin.__new__(DatasourcePlugin)
+    plugin.datasource = MagicMock()
+    plugin.odata_parser = ODataQueryParser(
+        type='sql', dynamic_var_char=':', dialect=PostgresSqlDialect()
+    )
+
+    plugin.fetch_data(
+        'customers',
+        filter='id gt 0 $or id lt 0',
+        join="$expand=orders($filter=region eq 'north')&$join=customer_id",
+    )
+
+    where_clause = plugin.datasource.fetch_data.call_args.kwargs['where_clause']
+    assert where_clause == (
+        '(id > :id OR id < :id_1) AND (orders.region = :orders_region_)'
+    )

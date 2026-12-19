@@ -3,6 +3,7 @@ from typing import Annotated
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from datasource.odata_parser import ODataFilterError
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -60,13 +61,16 @@ async def create_scheduled_job(
         ResponseFormatter, Depends(Provide[CommonContainer.response_formatter])
     ],
 ):
-    job = await scheduled_job_service.create_job(
-        job_type=payload.job_type,
-        cron_expr=payload.cron_expr,
-        timezone_name=payload.timezone,
-        payload=payload.payload,
-        max_retries=payload.max_retries,
-    )
+    try:
+        job = await scheduled_job_service.create_job(
+            job_type=payload.job_type,
+            cron_expr=payload.cron_expr,
+            timezone_name=payload.timezone,
+            payload=payload.payload,
+            max_retries=payload.max_retries,
+        )
+    except ODataFilterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
@@ -188,14 +192,17 @@ async def update_scheduled_job(
         ResponseFormatter, Depends(Provide[CommonContainer.response_formatter])
     ] = None,
 ):
-    job = await scheduled_job_service.update_job(
-        job_id=job_id,
-        cron_expr=payload.cron_expr,
-        timezone_name=payload.timezone,
-        payload=payload.payload,
-        max_retries=payload.max_retries,
-        status=payload.status,
-    )
+    try:
+        job = await scheduled_job_service.update_job(
+            job_id=job_id,
+            cron_expr=payload.cron_expr,
+            timezone_name=payload.timezone,
+            payload=payload.payload,
+            max_retries=payload.max_retries,
+            status=payload.status,
+        )
+    except ODataFilterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not job:
         raise HTTPException(status_code=404, detail='Scheduled job not found')
 

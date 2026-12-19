@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -120,3 +120,58 @@ async def test_unresolvable_queries_fail_the_run_but_others_still_run():
     assert ran == ['ok', 'later']
     loaded = [call.args[0] for call in service._get_datasource_plugin.await_args_list]
     assert loaded.count('ds-1') == 1
+
+
+@pytest.mark.parametrize('operation', ['create', 'update'])
+async def test_malformed_filter_returns_400_before_saving(operation):
+    from fastapi import HTTPException
+    from floware.utils.scheduled_job_schema import (
+        CreateScheduledJobRequest,
+        UpdateScheduledJobRequest,
+    )
+
+    service, _ = _service({})
+    # Importing floware.di normally starts the entire application.
+    with patch.dict('sys.modules', {'floware.di.application_container': MagicMock()}):
+        from floware.controllers.scheduled_job_controller import (
+            create_scheduled_job,
+            update_scheduled_job,
+        )
+
+    repo = service.scheduled_job_repository = AsyncMock()
+    repo.find_one.return_value = MagicMock(job_type='scheduled_query')
+    payload = {
+        'datasource_id': 'ds-1',
+        'queries': [{'query_id': 'a', 'filter': "region eq 'north' junk"}],
+    }
+
+    with pytest.raises(HTTPException) as error:
+        if operation == 'create':
+            request = CreateScheduledJobRequest(
+                job_type='scheduled_query', cron_expr='0 0 * * *', payload=payload
+            )
+            await create_scheduled_job(MagicMock(), request, service, MagicMock())
+        else:
+            await update_scheduled_job(
+                MagicMock(),
+                'job-1',
+                UpdateScheduledJobRequest(payload=payload),
+                service,
+                MagicMock(),
+            )
+
+    assert error.value.status_code == 400
+    assert 'Invalid filter for query_id=a' in error.value.detail
+    repo.create.assert_not_awaited()
+    repo.find_one_and_update.assert_not_awaited()
+
+
+async def test_validate_payload_accepts_a_lowercase_and_filter():
+    service, _ = _service({})
+    payload = {
+        'datasource_id': 'ds-1',
+        'filter': "region eq 'north' and tier eq 'gold'",
+        'queries': [{'query_id': 'a'}],
+    }
+
+    await service._validate_payload('scheduled_query', payload)
