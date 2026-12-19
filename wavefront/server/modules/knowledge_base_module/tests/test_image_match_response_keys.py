@@ -10,6 +10,8 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import flo_lib.http as httpx
+import pytest
+from fastapi import HTTPException
 from knowledge_base_module.queries.generate_query import QueryGenerator
 from knowledge_base_module.services.image_rag_retrieve import ImageRagRetrieve
 
@@ -182,7 +184,7 @@ async def test_exact_match_thresholds_before_rounding(monkeypatch):
 
 
 async def test_dino_only_matches_score_every_field_with_dino():
-    # No CLIP vector (INFERENCE_ENABLE_CLIP off): DINO alone ranks results, and
+    # Searches use DINO only: DINO alone ranks results, and
     # combined_score / similarity carry the DINO score instead of half of it.
     best, other = uuid.uuid4(), uuid.uuid4()
     retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=MagicMock())
@@ -205,9 +207,21 @@ async def test_dino_only_matches_score_every_field_with_dino():
     assert retriever.image_retrieve_dino.await_args.args[2] == 10  # default top_k
 
 
+# --- what is asked of the inference service, and its errors -------------------
+
+
 class _FakeInferenceClient:
-    def __init__(self, embeddings):
-        self.embeddings = embeddings
+    """Records each request body; answers with ``status`` and ``body``, or
+    raises ``error``."""
+
+    def __init__(self, embeddings=None, status=200, body=None, error=None):
+        self.body = body if body is not None else {'data': {'response': embeddings}}
+        self.status = status
+        self.error = error
+        self.sent = []
+
+    def __call__(self, *args, **kwargs):
+        return self
 
     async def __aenter__(self):
         return self
@@ -216,53 +230,109 @@ class _FakeInferenceClient:
         return False
 
     async def post(self, url, json):
+        self.sent.append(json)
+        if self.error is not None:
+            raise self.error
         return httpx.Response(
-            200,
-            json={'data': {'response': self.embeddings}},
-            request=httpx.Request('POST', url),
+            self.status, json=self.body, request=httpx.Request('POST', url)
         )
 
 
-async def _retrieve_with_inference_response(monkeypatch, embeddings):
+def _install(monkeypatch, client):
     from knowledge_base_module.services import image_rag_retrieve
 
-    monkeypatch.setattr(
-        image_rag_retrieve.httpx,
-        'AsyncClient',
-        lambda *args, **kwargs: _FakeInferenceClient(embeddings),
-    )
-    retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=MagicMock())
+    monkeypatch.setattr(image_rag_retrieve.httpx, 'AsyncClient', client)
+    return client
+
+
+def _retriever():
+    repository = MagicMock()
+    repository.execute_query = AsyncMock(return_value=[])
+    retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=repository)
     retriever.image_retrieve_clip_dino_union = AsyncMock(return_value=['union'])
     retriever.image_retrieve_dino_matches = AsyncMock(return_value=['dino-only'])
-    result = await retriever.retrieve_images(
+    return retriever
+
+
+async def _retrieve(retriever):
+    return await retriever.retrieve_images(
         'aW1hZ2U=', 'http://inference', uuid.uuid4(), 5, '', filter1='BR-1'
     )
-    return retriever, result
 
 
-async def test_retrieve_images_uses_dino_alone_when_clip_is_absent(monkeypatch):
-    retriever, result = await _retrieve_with_inference_response(
-        monkeypatch, [{'dino': [0.2]}]
+async def _exact_match(retriever):
+    return await retriever.exact_match_dino(
+        'aW1hZ2U=', 'http://inference', uuid.uuid4(), None, None, None, 0.8
     )
+
+
+async def test_retrieve_images_searches_with_dino_only(monkeypatch):
+    client = _install(monkeypatch, _FakeInferenceClient([{'dino': [0.2]}]))
+    retriever = _retriever()
+
+    result = await _retrieve(retriever)
 
     assert result == ['dino-only']
+    assert client.sent[0]['models'] == ['dino']
     retriever.image_retrieve_clip_dino_union.assert_not_called()
-    kwargs = retriever.image_retrieve_dino_matches.await_args.kwargs
-    assert kwargs['filter1'] == 'BR-1'
+    call = retriever.image_retrieve_dino_matches.await_args
+    assert call.args[0] == [0.2]
+    assert call.kwargs['filter1'] == 'BR-1'
 
 
-async def test_retrieve_images_keeps_the_union_while_clip_is_present(monkeypatch):
-    retriever, result = await _retrieve_with_inference_response(
-        monkeypatch, [{'clip': [0.1]}, {'dino': [0.2]}]
-    )
+async def test_retrieve_images_ignores_a_clip_vector_in_the_reply(monkeypatch):
+    # An inference service from before per-request models ignores 'models'
+    # and returns CLIP too: the search still uses DINO alone.
+    _install(monkeypatch, _FakeInferenceClient([{'clip': [0.1]}, {'dino': [0.2]}]))
+    retriever = _retriever()
 
-    assert result == ['union']
-    retriever.image_retrieve_dino_matches.assert_not_called()
+    assert await _retrieve(retriever) == ['dino-only']
+    retriever.image_retrieve_clip_dino_union.assert_not_called()
 
 
-async def test_retrieve_images_without_dino_returns_nothing(monkeypatch):
-    retriever, result = await _retrieve_with_inference_response(
-        monkeypatch, [{'clip': [0.1]}]
-    )
+async def test_exact_match_asks_inference_for_dino_only(monkeypatch):
+    client = _install(monkeypatch, _FakeInferenceClient([{'dino': [0.2]}]))
 
-    assert result == []
+    await _exact_match(_retriever())
+
+    assert client.sent[0]['models'] == ['dino']
+
+
+@pytest.mark.parametrize('search', [_retrieve, _exact_match])
+async def test_reply_without_dino_is_a_400(monkeypatch, search):
+    _install(monkeypatch, _FakeInferenceClient([{'clip': [0.1]}]))
+
+    with pytest.raises(HTTPException) as raised:
+        await search(_retriever())
+
+    assert raised.value.status_code == 400
+    assert 'dino' in raised.value.detail
+
+
+@pytest.mark.parametrize('search', [_retrieve, _exact_match])
+@pytest.mark.parametrize(
+    'client, expected_status',
+    [
+        (
+            _FakeInferenceClient(
+                status=400,
+                body={'meta': {'status': 'failure', 'error': 'Failed to decode image'}},
+            ),
+            400,
+        ),
+        (_FakeInferenceClient(status=500, body={}), 502),
+        (_FakeInferenceClient(error=httpx.ConnectError('refused')), 503),
+    ],
+)
+async def test_inference_errors_are_raised_not_returned_as_no_results(
+    monkeypatch, search, client, expected_status
+):
+    # An empty result would read as "no match": wrong for a blacklist check.
+    _install(monkeypatch, client)
+
+    with pytest.raises(HTTPException) as raised:
+        await search(_retriever())
+
+    assert raised.value.status_code == expected_status
+    if expected_status == 400:
+        assert 'Failed to decode image' in raised.value.detail

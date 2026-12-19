@@ -7,6 +7,7 @@ import threading
 from typing import List, Dict, Any, Optional, Union
 from common_module.log.logger import logger
 from common_module.utils.image_formats import SUPPORTED_PILLOW_FORMATS
+from inference_app.service.model_ids import resolve_models
 
 
 class ImageEmbedding:
@@ -44,7 +45,7 @@ class ImageEmbedding:
                 'extractor': self._extract_clip_features,
             }
         else:
-            logger.info('CLIP disabled (models.enable_clip); serving DINO only')
+            logger.info('CLIP disabled (models.load_clip); serving DINO only')
 
         dino_path = str(Path(dino_model_dir))
         logger.info('Loading DINOv3 model from %s', dino_path)
@@ -78,7 +79,13 @@ class ImageEmbedding:
         return outputs.last_hidden_state[:, 0]
 
     @torch.inference_mode()
-    def query_embed(self, image_content: bytes) -> List[Dict[str, List[float]]]:
+    def query_embed(
+        self, image_content: bytes, models: Optional[List[str]] = None
+    ) -> List[Dict[str, List[float]]]:
+        """One entry per requested model (DINO only when models is None), in
+        the loaded order. Raises ModelNotLoadedError for a model that is not
+        loaded."""
+        names = resolve_models(models, self.model_names)
         try:
             image = Image.open(
                 io.BytesIO(image_content), formats=SUPPORTED_PILLOW_FORMATS
@@ -90,7 +97,8 @@ class ImageEmbedding:
         results = []
 
         with self._model_lock:
-            for name, embedder in self.embedders.items():
+            for name in names:
+                embedder = self.embedders[name]
                 inputs = embedder['processor'](images=image, return_tensors='pt')
 
                 inputs = {k: v.to(self.device) for k, v in inputs.items()}
@@ -108,17 +116,19 @@ class ImageEmbedding:
 
     @torch.inference_mode()
     def query_embed_batch(
-        self, image_batch: list[bytes]
+        self, image_batch: list[bytes], models: Optional[List[str]] = None
     ) -> List[Dict[str, List[List[float]]]]:
         """
         GPU batch embedding.
 
-        Returns one entry per loaded model (no "clip" entry when CLIP is off):
+        Returns one entry per requested model (DINO only when models is None;
+        a "clip" entry only when CLIP is requested):
           [
             {"clip": [embedding_for_image_0, ..., embedding_for_image_N]},
             {"dino": [embedding_for_image_0, ..., embedding_for_image_N]},
           ]
         """
+        names = resolve_models(models, self.model_names)
         if not image_batch:
             return []
 
@@ -142,7 +152,8 @@ class ImageEmbedding:
         results: List[Dict[str, List[List[float]]]] = []
 
         with self._model_lock:
-            for name, embedder in self.embedders.items():
+            for name in names:
+                embedder = self.embedders[name]
                 inputs = embedder['processor'](images=images, return_tensors='pt')
                 inputs = {k: v.to(self.device) for k, v in inputs.items()}
 

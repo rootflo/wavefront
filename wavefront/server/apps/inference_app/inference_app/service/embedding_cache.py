@@ -1,27 +1,29 @@
 """Image embedding cache, and the wrapper the image endpoints call.
 
 The same loan crop is sent here up to three times within minutes (blacklist
-search, repeat-pledge search, indexing). The cache keys each image's vectors
-on a hash of its bytes and the models loaded, so the model runs once per
-image and the later requests read the stored vectors.
+search, repeat-pledge search, indexing). The cache keys each vector on the
+model and a hash of the image bytes, one entry per model, so each model runs
+once per image: the searches ask for DINO only, and indexing (CLIP and DINO)
+then runs CLIP only.
 
 ``CachedImageEmbedding`` wraps the image model (real or mock):
 
-1. hash each image and read the cache; a request whose images are all cached
-   returns at once, without a model rate-limit slot or the model lock;
+1. hash each image and read the cache for every (image, model) pair the
+   request needs; a request fully answered by the cache returns at once,
+   without a model rate-limit slot or the model lock;
 2. otherwise refuse with a 429 at once if the model limit is full (a peek,
    which uses no slot), then take the compute lock and check the cache again
-   (another request may have just stored the same image); only if images are
-   still missing, take a model rate-limit slot, run the model on them, store
-   the new vectors, and return everything in request order. A request answered
-   by that second check uses no slot.
+   (another request may have just stored the same vectors); only if pairs
+   are still missing, take a model rate-limit slot, run the model on them,
+   store the new vectors, and return everything in request order. A request
+   answered by that second check uses no slot.
 
-The cache is optional (``[embedding_cache] enabled``) and fails open: a Redis
-error is treated as a miss and never fails a request, and after one, every
-request skips Redis for a while (``EmbeddingCache``'s circuit breaker), so an
-outage costs at most one timeout per pause, not one per request. With no
-cache the wrapper only applies the model rate limit, which is today's
-behaviour.
+The cache is optional (``[embedding_cache] enabled``; never used in mock
+mode, see models.setup) and fails open: a Redis error is treated as a miss
+and never fails a request, and after one, every request skips Redis for a
+while (``EmbeddingCache``'s circuit breaker), so an outage costs at most one
+timeout per pause, not one per request. With no cache the wrapper only
+applies the model rate limit.
 
 No torch import: mock mode uses this too.
 """
@@ -38,10 +40,12 @@ import numpy as np
 
 from common_module.log.logger import logger
 from inference_app.middleware.rate_limiter import SlidingWindowRateLimiter
-from inference_app.service.model_ids import model_key
+from inference_app.service.model_ids import model_id, resolve_models
 
 # One image's vectors, by model: {'dino': [...]} or {'clip': [...], 'dino': [...]}
 Vectors = Dict[str, List[float]]
+# (image index in the request, model name)
+Pair = Tuple[int, str]
 
 LOG_PREFIX = '[embedding_cache]'
 _HASH_LOG_CHARS = 12
@@ -121,8 +125,9 @@ class EmbeddingCache:
         self._in_outage = False
         self._lock = threading.Lock()
 
-    def key(self, models: str, digest: str) -> str:
-        return f'emb:{self.key_version}:{models}:{digest}'
+    def key(self, model: str, digest: str) -> str:
+        """One entry per image and model: ``emb:<version>:<model id>:<sha256>``."""
+        return f'emb:{self.key_version}:{model}:{digest}'
 
     def available(self) -> bool:
         """False while Redis is being skipped after a failure."""
@@ -202,7 +207,12 @@ def _remap_image_index(message: str, original_indexes: Sequence[int]) -> str:
 
 class CachedImageEmbedding:
     """The image model behind the embedding endpoints: same
-    ``query_embed`` / ``query_embed_batch`` interface and response shapes."""
+    ``query_embed`` / ``query_embed_batch`` interface and response shapes,
+    including the optional ``models`` argument (None = DINO only).
+
+    Vectors are cached per (image, model), so a request for DINO followed by
+    one for CLIP and DINO runs only CLIP the second time.
+    """
 
     def __init__(
         self,
@@ -214,77 +224,89 @@ class CachedImageEmbedding:
         self.cache = cache
         self.model_rate_limiter = model_rate_limiter
         self.model_names: List[str] = list(model.model_names)
-        self._models = model_key(self.model_names)
         # Serialises "check the cache again, then compute" so two requests
         # that missed on the same image don't both run the model.
         self._compute_lock = threading.Lock()
 
-    def query_embed(self, image_content: bytes) -> List[Dict[str, List[float]]]:
-        vectors = self._embed([image_content], batch=False)[0]
-        return [{name: vectors[name]} for name in self.model_names]
+    def query_embed(
+        self, image_content: bytes, models: Optional[List[str]] = None
+    ) -> List[Dict[str, List[float]]]:
+        names = resolve_models(models, self.model_names)
+        vectors = self._embed([image_content], names, batch=False)[0]
+        return [{name: vectors[name]} for name in names]
 
     def query_embed_batch(
-        self, image_batch: List[bytes]
+        self, image_batch: List[bytes], models: Optional[List[str]] = None
     ) -> List[Dict[str, List[List[float]]]]:
+        names = resolve_models(models, self.model_names)
         if not image_batch:
             return []
-        vectors = self._embed(image_batch, batch=True)
-        return [{name: [v[name] for v in vectors]} for name in self.model_names]
+        vectors = self._embed(image_batch, names, batch=True)
+        return [{name: [v[name] for v in vectors]} for name in names]
 
-    def _embed(self, images: List[bytes], batch: bool) -> List[Vectors]:
+    def _embed(
+        self, images: List[bytes], names: List[str], batch: bool
+    ) -> List[Vectors]:
         digests = [image_digest(image) for image in images]
-        keys = [self.cache.key(self._models, d) for d in digests] if self.cache else []
+        # (image index, model name) for every vector the request needs.
+        pairs = [(i, name) for i in range(len(images)) for name in names]
+        keys: Dict[Pair, str] = (
+            {(i, name): self.cache.key(model_id(name), digests[i]) for i, name in pairs}
+            if self.cache
+            else {}
+        )
         # False while Redis is being skipped after a failure: logged as
         # cache=skipped, so a skipped cache isn't mistaken for a miss.
         cache_consulted = bool(self.cache) and self.cache.available()
-        found = self._lookup(keys, len(images))
-        hits = sum(vectors is not None for vectors in found)
+        found: List[Vectors] = [{} for _ in images]
+        hits = self._fill_from_cache(found, pairs, keys)
         model_ms = 0
 
-        missing = [i for i, vectors in enumerate(found) if vectors is None]
+        missing = [(i, name) for i, name in pairs if name not in found[i]]
         if missing:
             # Refuse now if the model limit is already full, rather than
             # after waiting for the lock; but take the slot only below, once
             # the model is sure to run.
             self._check_model_slot()
             with self._compute_lock:
-                if self.cache:
-                    # Stored by another request while this one waited: no
-                    # model run, so no model slot either.
-                    for i, vectors in zip(
-                        missing, self._lookup([keys[i] for i in missing], len(missing))
-                    ):
-                        if vectors is not None:
-                            found[i] = vectors
-                            hits += 1
-                    missing = [i for i in missing if found[i] is None]
+                # Stored by another request while this one waited: no model
+                # run, so no model slot either.
+                hits += self._fill_from_cache(found, missing, keys)
+                missing = [(i, name) for i, name in missing if name not in found[i]]
                 if missing:
                     self._acquire_model_slot()
                     started = time.monotonic()
-                    computed = self._compute(
-                        [images[i] for i in missing], missing, batch
-                    )
+                    self._compute(images, missing, found, batch)
                     model_ms = round((time.monotonic() - started) * 1000)
-                    for i, vectors in zip(missing, computed):
-                        found[i] = vectors
                     if self.cache:
-                        self.cache.set_many([(keys[i], found[i]) for i in missing])
+                        self.cache.set_many(
+                            [
+                                (keys[(i, name)], {name: found[i][name]})
+                                for i, name in missing
+                            ]
+                        )
 
         if self.cache:
-            self._log(len(images), hits, model_ms, digests, cache_consulted)
-        return found  # type: ignore[return-value]
+            self._log(
+                len(images), names, hits, len(pairs), model_ms, digests, cache_consulted
+            )
+        return found
 
-    def _lookup(self, keys: Sequence[str], count: int) -> List[Optional[Vectors]]:
-        if not self.cache:
-            return [None] * count
-        found = self.cache.get_many(keys)
-        # An entry without every loaded model can't answer this request.
-        return [
-            vectors
-            if vectors is not None and all(n in vectors for n in self.model_names)
-            else None
-            for vectors in found
-        ]
+    def _fill_from_cache(
+        self, found: List[Vectors], pairs: Sequence[Pair], keys: Dict[Pair, str]
+    ) -> int:
+        """Read ``pairs`` from the cache into ``found``; returns the hits."""
+        if not self.cache or not pairs:
+            return 0
+        hits = 0
+        for (i, name), vectors in zip(
+            pairs, self.cache.get_many([keys[pair] for pair in pairs])
+        ):
+            # An entry without this model's vector can't answer for it.
+            if vectors is not None and name in vectors:
+                found[i][name] = vectors[name]
+                hits += 1
+        return hits
 
     def _check_model_slot(self) -> None:
         """Raise if the model limit is full now; uses no slot."""
@@ -303,37 +325,60 @@ class CachedImageEmbedding:
             raise ModelRateLimitedError(retry_after)
 
     def _compute(
-        self, images: List[bytes], original_indexes: List[int], batch: bool
-    ) -> List[Vectors]:
-        if not batch:
-            # A single-image request keeps the model's single-image path, so
-            # its vectors are exactly what that path returned before.
-            entries = self.model.query_embed(images[0])
-            return [{name: entry[name] for entry in entries for name in entry}]
-        try:
-            entries = self.model.query_embed_batch(images)
-        except ValueError as e:
-            raise ValueError(_remap_image_index(str(e), original_indexes)) from e
-        by_model = {name: entry[name] for entry in entries for name in entry}
-        return [
-            {name: by_model[name][position] for name in self.model_names}
-            for position in range(len(images))
-        ]
+        self,
+        images: List[bytes],
+        missing: List[Pair],
+        found: List[Vectors],
+        batch: bool,
+    ) -> None:
+        """Run the model on the missing (image, model) pairs and put the
+        vectors in ``found``. Images missing the same models go to the model
+        in one call (usually all of them: a full miss is one call, as
+        before), in request order."""
+        needed: Dict[int, List[str]] = {}
+        for i, name in missing:
+            needed.setdefault(i, []).append(name)
+        groups: Dict[Tuple[str, ...], List[int]] = {}
+        for i, names in needed.items():
+            groups.setdefault(tuple(names), []).append(i)
+
+        for names, indexes in groups.items():
+            if not batch:
+                # A single-image request keeps the model's single-image path,
+                # so its vectors are exactly what that path returns.
+                entries = self.model.query_embed(images[indexes[0]], models=list(names))
+                for entry in entries:
+                    found[indexes[0]].update(entry)
+                continue
+            try:
+                entries = self.model.query_embed_batch(
+                    [images[i] for i in indexes], models=list(names)
+                )
+            except ValueError as e:
+                raise ValueError(_remap_image_index(str(e), indexes)) from e
+            for entry in entries:
+                for name, vectors in entry.items():
+                    for i, vector in zip(indexes, vectors):
+                        found[i][name] = vector
 
     @staticmethod
     def _log(
         images: int,
+        names: List[str],
         hits: int,
+        lookups: int,
         model_ms: int,
         digests: List[str],
         cache_consulted: bool = True,
     ) -> None:
+        """One line per request. hits counts (image, model) pairs found in
+        the cache, out of images x models."""
         if not cache_consulted:
             state = 'skipped'
         else:
-            state = 'hit' if hits == images else 'miss' if hits == 0 else 'partial'
+            state = 'hit' if hits == lookups else 'miss' if hits == 0 else 'partial'
         hashes = ','.join(d[:_HASH_LOG_CHARS] for d in digests)
         logger.info(
-            f'{LOG_PREFIX} cache={state} images={images} hits={hits} '
-            f'model_ms={model_ms} hashes={hashes}'
+            f'{LOG_PREFIX} cache={state} images={images} models={",".join(names)} '
+            f'hits={hits}/{lookups} model_ms={model_ms} hashes={hashes}'
         )

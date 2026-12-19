@@ -26,9 +26,14 @@ def _storage_account_url(config: dict) -> str | None:
     return (config.get('storage') or {}).get('account_url') or None
 
 
-def clip_enabled(config: dict) -> bool:
-    """``models.enable_clip``; CLIP stays on unless it is set to false."""
-    return _is_true((config.get('models') or {}).get('enable_clip', 'true'))
+def clip_loaded(config: dict) -> bool:
+    """``models.load_clip``; CLIP stays on unless it is set to false."""
+    return _is_true((config.get('models') or {}).get('load_clip', 'true'))
+
+
+def cache_enabled(config: dict) -> bool:
+    """``embedding_cache.enabled``; off unless set to true."""
+    return _is_true((config.get('embedding_cache') or {}).get('enabled', 'false'))
 
 
 def build_embedding_cache(config: dict) -> Optional[EmbeddingCache]:
@@ -36,7 +41,7 @@ def build_embedding_cache(config: dict) -> Optional[EmbeddingCache]:
     reached at startup. The service then embeds every image, as it did before
     the cache: a cache problem never stops it from serving."""
     cache_config = config.get('embedding_cache') or {}
-    if not _is_true(cache_config.get('enabled', 'false')):
+    if not cache_enabled(config):
         logger.info('Embedding cache disabled (embedding_cache.enabled)')
         return None
     try:
@@ -68,7 +73,7 @@ def build_embedding_cache(config: dict) -> Optional[EmbeddingCache]:
         )
         return None
     ttl_seconds = int(cache_config.get('ttl_seconds') or 3600)
-    key_version = cache_config.get('key_version') or 'v1'
+    key_version = cache_config.get('key_version') or 'v2'
     outage_backoff_seconds = float(cache_config.get('outage_backoff_seconds') or 30)
     logger.info(
         f'Embedding cache enabled: ttl={ttl_seconds}s key_version={key_version} '
@@ -82,15 +87,18 @@ def build_embedding_cache(config: dict) -> Optional[EmbeddingCache]:
     )
 
 
-def install_image_embedding(container: ApplicationContainer, model: Any) -> None:
+def install_image_embedding(
+    container: ApplicationContainer, model: Any, use_cache: bool = True
+) -> None:
     """Serve ``model`` through the cache wrapper, which also applies the
-    model rate limit (only to requests that run the model)."""
+    model rate limit (only to requests that run the model). With use_cache
+    False (mock mode) the wrapper gets no cache, whatever the config says."""
     config = container.config()
     container.image_embedding.override(
         providers.Object(
             CachedImageEmbedding(
                 model,
-                cache=build_embedding_cache(config),
+                cache=build_embedding_cache(config) if use_cache else None,
                 model_rate_limiter=container.model_rate_limiter(),
             )
         )
@@ -117,8 +125,18 @@ def start_mock_models(container: ApplicationContainer) -> None:
         'models.mock_models=true). For integration testing only; search '
         'results are not meaningful.'
     )
+    config = container.config()
+    if cache_enabled(config):
+        # Mock vectors are fake: caching them saves nothing, and a mock
+        # instance pointed at a shared Redis would serve them to real ones.
+        logger.warning(
+            'Embedding cache is off in mock mode; embedding_cache.enabled is '
+            'ignored.'
+        )
     install_image_embedding(
-        container, MockImageEmbedding(enable_clip=clip_enabled(container.config()))
+        container,
+        MockImageEmbedding(load_clip=clip_loaded(config)),
+        use_cache=False,
     )
     container.text_embedding_provider().load(MockTextEmbedding)
 
@@ -132,7 +150,7 @@ def start_real_models(container: ApplicationContainer) -> None:
     cloud_provider = config['cloud']['platform']
 
     logger.info('Syncing embedding models from cloud storage...')
-    include_clip = clip_enabled(config)
+    include_clip = clip_loaded(config)
     clip_dir, dino_dir = sync_embedding_models(
         clip_uri=models.get('clip_vit_base_patch32_uri'),
         dino_uri=models['dinov3_vitl16_uri'],

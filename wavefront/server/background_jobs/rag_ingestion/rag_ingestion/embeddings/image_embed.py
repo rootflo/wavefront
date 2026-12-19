@@ -14,6 +14,11 @@ from rag_ingestion.models.knowledge_base_embeddings import KnowledgeBaseEmbeddin
 # one call per image would only add load, so the chunk fails and is retried later.
 PER_IMAGE_FALLBACK_STATUSES = {400, 413}
 
+# Every saved image gets a DINO and a CLIP vector: the inference service is
+# asked for both by name. If CLIP is not loaded there (INFERENCE_LOAD_CLIP
+# false) it answers 400 and indexing fails, rather than saving DINO only.
+SAVE_MODELS = ['dino', 'clip']
+
 
 @dataclass
 class ImageEmbeddingResult:
@@ -24,8 +29,8 @@ class ImageEmbeddingResult:
 
 
 class ImageEmbedding:
-    """Image embeddings via the inference service (DINO, plus CLIP while the
-    service still computes it)."""
+    """Image embeddings via the inference service: DINO and CLIP for every
+    image."""
 
     def __init__(
         self,
@@ -54,7 +59,8 @@ class ImageEmbedding:
 
     def embed_image(self, file_content: bytes) -> KnowledgeBaseEmbeddingObject:
         body = self._post_with_retry(
-            self._embed_url, {'image_data': self._encode(file_content)}
+            self._embed_url,
+            {'image_data': self._encode(file_content), 'models': SAVE_MODELS},
         )
         clip, dino = self._parse_response(body, expected_count=None)
         return self._to_embedding(clip, dino)
@@ -76,7 +82,10 @@ class ImageEmbedding:
         try:
             body = self._post_with_retry(
                 self._embed_batch_url,
-                {'image_batch': [self._encode(content) for content in chunk]},
+                {
+                    'image_batch': [self._encode(content) for content in chunk],
+                    'models': SAVE_MODELS,
+                },
             )
             clips, dinos = self._parse_response(body, expected_count=len(chunk))
         except httpx.HTTPStatusError as err:
@@ -116,9 +125,8 @@ class ImageEmbedding:
 
         The response is a list of one-key entries, one per model, e.g.
         ``[{"clip": ...}, {"dino": ...}]``. Entries are found by name, not by
-        position. DINO is required; CLIP is optional (the inference service
-        stops computing it once INFERENCE_ENABLE_CLIP is off), and is None
-        when absent.
+        position. Both are required (SAVE_MODELS): a reply missing either is
+        an error, never saved with one vector.
 
         Returns (clip, dino): single vectors when expected_count is None, else
         lists of expected_count vectors.
@@ -135,17 +143,20 @@ class ImageEmbedding:
         for entry in embeddings:
             if isinstance(entry, dict):
                 vectors.update(entry)
-        if 'dino' not in vectors:
-            raise ValueError(f'Missing DINO embedding in response: {body!r}')
+        missing = [name for name in ('dino', 'clip') if not vectors.get(name)]
+        if missing:
+            raise ValueError(
+                f'Missing {" and ".join(m.upper() for m in missing)} embedding '
+                f'in response: {body!r}'
+            )
 
-        clip, dino = vectors.get('clip'), vectors['dino']
+        clip, dino = vectors['clip'], vectors['dino']
         if expected_count is not None and (
-            len(dino) != expected_count
-            or (clip is not None and len(clip) != expected_count)
+            len(dino) != expected_count or len(clip) != expected_count
         ):
             raise ValueError(
                 f'Expected {expected_count} embeddings per model, got '
-                f'{"no" if clip is None else len(clip)} CLIP and {len(dino)} DINO'
+                f'{len(clip)} CLIP and {len(dino)} DINO'
             )
         return clip, dino
 

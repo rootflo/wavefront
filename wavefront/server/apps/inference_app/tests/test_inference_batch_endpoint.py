@@ -23,13 +23,13 @@ class FakeEmbedding:
         self.batches = []
         self.singles = []
 
-    def query_embed(self, image_content):
+    def query_embed(self, image_content, models=None):
         self.singles.append(image_content)
         if image_content == b'bad':
             raise ValueError('Failed to decode image: cannot identify image file')
         return [{'clip': [1.0]}, {'dino': [2.0]}]
 
-    def query_embed_batch(self, image_batch):
+    def query_embed_batch(self, image_batch, models=None):
         self.batches.append(image_batch)
         if b'bad' in image_batch:
             raise ValueError(

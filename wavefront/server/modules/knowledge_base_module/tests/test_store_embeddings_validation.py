@@ -304,7 +304,7 @@ async def stored_image_rows(test_session, doc_id):
 async def test_dino_only_image_document_is_stored_without_clip(
     seeded, test_client, auth_token, test_session
 ):
-    # The inference service stops computing CLIP once INFERENCE_ENABLE_CLIP is
+    # The inference service stops computing CLIP once INFERENCE_LOAD_CLIP is
     # off; the worker then sends embedding_vector_1 (DINO) alone.
     kb_id = await create_kb(test_session, 'image')
     doc_id = await create_doc(test_session, kb_id)

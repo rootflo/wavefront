@@ -1,8 +1,9 @@
 """
 Tests for the image embedding cache and the wrapper the image endpoints call:
-hits skip the model, the model limit and the lock; misses are computed once;
-Redis problems never fail a request. Redis is a dict-backed fake and the model
-a counting fake, so nothing loads or connects.
+one entry per (image, model); hits skip the model, the model limit and the
+lock; misses are computed once, for the missing models only; Redis problems
+never fail a request. Redis is a dict-backed fake and the model a counting
+fake, so nothing loads or connects.
 """
 
 import base64
@@ -27,7 +28,11 @@ from inference_app.service.embedding_cache import (
     image_digest,
 )
 from inference_app.service.mock_embeddings import MockImageEmbedding
-from inference_app.service.model_ids import model_key
+from inference_app.service.model_ids import (
+    ModelNotLoadedError,
+    model_id,
+    resolve_models,
+)
 
 
 class FakeCacheManager:
@@ -63,31 +68,36 @@ def vector_for(name, image):
 
 
 class CountingModel:
-    """Same interface as ImageEmbedding; records what it was asked to embed."""
+    """Same interface as ImageEmbedding; records what it was asked to embed,
+    and for which models."""
 
     def __init__(self, model_names=('clip', 'dino'), delay=0.0):
         self.model_names = list(model_names)
         self.singles = []
         self.batches = []
+        # models= of each call, in call order (singles and batches together)
+        self.models_asked = []
         self.delay = delay
 
-    def query_embed(self, image):
+    def query_embed(self, image, models=None):
+        names = resolve_models(models, self.model_names)
         self.singles.append(image)
+        self.models_asked.append(names)
         time.sleep(self.delay)
         if image == b'bad':
             raise ValueError('Failed to decode image: cannot identify image file')
-        return [{name: vector_for(name, image)} for name in self.model_names]
+        return [{name: vector_for(name, image)} for name in names]
 
-    def query_embed_batch(self, images):
+    def query_embed_batch(self, images, models=None):
+        names = resolve_models(models, self.model_names)
         self.batches.append(list(images))
+        self.models_asked.append(names)
         time.sleep(self.delay)
         if b'bad' in images:
             raise ValueError(
                 f'Failed to decode image at index {images.index(b"bad")}: bad'
             )
-        return [
-            {name: [vector_for(name, i) for i in images]} for name in self.model_names
-        ]
+        return [{name: [vector_for(name, i) for i in images]} for name in names]
 
     def calls(self):
         return len(self.singles) + len(self.batches)
@@ -95,6 +105,10 @@ class CountingModel:
 
 def unlimited():
     return SlidingWindowRateLimiter([])
+
+
+# What indexing asks for; requests that name no models get DINO only.
+BOTH = ['dino', 'clip']
 
 
 @pytest.fixture
@@ -145,7 +159,7 @@ def test_float32_vectors_are_stored_compactly():
     assert len(encode_vectors({'dino': vector})) < 5600
 
 
-def test_key_names_the_version_models_and_image_hash(redis):
+def test_key_names_the_version_model_and_image_hash(redis):
     wrapper, _ = make(redis, CountingModel(['dino']))
 
     wrapper.query_embed(b'image')
@@ -153,6 +167,21 @@ def test_key_names_the_version_models_and_image_hash(redis):
     [(key, expiry)] = redis.adds
     assert key == f'emb:v1:dinov3-vitl16:{image_digest(b"image")}'
     assert expiry == 3600
+
+
+def test_one_entry_per_model(redis):
+    wrapper, _ = make(redis)
+
+    wrapper.query_embed(b'image', models=BOTH)
+
+    digest = image_digest(b'image')
+    assert [key for key, _ in redis.adds] == [
+        f'emb:v1:clip-vit-base-patch32:{digest}',
+        f'emb:v1:dinov3-vitl16:{digest}',
+    ]
+    assert list(decode_vectors(redis.store[f'emb:v1:dinov3-vitl16:{digest}'])) == [
+        'dino'
+    ]
 
 
 # --- hits and misses -----------------------------------------------------------
@@ -215,21 +244,23 @@ def test_single_and_batch_requests_share_entries(redis):
     assert model.batches == [[b'blacklist-upload']]
 
 
-def test_different_models_never_share_entries(redis):
+def test_dino_entry_is_shared_whatever_models_are_loaded(redis):
+    # Entries are per model: an instance serving DINO only reads the DINO
+    # vector an instance with CLIP stored.
     with_clip, _ = make(redis, CountingModel(['clip', 'dino']))
     dino_only, model = make(redis, CountingModel(['dino']))
     with_clip.query_embed(b'crop')
 
     response = dino_only.query_embed(b'crop')
 
-    assert model.calls() == 1
-    assert [list(entry) for entry in response] == [['dino']]
+    assert model.calls() == 0
+    assert response == CountingModel(['dino']).query_embed(b'crop')
 
 
-def test_entry_missing_a_loaded_model_is_a_miss(redis):
-    wrapper, model = make(redis)
-    key = wrapper.cache.key(model_key(['clip', 'dino']), image_digest(b'crop'))
-    redis.store[key] = encode_vectors({'dino': [1.0]})
+def test_entry_without_the_models_vector_is_a_miss(redis):
+    wrapper, model = make(redis, CountingModel(['dino']))
+    key = wrapper.cache.key(model_id('dino'), image_digest(b'crop'))
+    redis.store[key] = encode_vectors({'clip': [1.0]})
 
     wrapper.query_embed(b'crop')
 
@@ -237,13 +268,107 @@ def test_entry_missing_a_loaded_model_is_a_miss(redis):
 
 
 def test_unreadable_entry_is_a_miss(redis):
-    wrapper, model = make(redis)
-    key = wrapper.cache.key(model_key(['clip', 'dino']), image_digest(b'crop'))
+    wrapper, model = make(redis, CountingModel(['dino']))
+    key = wrapper.cache.key(model_id('dino'), image_digest(b'crop'))
     redis.store[key] = 'not json'
 
     wrapper.query_embed(b'crop')
 
     assert model.calls() == 1
+
+
+# --- choosing models per request -----------------------------------------------
+
+
+def test_request_for_dino_runs_and_stores_dino_only(redis):
+    wrapper, model = make(redis)
+
+    response = wrapper.query_embed(b'crop', models=['dino'])
+
+    assert response == CountingModel().query_embed(b'crop', models=['dino'])
+    assert model.models_asked == [['dino']]
+    assert [key for key, _ in redis.adds] == [
+        f'emb:v1:dinov3-vitl16:{image_digest(b"crop")}'
+    ]
+
+
+def test_loan_flow_runs_each_model_once(redis):
+    # #2 blacklist and #3 repeat search ask for DINO; #4 indexing asks for
+    # DINO and CLIP. DINO runs once (at #2) and CLIP once (at #4).
+    wrapper, model = make(redis)
+
+    wrapper.query_embed(b'crop', models=['dino'])  # #2
+    wrapper.query_embed(b'crop', models=['dino'])  # #3: hit
+    indexed = wrapper.query_embed_batch([b'crop'], models=BOTH)  # #4
+
+    assert model.models_asked == [['dino'], ['clip']]
+    assert indexed == CountingModel().query_embed_batch([b'crop'], models=BOTH)
+
+
+def test_batch_with_different_misses_per_image_keeps_order(redis):
+    wrapper, model = make(redis)
+    wrapper.query_embed(b'a', models=['dino'])  # a: DINO cached
+    wrapper.query_embed(b'b', models=BOTH)  # b: both cached
+    model.batches.clear()
+    model.models_asked.clear()
+
+    response = wrapper.query_embed_batch([b'a', b'b', b'c'], models=BOTH)
+
+    # a needs CLIP; c needs both; b needs nothing
+    assert sorted(zip(map(tuple, model.batches), map(tuple, model.models_asked))) == [
+        ((b'a',), ('clip',)),
+        ((b'c',), ('clip', 'dino')),
+    ]
+    assert response == CountingModel().query_embed_batch(
+        [b'a', b'b', b'c'], models=BOTH
+    )
+
+
+def test_requests_without_models_get_dino_only(redis):
+    wrapper, model = make(redis)
+
+    single = wrapper.query_embed(b'crop')
+    batch = wrapper.query_embed_batch([b'crop', b'other'])
+
+    assert [list(entry) for entry in single] == [['dino']]
+    assert [list(entry) for entry in batch] == [['dino']]
+    assert model.models_asked == [['dino'], ['dino']]
+
+
+def test_response_keeps_the_loaded_order_and_drops_duplicates(redis):
+    wrapper, _ = make(redis)
+
+    single = wrapper.query_embed(b'crop', models=['dino', 'clip', 'dino'])
+    batch = wrapper.query_embed_batch([b'crop'], models=['dino', 'clip'])
+
+    assert [list(entry) for entry in single] == [['clip'], ['dino']]
+    assert [list(entry) for entry in batch] == [['clip'], ['dino']]
+
+
+def test_model_not_loaded_is_refused_before_anything_runs(redis):
+    limiter = SlidingWindowRateLimiter([(1, 60.0)], clock=FakeClock())
+    wrapper, model = make(redis, CountingModel(['dino']), limiter=limiter)
+
+    for call in (
+        lambda: wrapper.query_embed(b'crop', models=['clip']),
+        lambda: wrapper.query_embed_batch([b'crop'], models=['clip', 'dino']),
+    ):
+        with pytest.raises(ModelNotLoadedError, match='Model not loaded: clip'):
+            call()
+
+    assert model.calls() == 0 and redis.gets == 0
+    assert limiter.acquire() is None  # the slot is still free
+
+
+def test_resolve_models():
+    loaded = ['clip', 'dino']
+
+    assert resolve_models(None, loaded) == ['dino']
+    assert resolve_models(['dino'], loaded) == ['dino']
+    assert resolve_models(['dino', 'clip', 'clip'], loaded) == ['clip', 'dino']
+    with pytest.raises(ModelNotLoadedError) as raised:
+        resolve_models(['clip', 'dino'], ['dino'])
+    assert raised.value.names == ['clip']
 
 
 def test_empty_batch_returns_nothing(redis):
@@ -378,7 +503,7 @@ def test_skipped_requests_are_logged_as_skipped(redis):
         wrapper.query_embed(b'b')
 
     [line] = [c.args[0] for c in logger.info.call_args_list]
-    assert 'cache=skipped images=1 hits=0' in line
+    assert 'cache=skipped images=1 models=dino hits=0/1' in line
 
 
 def test_redis_write_failure_does_not_fail_the_request(redis):
@@ -521,9 +646,9 @@ def test_each_request_logs_its_cache_outcome(redis):
         wrapper.query_embed_batch([b'a', b'b'])
 
     lines = [c.args[0] for c in logger.info.call_args_list]
-    assert 'cache=miss images=1 hits=0' in lines[0]
-    assert 'cache=partial images=2 hits=1' in lines[1]
-    assert 'cache=hit images=2 hits=2 model_ms=0' in lines[2]
+    assert 'cache=miss images=1 models=dino hits=0/1' in lines[0]
+    assert 'cache=partial images=2 models=dino hits=1/2' in lines[1]
+    assert 'cache=hit images=2 models=dino hits=2/2 model_ms=0' in lines[2]
     assert f'hashes={image_digest(b"a")[:12]},{image_digest(b"b")[:12]}' in lines[2]
 
 
@@ -533,13 +658,27 @@ def test_each_request_logs_its_cache_outcome(redis):
 def test_mock_model_without_clip_returns_dino_only():
     image = _png()
 
-    single = MockImageEmbedding(enable_clip=False).query_embed(image)
-    batch = MockImageEmbedding(enable_clip=False).query_embed_batch([image, image])
+    single = MockImageEmbedding(load_clip=False).query_embed(image)
+    batch = MockImageEmbedding(load_clip=False).query_embed_batch([image, image])
 
     assert [list(entry) for entry in single] == [['dino']]
     assert [list(entry) for entry in batch] == [['dino']]
     # the DINO vector is the same with or without CLIP
-    assert single[0]['dino'] == MockImageEmbedding().query_embed(image)[1]['dino']
+    with_clip = MockImageEmbedding().query_embed(image, models=BOTH)
+    assert single[0]['dino'] == with_clip[1]['dino']
+
+
+def test_mock_model_runs_the_requested_models():
+    image = _png()
+    mock = MockImageEmbedding()
+
+    single = mock.query_embed(image, models=['dino'])
+    batch = mock.query_embed_batch([image], models=['clip'])
+
+    assert single == [{'dino': mock.query_embed(image, models=BOTH)[1]['dino']}]
+    assert [list(entry) for entry in batch] == [['clip']]
+    with pytest.raises(ModelNotLoadedError):
+        MockImageEmbedding(load_clip=False).query_embed(image, models=['clip'])
 
 
 def _png():
@@ -625,11 +764,11 @@ def test_outage_backoff_defaults_to_30_seconds(monkeypatch):
 
 
 def test_clip_switch_defaults_to_on():
-    from inference_app.models.setup import clip_enabled
+    from inference_app.models.setup import clip_loaded
 
-    assert clip_enabled({}) is True
-    assert clip_enabled({'models': {'enable_clip': 'true'}}) is True
-    assert clip_enabled({'models': {'enable_clip': 'false'}}) is False
+    assert clip_loaded({}) is True
+    assert clip_loaded({'models': {'load_clip': 'true'}}) is True
+    assert clip_loaded({'models': {'load_clip': 'false'}}) is False
 
 
 def test_clip_model_is_not_downloaded_when_off(tmp_path):
@@ -711,3 +850,67 @@ def test_dino_only_responses_from_the_endpoints(app_with):
     assert [list(e) for e in single.json()['data']['response']] == [['dino']]
     [entry] = batch.json()['data']['response']
     assert list(entry) == ['dino'] and len(entry['dino']) == 2
+
+
+@pytest.mark.parametrize(
+    'app_with',
+    [CachedImageEmbedding(CountingModel(), None, unlimited())],
+    indirect=True,
+)
+def test_endpoints_return_the_requested_models(app_with):
+    single = app_with.post(
+        '/inference/v1/query/embeddings',
+        json={'image_data': _encoded(b'a')[0], 'models': ['dino']},
+    )
+    batch = app_with.post(
+        '/inference/v1/query/embeddings/batch',
+        json={'image_batch': _encoded(b'a', b'b'), 'models': ['clip']},
+    )
+    both = app_with.post(
+        '/inference/v1/query/embeddings',
+        json={'image_data': _encoded(b'a')[0], 'models': ['dino', 'clip']},
+    )
+    no_models = app_with.post(
+        '/inference/v1/query/embeddings', json={'image_data': _encoded(b'a')[0]}
+    )
+
+    assert [list(e) for e in single.json()['data']['response']] == [['dino']]
+    [entry] = batch.json()['data']['response']
+    assert list(entry) == ['clip'] and len(entry['clip']) == 2
+    assert [list(e) for e in both.json()['data']['response']] == [['clip'], ['dino']]
+    assert [list(e) for e in no_models.json()['data']['response']] == [['dino']]
+
+
+@pytest.mark.parametrize(
+    'app_with',
+    [CachedImageEmbedding(CountingModel(['dino']), None, unlimited())],
+    indirect=True,
+)
+def test_endpoints_refuse_a_model_that_is_not_loaded(app_with):
+    single = app_with.post(
+        '/inference/v1/query/embeddings',
+        json={'image_data': _encoded(b'a')[0], 'models': ['clip']},
+    )
+    batch = app_with.post(
+        '/inference/v1/query/embeddings/batch',
+        json={'image_batch': _encoded(b'a'), 'models': ['clip', 'dino']},
+    )
+
+    for response in (single, batch):
+        assert response.status_code == 400
+        assert 'Model not loaded: clip' in response.text
+
+
+@pytest.mark.parametrize(
+    'app_with',
+    [CachedImageEmbedding(CountingModel(), None, unlimited())],
+    indirect=True,
+)
+@pytest.mark.parametrize('models', [['sam'], [], 'dino'])
+def test_endpoints_reject_bad_model_lists(app_with, models):
+    response = app_with.post(
+        '/inference/v1/query/embeddings',
+        json={'image_data': _encoded(b'a')[0], 'models': models},
+    )
+
+    assert response.status_code == 422

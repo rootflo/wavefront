@@ -513,7 +513,7 @@ def _parse_chunk_index(value: str) -> Optional[int]:
 def _has_image_vectors(embedding: EmbeddingSchema) -> bool:
     """Image documents send CLIP (embedding_vector) and/or DINO
     (embedding_vector_1). DINO alone is valid: the inference service stops
-    computing CLIP once INFERENCE_ENABLE_CLIP is off."""
+    computing CLIP once INFERENCE_LOAD_CLIP is off."""
     return bool(embedding.embedding_vector) or any(embedding.embedding_vector_1 or [])
 
 
