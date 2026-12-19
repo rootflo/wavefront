@@ -5,6 +5,7 @@ from common_module.log.logger import logger
 from datasource.executor import DatasourceBusyError, run_blocking
 from flo_cloud.cloud_storage import CloudStorageManager
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
+from sqlalchemy import func, select
 from typing import Optional
 
 
@@ -18,7 +19,11 @@ class DynamicQueryService:
         self.cloud_storage_manager = cloud_storage_manager
         self.dynamic_query_repo = dynamic_query_repo
         self.bucket_name = bucket_name
-        self.prefix = 'dynamic_query/v1'
+        # Uploads go under v2/<datasource_id>/. Legacy uploads live at
+        # v1/<query_id>.yaml and are still read through each row's recorded
+        # file_path; keeping the namespaces apart means a new key can never land
+        # on a legacy one, and anything left under v1/ is legacy.
+        self.prefix = 'dynamic_query/v2'
 
     async def _save_file_and_record(
         self, file_content: bytes, file_key: str, yaml_id: str, datasource_id: str
@@ -30,17 +35,24 @@ class DynamicQueryService:
             key=file_key,
             disable_cache=True,
         )
+        # Scoped by the composite (name, datasource_id) key so the same query
+        # name is independent per datasource.
         await self.dynamic_query_repo.upsert(
-            filters={'name': yaml_id},
-            datasource_id=datasource_id,
+            filters={'name': yaml_id, 'datasource_id': datasource_id},
             file_path=file_key,
         )
 
-    async def _delete_file_and_record(self, file_path: str, query_id: str) -> None:
+    async def _delete_file_and_record(
+        self, file_path: str, query_id: str, datasource_id: str
+    ) -> None:
         await run_blocking(
             self.cloud_storage_manager.delete_file, self.bucket_name, file_path
         )
-        await self.dynamic_query_repo.delete_all(name=query_id)
+        # Scoped to this datasource so another datasource's query with the same
+        # name is untouched.
+        await self.dynamic_query_repo.delete_all(
+            name=query_id, datasource_id=datasource_id
+        )
 
     async def store_yaml_to_bucket(self, yaml_content: dict, datasource_id: str):
         """Store YAML file to cloud storage and save metadata to database
@@ -57,8 +69,9 @@ class DynamicQueryService:
             if not yaml_id:
                 raise ValueError("YAML file must contain an 'id' field")
 
-            # generating file key
-            file_key = f'{self.prefix}/{yaml_id}.yaml'
+            # generating file key, partitioned per datasource so the same
+            # query name can exist independently across datasources
+            file_key = f'{self.prefix}/{datasource_id}/{yaml_id}.yaml'
 
             # Convert the dictionary to YAML string and then to bytes
             yaml_string = yaml.dump(yaml_content, default_flow_style=False)
@@ -84,52 +97,75 @@ class DynamicQueryService:
             )
             raise ValueError(f'Failed to upload YAML file: {str(e)}')
 
-    async def retrive_dynamic_query_yaml(self, page_number, page_size):
-        """Retrieve dynamic query YAML files from cloud storage with pagination
+    async def retrive_dynamic_query_yaml(
+        self, datasource_id: str, limit: int = 50, offset: int = 0
+    ):
+        """Retrieve dynamic query YAML metadata for a datasource from the database
 
         Args:
-            page_number: The page number for pagination
-            page_size: Number of items per page
+            datasource_id: The ID of the datasource to filter queries by
+            limit: Maximum number of records to return
+            offset: Number of records to skip
 
         Returns:
             dict: Contains yamls list, pagination info, and total count
         """
-        files_keys, has_more = await run_blocking(
-            self.cloud_storage_manager.list_files,
-            self.bucket_name,
-            self.prefix,
-            page_size,
-            page_number,
-        )
-        yamls = []
+        async with self.dynamic_query_repo.session() as session:
+            total_count = await session.scalar(
+                select(func.count())
+                .select_from(DynamicQueryYaml)
+                .where(DynamicQueryYaml.datasource_id == datasource_id)
+            )
+            query = (
+                select(DynamicQueryYaml)
+                .where(DynamicQueryYaml.datasource_id == datasource_id)
+                .order_by(DynamicQueryYaml.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            records = (await session.scalars(query)).all()
 
-        for file_key in files_keys:
-            splitter = file_key.split('/')
-            if len(splitter) >= 3:
-                yamls.append(
-                    {'version': splitter[1], 'file': splitter[2], 'full_path': file_key}
-                )
+        # One entry per record, never filtered after LIMIT: clients advance their
+        # offset by the number of entries, which must match the rows read.
+        yamls = []
+        for record in records:
+            splitter = record.file_path.split('/')
+            yamls.append(
+                {
+                    'version': splitter[1] if len(splitter) >= 3 else None,
+                    'file': splitter[-1],
+                    'full_path': record.file_path,
+                }
+            )
 
         return {
             'yamls': yamls,
-            'has_more': has_more,
-            'page_number': page_number,
-            'page_size': page_size,
-            'total_count': len(yamls),
+            'has_more': offset + len(records) < total_count,
+            'limit': limit,
+            'offset': offset,
+            'total_count': total_count,
         }
 
-    async def get_dynamic_yaml_query(self, query_id: str):
+    async def get_dynamic_yaml_query(self, datasource_id: str, query_id: str):
         """Get dynamic yaml query from cloud storage
 
         Args:
+            datasource_id: The ID of the datasource the query must belong to
             query_id: The ID of the query
 
         Returns:
             dict: Contains yaml query and their parameters
         """
-        file_key = f'{self.prefix}/{query_id}.yaml'
+        query_record = await self.dynamic_query_repo.find_one(
+            name=query_id, datasource_id=datasource_id
+        )
+        if not query_record:
+            return None, None
+
         file_content = await run_blocking(
-            self.cloud_storage_manager.read_file, self.bucket_name, file_key
+            self.cloud_storage_manager.read_file,
+            self.bucket_name,
+            query_record.file_path,
         )
         yaml_query = yaml.safe_load(file_content.decode('utf-8'))
         if not yaml_query:
@@ -173,7 +209,7 @@ class DynamicQueryService:
             # Shielded: if the request is cancelled mid-delete, the metadata row
             # does not outlive the file it points to.
             await asyncio.shield(
-                self._delete_file_and_record(query.file_path, query_id)
+                self._delete_file_and_record(query.file_path, query_id, datasource_id)
             )
 
         except Exception as e:
