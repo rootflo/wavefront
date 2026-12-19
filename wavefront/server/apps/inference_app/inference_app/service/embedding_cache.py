@@ -1,10 +1,10 @@
 """Image embedding cache, and the wrapper the image endpoints call.
 
-The same loan crop is sent here up to three times within minutes (blacklist
-search, repeat-pledge search, indexing). The cache keys each vector on the
-model and a hash of the image bytes, one entry per model, so each model runs
-once per image: the searches ask for DINO only, and indexing (CLIP and DINO)
-then runs CLIP only.
+The same image is often embedded several times within minutes: searched with
+more than once, then indexed. The cache keys each vector on the model and a
+hash of the image bytes, one entry per model, so each model runs once per
+image: searches ask for DINO only, and indexing (CLIP and DINO) then runs CLIP
+only.
 
 ``CachedImageEmbedding`` wraps the image model (real or mock):
 
@@ -67,30 +67,26 @@ def image_digest(image_bytes: bytes) -> str:
 def encode_vectors(vectors: Vectors) -> str:
     """Vectors as compact text (the shared CacheManager stores strings).
 
-    Each vector is packed as little-endian float32 when that is exact (real
-    model outputs are float32), else float64, then base64: about 5.5 KB for a
-    1024-number DINO vector. Decoding gives back the same Python floats.
+    Each vector is packed as little-endian float32, then base64: about 5.5 KB
+    for a 1024-number DINO vector. The models (real and mock) output float32
+    values, so decoding gives back exactly the floats that were stored.
     """
-    packed = {}
-    for name, vector in vectors.items():
-        as_f64 = np.asarray(vector, dtype=np.float64)
-        as_f32 = as_f64.astype('<f4')
-        if np.array_equal(as_f32.astype(np.float64), as_f64):
-            dtype, raw = 'f4', as_f32.tobytes()
-        else:
-            dtype, raw = 'f8', as_f64.astype('<f8').tobytes()
-        packed[name] = [dtype, base64.b64encode(raw).decode('ascii')]
+    packed = {
+        name: base64.b64encode(np.asarray(vector, dtype='<f4').tobytes()).decode(
+            'ascii'
+        )
+        for name, vector in vectors.items()
+    }
     return json.dumps(packed, separators=(',', ':'))
 
 
 def decode_vectors(text: str) -> Vectors:
-    vectors = {}
-    for name, (dtype, data) in json.loads(text).items():
-        if dtype not in ('f4', 'f8'):
-            raise ValueError(f'unknown vector dtype {dtype!r}')
-        array = np.frombuffer(base64.b64decode(data), dtype=f'<{dtype}')
-        vectors[name] = array.astype(np.float64).tolist()
-    return vectors
+    return {
+        name: np.frombuffer(base64.b64decode(data), dtype='<f4')
+        .astype(np.float64)
+        .tolist()
+        for name, data in json.loads(text).items()
+    }
 
 
 class EmbeddingCache:

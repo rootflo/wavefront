@@ -2,17 +2,18 @@
 Manual check: does the inference embedding cache hit and miss as expected?
 
 Not a pytest test (pytest only collects ``test_*.py``); run it by hand. It
-replays what happens to a loan's crops and prints, step by step, which vectors
-were cached (hit) and which ran the model (miss), along with hash and embedding
-timings. The cache holds one entry per (image, model), so hits and misses are
-counted per (image, model) pair:
+replays a common sequence for a set of images (searched with twice, then
+indexed) and prints, step by step, which vectors were cached (hit) and which
+ran the model (miss), along with hash and embedding timings. The cache holds
+one entry per (image, model), so hits and misses are counted per (image,
+model) pair:
 
-    step 1  each crop alone, DINO     (blacklist search, #2)     -> expect miss
-    step 2  each crop alone again     (repeat-pledge search, #3) -> expect hit
-    step 3  all crops in a batch, every loaded model (worker indexing, #4)
+    step 1  each image alone, DINO    (first search)    -> expect miss
+    step 2  each image alone again    (second search)   -> expect hit
+    step 3  all images in a batch, every loaded model (worker indexing)
             -> DINO hits; CLIP (if loaded) misses
-            + one image never seen before (a blacklist upload) -> every model misses
-    step 4  the first crop re-saved as JPEG (different bytes), DINO -> expect miss
+            + one image never seen before -> every model misses
+    step 4  the first image re-saved as JPEG (different bytes), DINO -> expect miss
 
 and checks that every cached vector equals the vector the model returned.
 
@@ -35,7 +36,7 @@ IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 SINGLE_PATH = '/inference/v1/query/embeddings'
 BATCH_PATH = '/inference/v1/query/embeddings/batch'
 NAMESPACE = 'inference'
-# What the searches ask for (#2, #3, step 4). The worker (#4) asks for DINO
+# What the searches ask for (steps 1, 2, 4). The worker (step 3) asks for DINO
 # and CLIP; here, for every loaded model (DINO only with --no-clip). A request
 # that names no models gets DINO only.
 SEARCH_MODELS = ['dino']
@@ -416,14 +417,14 @@ def run_in_process(args, images: Dict[str, bytes], new_image: bytes):
     names = list(images)
     for name in names:
         first_vectors[name] = step(
-            f'1 blacklist search  {name}',
+            f'1 first search      {name}',
             'miss',
             lambda: wrapper.query_embed(images[name], models=SEARCH_MODELS),
             len(SEARCH_MODELS),
         )
     for name in names:
         again = step(
-            f'2 repeat search     {name}',
+            f'2 second search     {name}',
             'hit',
             lambda: wrapper.query_embed(images[name], models=SEARCH_MODELS),
             len(SEARCH_MODELS),
@@ -432,7 +433,7 @@ def run_in_process(args, images: Dict[str, bytes], new_image: bytes):
 
     batch = [images[n] for n in names] + [new_image]
     batch_response = step(
-        f'3 worker batch      {len(names)} crops + 1 new',
+        f'3 worker batch      {len(names)} images + 1 new',
         expected_batch(len(names), loaded),
         lambda: wrapper.query_embed_batch(batch, models=loaded),
         len(batch) * len(loaded),
@@ -455,11 +456,11 @@ def run_in_process(args, images: Dict[str, bytes], new_image: bytes):
     show_keys(cache, key_version, args)
 
 
-def expected_batch(crops: int, loaded: List[str]) -> str:
-    """Step 3: the crops' search-model vectors are cached; their other models
+def expected_batch(images: int, loaded: List[str]) -> str:
+    """Step 3: the images' search-model vectors are cached; their other models
     and every model of the new image miss."""
-    hits = crops * len([n for n in loaded if n in SEARCH_MODELS])
-    total = (crops + 1) * len(loaded)
+    hits = images * len([n for n in loaded if n in SEARCH_MODELS])
+    total = (images + 1) * len(loaded)
     return outcome_of(hits, total)
 
 
@@ -578,15 +579,15 @@ def run_http(args, images: Dict[str, bytes], new_image: bytes):
 
     first = {}
     for name in names:
-        first[name] = step(f'1 blacklist search  {name}', 'miss', [images[name]], False)
+        first[name] = step(f'1 first search      {name}', 'miss', [images[name]], False)
     for name in names:
-        again = step(f'2 repeat search     {name}', 'hit', [images[name]], False)
+        again = step(f'2 second search     {name}', 'hit', [images[name]], False)
         check_same(name, first[name], again)
     new = synthetic_jpeg(9999)
     for key in keys_of([new], loaded):
         redis.delete(key)
     step(
-        f'3 worker batch      {len(names)} crops + 1 new',
+        f'3 worker batch      {len(names)} images + 1 new',
         expected_batch(len(names), loaded),
         [images[n] for n in names] + [new],
         True,
@@ -647,7 +648,7 @@ def main():
         description='Check the inference embedding cache hits and misses.'
     )
     parser.add_argument('--mode', choices=['inprocess', 'http'], default='inprocess')
-    parser.add_argument('--images', help='folder of crop images (jpg/png/webp)')
+    parser.add_argument('--images', help='folder of images (jpg/png/webp)')
     parser.add_argument('--limit', type=int, default=5, help='max images to use')
     parser.add_argument('--fake-redis', action='store_true')
     parser.add_argument('--redis-host', default='localhost')

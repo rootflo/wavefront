@@ -142,11 +142,27 @@ def make(redis, model=None, limiter=None, ttl=3600, clock=None, backoff=30):
 # --- what goes into Redis ------------------------------------------------------
 
 
-def test_vectors_round_trip_exactly():
-    float32_exact = np.random.default_rng(1).standard_normal(1024).astype(np.float32)
+def test_float32_vectors_round_trip_exactly():
+    rng = np.random.default_rng(1)
     vectors = {
-        'dino': float32_exact.tolist(),
-        'clip': [0.1, 1 / 3, -2.5e-300],  # not float32-exact: stored as float64
+        'dino': rng.standard_normal(1024).astype(np.float32).tolist(),
+        'clip': rng.standard_normal(512).astype(np.float32).tolist(),
+    }
+
+    assert decode_vectors(encode_vectors(vectors)) == vectors
+
+
+def test_vectors_are_always_stored_as_float32():
+    stored = decode_vectors(encode_vectors({'dino': [0.1, 1 / 3]}))
+
+    assert stored['dino'] == np.asarray([0.1, 1 / 3], dtype=np.float32).tolist()
+
+
+def test_mock_vectors_survive_the_cache_unchanged():
+    vectors = {
+        entry_name: vector
+        for entry in MockImageEmbedding().query_embed(_png(), models=['dino', 'clip'])
+        for entry_name, vector in entry.items()
     }
 
     assert decode_vectors(encode_vectors(vectors)) == vectors
@@ -190,8 +206,8 @@ def test_one_entry_per_model(redis):
 def test_second_request_for_the_same_image_skips_the_model(redis):
     wrapper, model = make(redis)
 
-    first = wrapper.query_embed(b'crop')
-    second = wrapper.query_embed(b'crop')
+    first = wrapper.query_embed(b'image')
+    second = wrapper.query_embed(b'image')
 
     assert second == first
     assert model.calls() == 1
@@ -200,17 +216,17 @@ def test_second_request_for_the_same_image_skips_the_model(redis):
 def test_cached_response_is_identical_to_the_model_response(redis):
     wrapper, model = make(redis)
 
-    cached = (wrapper.query_embed(b'crop'), wrapper.query_embed(b'crop'))[1]
+    cached = (wrapper.query_embed(b'image'), wrapper.query_embed(b'image'))[1]
 
-    assert cached == CountingModel().query_embed(b'crop')
+    assert cached == CountingModel().query_embed(b'image')
 
 
 def test_single_request_uses_the_single_image_path(redis):
     wrapper, model = make(redis)
 
-    wrapper.query_embed(b'crop')
+    wrapper.query_embed(b'image')
 
-    assert model.singles == [b'crop'] and model.batches == []
+    assert model.singles == [b'image'] and model.batches == []
 
 
 def test_batch_runs_the_model_on_misses_only_and_keeps_order(redis):
@@ -235,13 +251,13 @@ def test_fully_cached_batch_never_calls_the_model(redis):
 
 
 def test_single_and_batch_requests_share_entries(redis):
-    # The worker's batch (#4) reuses what the searches' single calls (#2) stored.
+    # An indexing batch reuses what an earlier single-image search stored.
     wrapper, model = make(redis)
-    wrapper.query_embed(b'loan-crop')
+    wrapper.query_embed(b'searched-image')
 
-    wrapper.query_embed_batch([b'loan-crop', b'blacklist-upload'])
+    wrapper.query_embed_batch([b'searched-image', b'new-image'])
 
-    assert model.batches == [[b'blacklist-upload']]
+    assert model.batches == [[b'new-image']]
 
 
 def test_dino_entry_is_shared_whatever_models_are_loaded(redis):
@@ -249,30 +265,30 @@ def test_dino_entry_is_shared_whatever_models_are_loaded(redis):
     # vector an instance with CLIP stored.
     with_clip, _ = make(redis, CountingModel(['clip', 'dino']))
     dino_only, model = make(redis, CountingModel(['dino']))
-    with_clip.query_embed(b'crop')
+    with_clip.query_embed(b'image')
 
-    response = dino_only.query_embed(b'crop')
+    response = dino_only.query_embed(b'image')
 
     assert model.calls() == 0
-    assert response == CountingModel(['dino']).query_embed(b'crop')
+    assert response == CountingModel(['dino']).query_embed(b'image')
 
 
 def test_entry_without_the_models_vector_is_a_miss(redis):
     wrapper, model = make(redis, CountingModel(['dino']))
-    key = wrapper.cache.key(model_id('dino'), image_digest(b'crop'))
+    key = wrapper.cache.key(model_id('dino'), image_digest(b'image'))
     redis.store[key] = encode_vectors({'clip': [1.0]})
 
-    wrapper.query_embed(b'crop')
+    wrapper.query_embed(b'image')
 
     assert model.calls() == 1
 
 
 def test_unreadable_entry_is_a_miss(redis):
     wrapper, model = make(redis, CountingModel(['dino']))
-    key = wrapper.cache.key(model_id('dino'), image_digest(b'crop'))
+    key = wrapper.cache.key(model_id('dino'), image_digest(b'image'))
     redis.store[key] = 'not json'
 
-    wrapper.query_embed(b'crop')
+    wrapper.query_embed(b'image')
 
     assert model.calls() == 1
 
@@ -283,26 +299,26 @@ def test_unreadable_entry_is_a_miss(redis):
 def test_request_for_dino_runs_and_stores_dino_only(redis):
     wrapper, model = make(redis)
 
-    response = wrapper.query_embed(b'crop', models=['dino'])
+    response = wrapper.query_embed(b'image', models=['dino'])
 
-    assert response == CountingModel().query_embed(b'crop', models=['dino'])
+    assert response == CountingModel().query_embed(b'image', models=['dino'])
     assert model.models_asked == [['dino']]
     assert [key for key, _ in redis.adds] == [
-        f'emb:v1:dinov3-vitl16:{image_digest(b"crop")}'
+        f'emb:v1:dinov3-vitl16:{image_digest(b"image")}'
     ]
 
 
-def test_loan_flow_runs_each_model_once(redis):
-    # #2 blacklist and #3 repeat search ask for DINO; #4 indexing asks for
-    # DINO and CLIP. DINO runs once (at #2) and CLIP once (at #4).
+def test_searches_then_indexing_run_each_model_once(redis):
+    # Two searches ask for DINO; indexing then asks for DINO and CLIP. DINO
+    # runs once (first search) and CLIP once (indexing).
     wrapper, model = make(redis)
 
-    wrapper.query_embed(b'crop', models=['dino'])  # #2
-    wrapper.query_embed(b'crop', models=['dino'])  # #3: hit
-    indexed = wrapper.query_embed_batch([b'crop'], models=BOTH)  # #4
+    wrapper.query_embed(b'image', models=['dino'])  # first search
+    wrapper.query_embed(b'image', models=['dino'])  # second search: hit
+    indexed = wrapper.query_embed_batch([b'image'], models=BOTH)  # indexing
 
     assert model.models_asked == [['dino'], ['clip']]
-    assert indexed == CountingModel().query_embed_batch([b'crop'], models=BOTH)
+    assert indexed == CountingModel().query_embed_batch([b'image'], models=BOTH)
 
 
 def test_batch_with_different_misses_per_image_keeps_order(redis):
@@ -327,8 +343,8 @@ def test_batch_with_different_misses_per_image_keeps_order(redis):
 def test_requests_without_models_get_dino_only(redis):
     wrapper, model = make(redis)
 
-    single = wrapper.query_embed(b'crop')
-    batch = wrapper.query_embed_batch([b'crop', b'other'])
+    single = wrapper.query_embed(b'image')
+    batch = wrapper.query_embed_batch([b'image', b'other'])
 
     assert [list(entry) for entry in single] == [['dino']]
     assert [list(entry) for entry in batch] == [['dino']]
@@ -338,8 +354,8 @@ def test_requests_without_models_get_dino_only(redis):
 def test_response_keeps_the_loaded_order_and_drops_duplicates(redis):
     wrapper, _ = make(redis)
 
-    single = wrapper.query_embed(b'crop', models=['dino', 'clip', 'dino'])
-    batch = wrapper.query_embed_batch([b'crop'], models=['dino', 'clip'])
+    single = wrapper.query_embed(b'image', models=['dino', 'clip', 'dino'])
+    batch = wrapper.query_embed_batch([b'image'], models=['dino', 'clip'])
 
     assert [list(entry) for entry in single] == [['clip'], ['dino']]
     assert [list(entry) for entry in batch] == [['clip'], ['dino']]
@@ -350,8 +366,8 @@ def test_model_not_loaded_is_refused_before_anything_runs(redis):
     wrapper, model = make(redis, CountingModel(['dino']), limiter=limiter)
 
     for call in (
-        lambda: wrapper.query_embed(b'crop', models=['clip']),
-        lambda: wrapper.query_embed_batch([b'crop'], models=['clip', 'dino']),
+        lambda: wrapper.query_embed(b'image', models=['clip']),
+        lambda: wrapper.query_embed_batch([b'image'], models=['clip', 'dino']),
     ):
         with pytest.raises(ModelNotLoadedError, match='Model not loaded: clip'):
             call()
@@ -385,9 +401,9 @@ def test_redis_read_failure_falls_back_to_the_model(redis):
     wrapper, model = make(redis)
     redis.fail_reads = True
 
-    response = wrapper.query_embed(b'crop')
+    response = wrapper.query_embed(b'image')
 
-    assert response == CountingModel().query_embed(b'crop')
+    assert response == CountingModel().query_embed(b'image')
     assert model.calls() == 1
 
 
@@ -521,9 +537,9 @@ def test_redis_write_failure_does_not_fail_the_request(redis):
 def test_misses_take_a_model_slot_and_hits_do_not(redis):
     wrapper, _ = make(redis, limiter=SlidingWindowRateLimiter([(1, 60.0)]))
 
-    wrapper.query_embed(b'crop')  # miss: uses the only slot
-    wrapper.query_embed(b'crop')  # hit: needs none
-    wrapper.query_embed_batch([b'crop'])  # hit
+    wrapper.query_embed(b'image')  # miss: uses the only slot
+    wrapper.query_embed(b'image')  # hit: needs none
+    wrapper.query_embed_batch([b'image'])  # hit
 
     with pytest.raises(ModelRateLimitedError) as raised:
         wrapper.query_embed(b'other')  # miss, no slot left
@@ -534,9 +550,9 @@ def test_without_a_cache_every_request_takes_a_model_slot():
     model = CountingModel()
     wrapper = CachedImageEmbedding(model, None, SlidingWindowRateLimiter([(1, 60.0)]))
 
-    assert wrapper.query_embed(b'crop') == CountingModel().query_embed(b'crop')
+    assert wrapper.query_embed(b'image') == CountingModel().query_embed(b'image')
     with pytest.raises(ModelRateLimitedError):
-        wrapper.query_embed(b'crop')
+        wrapper.query_embed(b'image')
     assert model.calls() == 1
 
 
@@ -545,7 +561,7 @@ def test_concurrent_misses_on_the_same_image_run_the_model_once(redis):
     results = []
 
     def request():
-        results.append(wrapper.query_embed(b'crop'))
+        results.append(wrapper.query_embed(b'image'))
 
     threads = [threading.Thread(target=request) for _ in range(3)]
     for thread in threads:
@@ -565,7 +581,7 @@ def test_request_answered_by_the_second_check_uses_no_model_slot(redis):
     wrapper, model = make(redis, CountingModel(delay=0.2), limiter=limiter)
 
     threads = [
-        threading.Thread(target=wrapper.query_embed, args=(b'crop',)) for _ in range(3)
+        threading.Thread(target=wrapper.query_embed, args=(b'image',)) for _ in range(3)
     ]
     for thread in threads:
         thread.start()
@@ -616,7 +632,7 @@ def test_slot_gone_after_the_lock_still_refuses_without_running_the_model(redis)
     )
 
     with pytest.raises(ModelRateLimitedError) as raised:
-        wrapper.query_embed(b'crop')
+        wrapper.query_embed(b'image')
 
     assert raised.value.retry_after == 2.0
     assert model.calls() == 0

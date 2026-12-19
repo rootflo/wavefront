@@ -327,7 +327,7 @@ async def test_reply_without_dino_is_a_400(monkeypatch, search):
 async def test_inference_errors_are_raised_not_returned_as_no_results(
     monkeypatch, search, client, expected_status
 ):
-    # An empty result would read as "no match": wrong for a blacklist check.
+    # An empty result would read as "no match": wrong for a duplicate check.
     _install(monkeypatch, client)
 
     with pytest.raises(HTTPException) as raised:

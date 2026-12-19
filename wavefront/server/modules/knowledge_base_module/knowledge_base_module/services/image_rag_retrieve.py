@@ -86,7 +86,7 @@ class ImageRagRetrieve:
         ``models`` only, by model name.
 
         Errors are raised, never turned into "no results" (an empty list
-        would read as "no match", a wrong answer for a blacklist check):
+        would read as "no match", a wrong answer for a duplicate check):
         - the service refused the request (400: e.g. a model it has not
           loaded) or its reply lacks a requested model -> 400;
         - any other error status or an unreadable reply -> 502;

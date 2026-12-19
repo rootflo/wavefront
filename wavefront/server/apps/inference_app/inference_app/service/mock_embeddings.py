@@ -44,8 +44,9 @@ def _stable_hash(*parts: bytes) -> int:
 
 
 def _unit_vector(seed: int, dim: int) -> List[float]:
+    """float32 values, like the real models' output."""
     vector = np.random.default_rng(seed).standard_normal(dim)
-    return (vector / np.linalg.norm(vector)).tolist()
+    return (vector / np.linalg.norm(vector)).astype(np.float32).tolist()
 
 
 def _decode(image_content: bytes) -> Image.Image:
