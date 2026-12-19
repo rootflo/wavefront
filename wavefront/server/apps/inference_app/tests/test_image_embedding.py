@@ -99,7 +99,9 @@ def test_clip_features_are_the_projected_image_embedding():
 def test_query_embed_batch_returns_unit_vectors_per_image():
     embedder = tiny_embedder()
 
-    [clip, dino] = embedder.query_embed_batch([png('red'), png('blue')])
+    [clip, dino] = embedder.query_embed_batch(
+        [png('red'), png('blue')], models=['dino', 'clip']
+    )
 
     assert len(clip['clip']) == len(dino['dino']) == 2
     assert all(len(v) == PROJECTION_DIM for v in clip['clip'])
@@ -111,7 +113,7 @@ def test_query_embed_batch_returns_unit_vectors_per_image():
 def test_query_embed_returns_unit_vectors():
     embedder = tiny_embedder()
 
-    [clip, dino] = embedder.query_embed(png('green'))
+    [clip, dino] = embedder.query_embed(png('green'), models=['dino', 'clip'])
 
     assert len(clip['clip']) == PROJECTION_DIM
     assert len(dino['dino']) == DINO_HIDDEN

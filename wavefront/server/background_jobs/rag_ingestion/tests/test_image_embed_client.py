@@ -47,9 +47,12 @@ class FakeInferenceService:
         self.batch_responses = list(batch_responses)
         self.batch_sizes: List[int] = []
         self.single_calls = 0
+        # 'models' of every request, in order
+        self.models_asked: List = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        self.models_asked.append(body.get('models'))
         if request.url.path == BATCH_PATH:
             contents = [base64.b64decode(i) for i in body['image_batch']]
             self.batch_sizes.append(len(contents))
@@ -248,3 +251,82 @@ def test_429_waits_for_retry_after_capped_at_60s(
     assert results[0].error is None
     # initial_delay is 0 in these tests, so any wait comes from Retry-After
     assert sleeps == [expected_wait]
+
+
+def test_every_request_asks_for_dino_and_clip(make_client):
+    service = FakeInferenceService()
+    client = make_client(service, batch_size=2)
+
+    client.embed_images([b'a', b'bb', b'bad'])  # a batch, then single calls
+    client.embed_image(b'a')
+
+    assert service.batch_sizes and service.single_calls
+    assert all(models == ['dino', 'clip'] for models in service.models_asked)
+
+
+class DinoOnlyInferenceService(FakeInferenceService):
+    """Answers without CLIP (a reply missing a model the worker asked for)."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        response = super().__call__(request)
+        if response.status_code != 200:
+            return response
+        entries = json.loads(response.content)['data']['response']
+        dino_only = [entry for entry in entries if 'dino' in entry]
+        return httpx.Response(200, json={'data': {'response': dino_only}})
+
+
+def test_replies_without_clip_fail_instead_of_saving_dino_only(make_client):
+    client = make_client(DinoOnlyInferenceService(), batch_size=2)
+
+    results = client.embed_images([b'a', b'bb', b'ccc'])
+
+    assert all(r.embedding is None for r in results)
+    assert all('Missing CLIP' in str(r.error) for r in results)
+    with pytest.raises(ValueError, match='Missing CLIP'):
+        client.embed_image(b'a')
+
+
+def test_clip_not_loaded_fails_every_image(make_client):
+    # The inference service refuses CLIP with 400 when it is not loaded; the
+    # per-image fallback gets the same 400, so every image fails.
+    def not_loaded(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json={'meta': {'status': 'failure', 'error': 'Model not loaded: clip'}}
+        )
+
+    client = make_client(FakeInferenceService(), batch_size=2)
+    client._client = httpx.Client(transport=httpx.MockTransport(not_loaded))
+
+    results = client.embed_images([b'a', b'bb'])
+
+    assert all(r.embedding is None and r.error is not None for r in results)
+
+
+def test_response_entries_are_found_by_name_not_position():
+    body = {'data': {'response': [{'dino': [[2.0]]}, {'clip': [[1.0]]}]}}
+
+    clip, dino = ImageEmbedding._parse_response(body, expected_count=1)
+
+    assert (clip, dino) == ([[1.0]], [[2.0]])
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        {'data': {'response': []}},
+        {'data': {'response': [{'clip': [[1.0]]}]}},
+        {'data': {'response': [{'dino': [[1.0]]}]}},
+        {'unexpected': True},
+    ],
+)
+def test_responses_without_both_models_are_rejected(body):
+    with pytest.raises(ValueError):
+        ImageEmbedding._parse_response(body, expected_count=1)
+
+
+def test_count_mismatch_is_rejected():
+    body = {'data': {'response': [{'clip': [[1.0]]}, {'dino': [[2.0]]}]}}
+
+    with pytest.raises(ValueError, match='Expected 2 embeddings'):
+        ImageEmbedding._parse_response(body, expected_count=2)

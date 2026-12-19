@@ -14,6 +14,11 @@ from rag_ingestion.models.knowledge_base_embeddings import KnowledgeBaseEmbeddin
 # one call per image would only add load, so the chunk fails and is retried later.
 PER_IMAGE_FALLBACK_STATUSES = {400, 413}
 
+# Every saved image gets a DINO and a CLIP vector: the inference service is
+# asked for both by name. If CLIP is not loaded there (INFERENCE_LOAD_CLIP
+# false) it answers 400 and indexing fails, rather than saving DINO only.
+SAVE_MODELS = ['dino', 'clip']
+
 
 @dataclass
 class ImageEmbeddingResult:
@@ -24,7 +29,8 @@ class ImageEmbeddingResult:
 
 
 class ImageEmbedding:
-    """Image embeddings via the inference service (CLIP + DINO)."""
+    """Image embeddings via the inference service: DINO and CLIP for every
+    image."""
 
     def __init__(
         self,
@@ -53,7 +59,8 @@ class ImageEmbedding:
 
     def embed_image(self, file_content: bytes) -> KnowledgeBaseEmbeddingObject:
         body = self._post_with_retry(
-            self._embed_url, {'image_data': self._encode(file_content)}
+            self._embed_url,
+            {'image_data': self._encode(file_content), 'models': SAVE_MODELS},
         )
         clip, dino = self._parse_response(body, expected_count=None)
         return self._to_embedding(clip, dino)
@@ -75,7 +82,10 @@ class ImageEmbedding:
         try:
             body = self._post_with_retry(
                 self._embed_batch_url,
-                {'image_batch': [self._encode(content) for content in chunk]},
+                {
+                    'image_batch': [self._encode(content) for content in chunk],
+                    'models': SAVE_MODELS,
+                },
             )
             clips, dinos = self._parse_response(body, expected_count=len(chunk))
         except httpx.HTTPStatusError as err:
@@ -91,7 +101,7 @@ class ImageEmbedding:
             return [ImageEmbeddingResult(error=err) for _ in chunk]
         return [
             ImageEmbeddingResult(embedding=self._to_embedding(clip, dino))
-            for clip, dino in zip(clips, dinos)
+            for clip, dino in zip(clips or [None] * len(dinos), dinos)
         ]
 
     def _embed_one(self, content: bytes) -> ImageEmbeddingResult:
@@ -113,30 +123,36 @@ class ImageEmbedding:
     def _parse_response(body: Any, expected_count: Optional[int]):
         """Pull the CLIP and DINO vectors out of a (batch) embedding response.
 
+        The response is a list of one-key entries, one per model, e.g.
+        ``[{"clip": ...}, {"dino": ...}]``. Entries are found by name, not by
+        position. Both are required (SAVE_MODELS): a reply missing either is
+        an error, never saved with one vector.
+
         Returns (clip, dino): single vectors when expected_count is None, else
         lists of expected_count vectors.
         """
         embeddings = (
             body.get('data', {}).get('response') if isinstance(body, dict) else None
         )
-        if not isinstance(embeddings, list) or len(embeddings) < 2:
+        if not isinstance(embeddings, list) or not embeddings:
             raise ValueError(
-                f'Unexpected embedding response shape — expected list of at least 2 entries: {body!r}'
+                f'Unexpected embedding response shape — expected a non-empty list: {body!r}'
             )
 
-        clip_entry, dino_entry = embeddings[0], embeddings[1]
-        if not isinstance(clip_entry, dict) or 'clip' not in clip_entry:
+        vectors = {}
+        for entry in embeddings:
+            if isinstance(entry, dict):
+                vectors.update(entry)
+        missing = [name for name in ('dino', 'clip') if not vectors.get(name)]
+        if missing:
             raise ValueError(
-                f'Missing CLIP embedding in response entry: {clip_entry!r}'
-            )
-        if not isinstance(dino_entry, dict) or 'dino' not in dino_entry:
-            raise ValueError(
-                f'Missing DINO embedding in response entry: {dino_entry!r}'
+                f'Missing {" and ".join(m.upper() for m in missing)} embedding '
+                f'in response: {body!r}'
             )
 
-        clip, dino = clip_entry['clip'], dino_entry['dino']
+        clip, dino = vectors['clip'], vectors['dino']
         if expected_count is not None and (
-            len(clip) != expected_count or len(dino) != expected_count
+            len(dino) != expected_count or len(clip) != expected_count
         ):
             raise ValueError(
                 f'Expected {expected_count} embeddings per model, got '
@@ -146,10 +162,10 @@ class ImageEmbedding:
 
     @staticmethod
     def _to_embedding(
-        clip: List[float], dino: List[float]
+        clip: Optional[List[float]], dino: List[float]
     ) -> KnowledgeBaseEmbeddingObject:
         return KnowledgeBaseEmbeddingObject(
-            embedding_vector=clip,
+            embedding_vector=clip or [],
             embedding_vector_1=dino,
             chunk_text='image data',
             chunk_index='chunk_0',

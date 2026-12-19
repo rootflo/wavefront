@@ -24,6 +24,8 @@ from inference_app.service.mock_embeddings import (
     MockTextEmbedding,
 )
 
+BOTH = ['dino', 'clip']
+
 
 def image_bytes(shape='square', color='red', fmt='PNG') -> bytes:
     image = Image.new('RGB', (64, 64), 'white')
@@ -64,7 +66,7 @@ def test_mock_mode_decision(monkeypatch, setting, torch_installed, expected):
 
 
 def test_image_vectors_have_real_shapes_and_are_unit_length():
-    clip, dino = MockImageEmbedding().query_embed(image_bytes())
+    clip, dino = MockImageEmbedding().query_embed(image_bytes(), models=BOTH)
 
     assert len(clip['clip']) == CLIP_DIM and len(dino['dino']) == DINO_DIM
     assert norm(clip['clip']) == pytest.approx(1.0)
@@ -83,8 +85,8 @@ def test_same_picture_gives_the_same_vectors_even_re_encoded():
 def test_different_pictures_give_different_vectors():
     model = MockImageEmbedding()
 
-    square = model.query_embed(image_bytes('square'))[0]['clip']
-    circle = model.query_embed(image_bytes('circle'))[0]['clip']
+    square = model.query_embed(image_bytes('square'), models=['clip'])[0]['clip']
+    circle = model.query_embed(image_bytes('circle'), models=['clip'])[0]['clip']
 
     assert cosine(square, circle) < 0.5
 
@@ -93,10 +95,17 @@ def test_batch_matches_single_and_keeps_order():
     model = MockImageEmbedding()
     images = [image_bytes('square'), image_bytes('circle', 'blue')]
 
-    [clips, dinos] = model.query_embed_batch(images)
+    [clips, dinos] = model.query_embed_batch(images, models=BOTH)
 
-    assert clips['clip'] == [model.query_embed(i)[0]['clip'] for i in images]
-    assert dinos['dino'] == [model.query_embed(i)[1]['dino'] for i in images]
+    assert clips['clip'] == [model.query_embed(i, BOTH)[0]['clip'] for i in images]
+    assert dinos['dino'] == [model.query_embed(i, BOTH)[1]['dino'] for i in images]
+
+
+def test_image_requests_without_models_get_dino_only():
+    model = MockImageEmbedding()
+
+    assert [list(e) for e in model.query_embed(image_bytes())] == [['dino']]
+    assert [list(e) for e in model.query_embed_batch([image_bytes()])] == [['dino']]
 
 
 def test_undecodable_images_raise_like_the_real_model():
@@ -178,6 +187,9 @@ def mock_app():
     with (
         container.config.models.mock_models.override('true'),
         container.rate_limiter.override(providers.Object(SlidingWindowRateLimiter([]))),
+        container.model_rate_limiter.override(
+            providers.Object(SlidingWindowRateLimiter([]))
+        ),
     ):
         with TestClient(server.app) as client:  # runs the lifespan
             yield client
@@ -196,10 +208,12 @@ def test_image_endpoints_work_in_mock_mode(mock_app):
     encoded = base64.b64encode(image_bytes()).decode('ascii')
 
     single = mock_app.post(
-        '/inference/v1/query/embeddings', json={'image_data': encoded}
+        '/inference/v1/query/embeddings',
+        json={'image_data': encoded, 'models': BOTH},
     )
     batch = mock_app.post(
-        '/inference/v1/query/embeddings/batch', json={'image_batch': [encoded, encoded]}
+        '/inference/v1/query/embeddings/batch',
+        json={'image_batch': [encoded, encoded], 'models': BOTH},
     )
 
     assert single.status_code == 200
@@ -218,3 +232,30 @@ def test_text_endpoint_works_in_mock_mode(mock_app):
     data = response.json()['data']
     assert (data['dense_dim'], data['sparse_dim']) == (TEXT_DENSE_DIM, TEXT_SPARSE_DIM)
     assert len(data['response']) == 2
+
+
+def test_mock_mode_never_uses_the_embedding_cache(monkeypatch):
+    # Mock vectors are fake: a mock instance must not read or fill a shared
+    # Redis, even with embedding_cache.enabled on.
+    from inference_app import server
+    from inference_app.models import setup
+
+    def no_cache(config):
+        raise AssertionError('mock mode must not build the embedding cache')
+
+    monkeypatch.setattr(setup, 'build_embedding_cache', no_cache)
+    container = server.application_container
+    with (
+        container.config.models.mock_models.override('true'),
+        container.config.embedding_cache.enabled.override('true'),
+        container.rate_limiter.override(providers.Object(SlidingWindowRateLimiter([]))),
+        container.model_rate_limiter.override(
+            providers.Object(SlidingWindowRateLimiter([]))
+        ),
+    ):
+        try:
+            with TestClient(server.app):  # runs the lifespan
+                assert container.image_embedding().cache is None
+        finally:
+            container.image_embedding.reset_override()
+            container.text_embedding_provider.reset()

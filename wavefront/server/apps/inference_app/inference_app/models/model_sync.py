@@ -182,31 +182,38 @@ def _ensure_cache_dir(cache_dir: str) -> Path:
 
 def sync_embedding_models(
     *,
-    clip_uri: str,
+    clip_uri: str | None,
     dino_uri: str,
     cache_dir: str,
     cloud_provider: str,
     account_url: str | None = None,
-) -> tuple[Path, Path]:
+    include_clip: bool = True,
+) -> tuple[Path | None, Path]:
     """
     Resolve CLIP and DINO model directories from config.
 
     Each URI can be a cloud URI for *cloud_provider* or a local directory path.
     Cloud sources are synced to cache_dir; local paths are used directly.
+    With include_clip False, CLIP is neither required nor downloaded.
 
     Returns:
-        (clip_model_dir, dino_model_dir) — local directories ready for from_pretrained().
+        (clip_model_dir, dino_model_dir) — local directories ready for
+        from_pretrained(); clip_model_dir is None when include_clip is False.
 
     Raises:
         ValueError: If required URIs are missing or point to invalid sources.
     """
     cache_root = _ensure_cache_dir(cache_dir)
-    clip_dir = resolve_model_dir(
-        'models.clip_vit_base_patch32_uri',
-        clip_uri,
-        cache_root,
-        cloud_provider=cloud_provider,
-        account_url=account_url,
+    clip_dir = (
+        resolve_model_dir(
+            'models.clip_vit_base_patch32_uri',
+            clip_uri,
+            cache_root,
+            cloud_provider=cloud_provider,
+            account_url=account_url,
+        )
+        if include_clip
+        else None
     )
     dino_dir = resolve_model_dir(
         'models.dinov3_vitl16_uri',
