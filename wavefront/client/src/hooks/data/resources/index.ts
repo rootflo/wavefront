@@ -5,6 +5,7 @@ export * from './authenticators';
 export * from './chatbots';
 export * from './configurations';
 export * from './datasources';
+export * from './developer-settings';
 export * from './email-connections';
 export * from './guardrails';
 export * from './knowledge-bases';

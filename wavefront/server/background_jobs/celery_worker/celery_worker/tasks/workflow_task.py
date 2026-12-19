@@ -7,11 +7,12 @@ from common_module.log.logger import logger
 
 from celery_worker.celery_app import app
 from celery_worker.event_loop import get_event_loop
-from celery_worker.services import get_services
+from celery_worker.services import get_result_cache, get_services
 from celery_worker.settings import MAX_RETRIES, RETRY_DELAY
 from celery_worker.tasks.helpers import (
     build_history,
     now_iso,
+    publish_failure,
     publish_result,
     reconstruct_inputs,
     save_json,
@@ -19,21 +20,26 @@ from celery_worker.tasks.helpers import (
 
 
 async def _run(task, payload: Dict) -> None:
-    services = get_services()
     execution_id = payload['execution_id']
-
-    publish_result(
-        services.cache,
-        execution_id,
-        {
-            'execution_id': execution_id,
-            'status': 'in_progress',
-            'started_at': now_iso(),
-            'error': '',
-        },
-    )
+    in_progress_published = False
 
     try:
+        cache = get_result_cache()
+        publish_result(
+            cache,
+            execution_id,
+            {
+                'execution_id': execution_id,
+                'status': 'in_progress',
+                'started_at': now_iso(),
+                'error': '',
+            },
+        )
+        in_progress_published = True
+        # Set up inside the try so a failure here still reports the run as
+        # failed instead of leaving it pending.
+        services = get_services()
+
         inputs = await asyncio.to_thread(
             reconstruct_inputs, payload, services.cloud_storage
         )
@@ -79,7 +85,7 @@ async def _run(task, payload: Dict) -> None:
         )
 
         publish_result(
-            services.cache,
+            cache,
             execution_id,
             {
                 'execution_id': execution_id,
@@ -97,16 +103,9 @@ async def _run(task, payload: Dict) -> None:
         error_msg = str(exc)
         logger.error(f'Workflow execution failed: {execution_id} — {error_msg}')
 
-        publish_result(
-            services.cache,
-            execution_id,
-            {
-                'execution_id': execution_id,
-                'status': 'failed',
-                'error': error_msg,
-                'completed_at': now_iso(),
-            },
-        )
+        # Avoid another Redis retry cycle if setup or the first publish failed.
+        if in_progress_published:
+            publish_failure(cache, execution_id, error_msg)
         raise  # triggers Celery retry if MAX_RETRIES > 0
 
 

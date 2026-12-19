@@ -12,7 +12,6 @@ token and the HMAC client secrets are ``user_management_module``'s data.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Awaitable, Callable, Sequence
 
 from authz_module import AuthenticationError, Principal
@@ -30,6 +29,8 @@ from authz_module.authn import (
 from authz_module.principal import service_principal
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
+from common_module.utils.route_matching import matches_any_route
+from common_module.utils.route_matching import matches_dynamic_route  # noqa: F401
 from fastapi import status
 from starlette.datastructures import Headers
 from starlette.requests import Request
@@ -51,25 +52,6 @@ def _request_id(request: Request) -> str:
 def mtls_principal_prefixes(namespaces: Sequence[str]) -> tuple[str, ...]:
     """SPIFFE ID prefixes a caller in one of ``namespaces`` presents."""
     return spiffe_namespace_prefixes(namespaces)
-
-
-def matches_dynamic_route(path: str, route_pattern: str) -> bool:
-    """Whether ``path`` matches a pattern with ``{param}`` placeholders.
-
-    A placeholder matches exactly one path segment.
-    """
-    regex_pattern = re.sub(r'\{[^}]+\}', 'PLACEHOLDER', route_pattern)
-    regex_pattern = re.escape(regex_pattern)
-    regex_pattern = regex_pattern.replace('PLACEHOLDER', r'[^/]+')
-    return bool(re.match(f'^{regex_pattern}$', path))
-
-
-def matches_any_route(path: str, route_patterns: Sequence[str]) -> bool:
-    """Check if a path matches any route in the list (supports {param} placeholders)."""
-    return any(
-        path == pattern if '{' not in pattern else matches_dynamic_route(path, pattern)
-        for pattern in route_patterns
-    )
 
 
 def is_request_hmac(headers: Headers) -> bool:

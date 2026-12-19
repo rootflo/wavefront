@@ -66,6 +66,7 @@
             "pages": [
               "wavefront/running-workflows",
               "wavefront/integrating-an-app",
+              "wavefront/payload-encryption",
               "wavefront/users-and-access",
               "wavefront/chatbots",
               "wavefront/deploy-as-code"
