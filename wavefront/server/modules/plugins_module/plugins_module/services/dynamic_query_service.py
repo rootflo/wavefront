@@ -19,7 +19,11 @@ class DynamicQueryService:
         self.cloud_storage_manager = cloud_storage_manager
         self.dynamic_query_repo = dynamic_query_repo
         self.bucket_name = bucket_name
-        self.prefix = 'dynamic_query/v1'
+        # Uploads go under v2/<datasource_id>/. Legacy uploads live at
+        # v1/<query_id>.yaml and are still read through each row's recorded
+        # file_path; keeping the namespaces apart means a new key can never land
+        # on a legacy one, and anything left under v1/ is legacy.
+        self.prefix = 'dynamic_query/v2'
 
     async def _save_file_and_record(
         self, file_content: bytes, file_key: str, yaml_id: str, datasource_id: str

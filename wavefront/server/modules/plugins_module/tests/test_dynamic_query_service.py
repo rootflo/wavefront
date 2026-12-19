@@ -77,7 +77,7 @@ async def test_cancelled_delete_still_removes_the_record():
     run_blocking, started, release = _slow_storage()
     service = _service()
     service.dynamic_query_repo.find_one = AsyncMock(
-        return_value=MagicMock(file_path='dynamic_query/v1/ds/q.yaml')
+        return_value=MagicMock(file_path='dynamic_query/v2/ds/q.yaml')
     )
     service.dynamic_query_repo.delete_all = AsyncMock()
     with patch.object(dynamic_query_service, 'run_blocking', run_blocking):

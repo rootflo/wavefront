@@ -55,12 +55,26 @@ async def test_upload_stores_the_file_under_its_datasource():
     await _service(repo, storage).store_yaml_to_bucket({'id': 'sales'}, 'ds-a')
 
     assert storage.save_small_file.call_args.kwargs['key'] == (
-        'dynamic_query/v1/ds-a/sales.yaml'
+        'dynamic_query/v2/ds-a/sales.yaml'
     )
     repo.upsert.assert_awaited_once_with(
         filters={'name': 'sales', 'datasource_id': 'ds-a'},
-        file_path='dynamic_query/v1/ds-a/sales.yaml',
+        file_path='dynamic_query/v2/ds-a/sales.yaml',
     )
+
+
+@pytest.mark.asyncio
+async def test_uploads_never_land_in_the_legacy_namespace():
+    """Legacy files are dynamic_query/v1/<id>.yaml; even a query id shaped like
+    '<datasource>/<name>' cannot produce one of their keys."""
+    repo = MagicMock(upsert=AsyncMock())
+    storage = MagicMock()
+
+    await _service(repo, storage).store_yaml_to_bucket({'id': 'ds-a/sales'}, 'ds-a')
+
+    key = storage.save_small_file.call_args.kwargs['key']
+    assert key.startswith('dynamic_query/v2/ds-a/')
+    assert not key.startswith('dynamic_query/v1/')
 
 
 @pytest.mark.asyncio
@@ -74,8 +88,8 @@ async def test_same_query_name_on_two_datasources_does_not_overwrite():
 
     keys = [c.kwargs['key'] for c in storage.save_small_file.call_args_list]
     assert keys == [
-        'dynamic_query/v1/ds-a/sales.yaml',
-        'dynamic_query/v1/ds-b/sales.yaml',
+        'dynamic_query/v2/ds-a/sales.yaml',
+        'dynamic_query/v2/ds-b/sales.yaml',
     ]
     filters = [c.kwargs['filters'] for c in repo.upsert.await_args_list]
     assert filters == [
@@ -91,7 +105,7 @@ async def test_same_query_name_on_two_datasources_does_not_overwrite():
 async def test_read_looks_the_query_up_within_its_datasource():
     repo = MagicMock()
     repo.find_one = AsyncMock(
-        return_value=MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml')
+        return_value=MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml')
     )
     storage = MagicMock()
     storage.read_file.return_value = YAML
@@ -102,7 +116,7 @@ async def test_read_looks_the_query_up_within_its_datasource():
 
     repo.find_one.assert_awaited_once_with(name='sales', datasource_id='ds-a')
     storage.read_file.assert_called_once_with(
-        'bucket', 'dynamic_query/v1/ds-a/sales.yaml'
+        'bucket', 'dynamic_query/v2/ds-a/sales.yaml'
     )
     assert name == 'Sales'
     assert queries == [{'id': 'q1', 'query': 'SELECT 1'}]
@@ -141,7 +155,7 @@ async def test_query_uploaded_before_scoping_is_read_from_its_recorded_path():
 async def test_delete_is_scoped_to_its_datasource():
     repo = MagicMock(delete_all=AsyncMock())
     repo.find_one = AsyncMock(
-        return_value=MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml')
+        return_value=MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml')
     )
     storage = MagicMock()
 
@@ -149,7 +163,7 @@ async def test_delete_is_scoped_to_its_datasource():
 
     repo.find_one.assert_awaited_once_with(name='sales', datasource_id='ds-a')
     storage.delete_file.assert_called_once_with(
-        'bucket', 'dynamic_query/v1/ds-a/sales.yaml'
+        'bucket', 'dynamic_query/v2/ds-a/sales.yaml'
     )
     repo.delete_all.assert_awaited_once_with(name='sales', datasource_id='ds-a')
 
@@ -190,8 +204,8 @@ def _compiled(statement):
 @pytest.mark.asyncio
 async def test_list_returns_only_this_datasources_queries_with_paging():
     rows = [
-        MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml'),
-        MagicMock(file_path='dynamic_query/v1/ds-a/churn.yaml'),
+        MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml'),
+        MagicMock(file_path='dynamic_query/v2/ds-a/churn.yaml'),
     ]
     repo, session = _listing_repo(total=5, rows=rows)
 
@@ -205,14 +219,14 @@ async def test_list_returns_only_this_datasources_queries_with_paging():
 
     assert result['yamls'] == [
         {
-            'version': 'v1',
+            'version': 'v2',
             'file': 'sales.yaml',
-            'full_path': 'dynamic_query/v1/ds-a/sales.yaml',
+            'full_path': 'dynamic_query/v2/ds-a/sales.yaml',
         },
         {
-            'version': 'v1',
+            'version': 'v2',
             'file': 'churn.yaml',
-            'full_path': 'dynamic_query/v1/ds-a/churn.yaml',
+            'full_path': 'dynamic_query/v2/ds-a/churn.yaml',
         },
     ]
     assert result['total_count'] == 5
@@ -222,7 +236,7 @@ async def test_list_returns_only_this_datasources_queries_with_paging():
 
 @pytest.mark.asyncio
 async def test_list_has_no_more_on_the_last_page():
-    rows = [MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml')]
+    rows = [MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml')]
     repo, _ = _listing_repo(total=3, rows=rows)
 
     result = await _service(repo).retrive_dynamic_query_yaml('ds-a', limit=2, offset=2)
@@ -248,7 +262,7 @@ async def test_list_returns_every_row_read_so_client_offsets_stay_aligned():
     """A row with an unexpected path is still listed: the client advances its
     offset by the entries returned, which must equal the rows the page read."""
     rows = [
-        MagicMock(file_path='dynamic_query/v1/ds-a/sales.yaml'),
+        MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml'),
         MagicMock(file_path='odd.yaml'),
     ]
     repo, _ = _listing_repo(total=4, rows=rows)
@@ -256,7 +270,7 @@ async def test_list_returns_every_row_read_so_client_offsets_stay_aligned():
     result = await _service(repo).retrive_dynamic_query_yaml('ds-a', limit=2, offset=0)
 
     assert [y['full_path'] for y in result['yamls']] == [
-        'dynamic_query/v1/ds-a/sales.yaml',
+        'dynamic_query/v2/ds-a/sales.yaml',
         'odd.yaml',
     ]
     assert result['yamls'][1] == {
