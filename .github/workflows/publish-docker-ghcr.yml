@@ -7,6 +7,11 @@ name: Publish Docker images to GHCR for Open Source
 #   - branch: the branch name and sha-<commit>
 # Tick "latest" to also move the `latest` tag to this build.
 on:
+  # TEMPORARY, remove before merging: a push to this branch publishes the
+  # wf/1.1.20 release code (see TEST_REF) so the workflow can be tested.
+  push:
+    branches:
+      - CU-14yk43r9f52-Publish-OSS-dockers
   workflow_dispatch:
     inputs:
       latest:
@@ -49,10 +54,13 @@ jobs:
             dockerfile: wavefront/client/Dockerfile
     env:
       REPOSITORY: ${{ github.repository_owner }}/${{ matrix.image }}
+      # TEMPORARY, remove before merging: the code test pushes build.
+      TEST_REF: refs/tags/wf/1.1.20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event_name == 'push' && env.TEST_REF || github.ref }}
           persist-credentials: false
 
       - name: Free disk space
@@ -73,13 +81,15 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
+          # Tags and revision come from the code checked out above.
+          context: git
           images: ghcr.io/${{ env.REPOSITORY }}
           flavor: latest=false
           tags: |
             type=match,pattern=wf/(.*),group=1
             type=ref,event=branch
             type=sha
-            type=raw,value=latest,enable=${{ inputs.latest }}
+            type=raw,value=latest,enable=${{ inputs.latest || false }}
           labels: |
             org.opencontainers.image.title=${{ matrix.image }}
             org.opencontainers.image.licenses=AGPL-3.0
