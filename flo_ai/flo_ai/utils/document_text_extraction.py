@@ -254,7 +254,7 @@ def _collect_docx_element(element, document, parts: List[str]) -> None:
     elif tag.endswith('}tbl'):
         rows = _trim_trailing_empty(
             [
-                [cell.text.strip() for cell in row.cells]
+                [_docx_cell_text(cell, document) for cell in row.cells]
                 for row in Table(element, document).rows
             ]
         )
@@ -265,6 +265,20 @@ def _collect_docx_element(element, document, parts: List[str]) -> None:
             if child.tag.endswith('}sdtContent'):
                 for nested in child.iterchildren():
                     _collect_docx_element(nested, document, parts)
+
+
+def _docx_cell_text(cell, document) -> str:
+    """Text of one table cell, including tables nested inside it.
+
+    python-docx's ``cell.text`` joins only the cell's own paragraphs, so a
+    table placed inside a cell is dropped with no error. Slips and schedules
+    routinely do this (a "Sum Insured" row whose value cell holds the whole
+    breakdown table), so walk the cell's children the same way as the body.
+    """
+    parts: List[str] = []
+    for child in cell._tc.iterchildren():
+        _collect_docx_element(child, document, parts)
+    return '\n'.join(parts).strip()
 
 
 def _extract_docx(data: bytes, budget: int) -> Tuple[str, bool]:
