@@ -3,9 +3,9 @@
   <img src="./images/wavefront-icon.png" alt="Wavefront" width="300"/>
   </a>
 </p>
-<h2 align="center">Enterprise AI Middleware For Building Production Ready AI Applications</h2>
-<h3 align="center">Open source alternative to UnifyApps, LyzrAI, SuperAGI & AgentGPT</h3>
-<h4 align="center">Alternative to n8n, for building enterprise grade AI workflows</h4>
+<h2 align="center">The Open Source Agent Factory for the Enterprise</h2>
+<h3 align="center">Spin up compliance-ready AI agents in no time, for any enterprise problem</h3>
+<h4 align="center">An open source alternative to Microsoft Copilot Studio, Salesforce Agentforce, UnifyApps and Lyzr</h4>
 
 <p align="center">
   <a href="https://github.com/rootflo/flo-ai/stargazers">
@@ -43,21 +43,58 @@
 
   <hr />
 
-## What is Wavefront ?
+## What is Wavefront?
 
-Wavefront AI is an open-source middleware platform for building production AI applications on enterprise data. It lets you:
-- Connect to databases, APIs and cloud storage, and query them with access control and audit logging
-- Use any LLM or SLM, hosted or self-hosted
-- Build agents, multi-agent workflows, chatbots and voice agents on top of that data, configured in YAML and versioned
-- Add authentication, role-based access control, observability and evaluation to all of them
+Wavefront is an **Agent Factory**: one place to build, govern and run all of your company's AI agents, on your own infrastructure.
 
-## What people build with Wavefront ?
-- AI agents and workflows that audit, underwrite, supervise contact centers and automate business processes
-- Knowledge bases and RAG applications for internal enterprise use
-- Voice agents for collections and sales, over inbound and outbound phone calls
-- Chatbots that give each user a persistent conversation with a configured model
-- Workflows that combine multiple data sources, knowledge bases and services
+The first agent is rarely the hard part. The tenth is, when every team has wired up its own data access, permissions, logging and deployment. Wavefront builds those once, and every agent you make uses them:
 
+1. **Connect** your databases, files, APIs and models once, for every agent to reuse.
+2. **Build** agents, multi-agent workflows, chatbots and voice agents in YAML, with any hosted or self-hosted LLM.
+3. **Govern** them with access control, guardrails and an audit trail.
+4. **Ship** by saving. Each save is a validated version that you can promote or roll back, without redeploying.
+5. **Observe** every run with OpenTelemetry, in the monitoring tools you already use.
+
+Build your first agent and workflow in about 15 minutes with the [Quickstart](https://wavefront.rootflo.ai/wavefront/quickstart).
+
+## What can you build?
+
+If the work involves reading, deciding, writing or talking, you can build an agent for it. Some examples:
+
+| Team | Example agents |
+|---|---|
+| **Customer support** | Answer questions from your knowledge base, triage incoming email, take phone calls |
+| **Marketing** | Draft campaign content, check it against your brand rules, adapt it for each audience |
+| **Lead generation and sales** | Research and score leads, draft outreach, make qualification calls |
+| **Finance and lending** | Verify documents, support underwriting, follow up on collections by phone |
+| **Risk and compliance** | Audit records against policy, review contact center calls, flag exceptions for a person to decide |
+| **Operations and IT** | Extract data from documents, reconcile systems, run scheduled reports |
+
+The [guides](https://wavefront.rootflo.ai/guides/document-verification) build several of these patterns end to end.
+
+## Built for compliance
+
+Every agent runs behind the same set of controls, so you don't have to build them again for each use case.
+
+| Control | What it does | Default |
+|---|---|---|
+| **[Access control](https://wavefront.rootflo.ai/wavefront/users-and-access)** | Users, groups and roles, plus single sign-on with Google and Microsoft once you configure it | On |
+| **[Row-level data permissions](https://wavefront.rootflo.ai/wavefront/users-and-access#data-permissions)** | Limits which rows each user sees. Your dynamic queries opt in with `{{rls}}` | On |
+| **Guardrails** | Detects and redacts personal data and filters unsafe content, in what goes into and comes out of the model. Covers agents, workflows and chatbots, not voice calls yet | Off |
+| **[Audit trail](https://wavefront.rootflo.ai/wavefront/audit-trail)** | Records who changed which data through the datasource API, and every file transfer | Off |
+| **[Versioning](https://wavefront.rootflo.ai/wavefront/versions)** | Keeps each version of an agent or workflow, with rollback | On |
+| **[Rules outside the prompt](https://wavefront.rootflo.ai/guides/rules-and-scoring)** | Leaves final decisions to functions and configurations you can review, not to the model | You design it |
+| **Your infrastructure** | Runs in your own cloud, with a separate database, storage and secrets for each application | On |
+
+These controls help you meet your obligations. They don't certify an agent by themselves: whether one complies also depends on your use case, configuration and processes. Turn on guardrails and the audit trail in [Environment and configuration](https://wavefront.rootflo.ai/operations/environment).
+
+## How Wavefront compares
+
+| If you are considering | Choose Wavefront when |
+|---|---|
+| **Agent builders from large vendors**, such as Microsoft Copilot Studio or Salesforce Agentforce | Your agents need to work across many systems, clouds and models, instead of centering on one vendor's suite |
+| **Enterprise agent platforms**, such as UnifyApps or Lyzr | You want to read the source code, change it, and run the whole platform yourself |
+| **Workflow and LLM app builders**, such as n8n, Dify or Langflow | You want agents defined as versioned YAML, with data permissions, guardrails, an audit trail and phone agents in the same platform. If you mainly want a drag-and-drop canvas, these tools suit you better |
 
 <p align="center">
   <img src="./images/wavefront-home.png" alt="Rootflo" />

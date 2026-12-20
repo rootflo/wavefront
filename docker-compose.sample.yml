@@ -1,57 +1,287 @@
-version: '3.8'
+# Wavefront on one machine, from the public images. Nothing is built.
+#
+# DOCKER_SETUP.md explains how to create the .env file this needs. Then:
+#   docker compose -f docker-compose.sample.yml up -d
+#
+# For evaluation only: LocalStack stands in for S3, SQS and KMS, and has no real
+# access control. For production, use the Helm chart in wavefront/charts/wavefront.
+#
+# Optional services are off until you name their profile:
+#   --profile knowledge-base   document ingestion and embeddings
+#   --profile voice            voice agents
+#   --profile tracing          Jaeger
+name: wavefront
+
+x-wavefront: &wavefront
+  # The images are built for amd64 only; ARM machines emulate it.
+  platform: linux/amd64
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+# The services trust each other through PASSTHROUGH_SECRET. APP_ENV=production
+# would turn that off and expect a service mesh instead.
+x-service-auth: &service-auth
+  APP_ENV: self-hosted
+  PASSTHROUGH_SECRET: ${PASSTHROUGH_SECRET:?set it in .env, see DOCKER_SETUP.md}
+  # There is no mesh to vouch for the client certificate header, so trust none.
+  MTLS_ALLOWED_NAMESPACES: ""
+
+# LocalStack. DOCKER_SETUP.md lists what to change to use a real cloud account.
+x-cloud: &cloud
+  CLOUD_PROVIDER: aws
+  CLOUD_REGION: us-east-1
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_ENDPOINT_URL: http://localstack:4566
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+x-redis: &redis-env
+  REDIS_PROTOCOL: redis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+
+# floware and the Celery worker run the same code and must agree on these.
+x-floware: &floware-env
+  <<: [*service-auth, *cloud, *redis-env]
+  APP_NAME: floware
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: floware
+  DB_USERNAME: postgres
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env, see DOCKER_SETUP.md}
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  CELERY_QUEUE_NAME: celery
+  APPLICATION_BUCKET: application-bucket
+  KMS_SIGNING_KEY: arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-00000000519e
+  KMS_ENCRYPTION_KEY: arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-00000000e0c1
+  FLOWARE_BASE_URL: http://floware:8001
+  ROOTFLO_BASE_URL: http://floware:8001/floware
+  CALL_PROCESSING_BASE_URL: http://call_processing:8004
+  HERMES_URL: ${HERMES_URL:-http://localhost:8080/flo-hermes}
+  GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-false}
+  # spaCy model archive, needed to detect personal data
+  GUARDRAILS_SPACY_MODEL_URL: ${GUARDRAILS_SPACY_MODEL_URL:-}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
 
 services:
-  # PostgreSQL for Floware with pgvector extension
-  postgres-floware:
-    image: pgvector/pgvector:pg15
-    container_name: postgres-floware
+  # The console UI: http://localhost:3000
+  web:
+    <<: *wavefront
+    image: ghcr.io/rootflo/wavefront-web:${WAVEFRONT_VERSION:-1.1.20}
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      APP_ENV: production
+      # Called by the browser, so this is not a container name.
+      BASE_URL: http://localhost:8002/floconsole
+      FEATURE_API_SERVICES: "true"
+    depends_on:
+      floconsole:
+        condition: service_healthy
+
+  # The console's API: console users, apps, and the proxy to each app
+  floconsole:
+    <<: *wavefront
+    image: ghcr.io/rootflo/wavefront-floconsole:${WAVEFRONT_VERSION:-1.1.20}
+    ports:
+      - "127.0.0.1:8002:8002"
+    working_dir: /app/apps/floconsole/floconsole
+    # Creates the database if it is missing, migrates it, then starts the server.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        /app/.venv/bin/python /wavefront/db_init.py floconsole &&
+        exec /app/.venv/bin/python -m uvicorn server:app
+        --host=0.0.0.0 --port=8002 --log-level=warning
+    volumes:
+      - ./wavefront/charts/wavefront/files/db_init.py:/wavefront/db_init.py:ro
+    environment:
+      <<: [*service-auth, *cloud]
+      WAVEFRONT_CREATE_DATABASE: "true"
+      CONSOLE_DB_HOST: postgres
+      CONSOLE_DB_PORT: "5432"
+      CONSOLE_DB_NAME: floconsole
+      CONSOLE_DB_USERNAME: postgres
+      CONSOLE_DB_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env, see DOCKER_SETUP.md}
+      KMS_SIGNING_KEY: arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-00000000c519
+      ALLOWED_ORIGINS: http://localhost:3000
+      CONSOLE_JWT_ISSUER: http://localhost:8002
+      CONSOLE_JWT_AUDIENCE: http://localhost:8002
+      # First console user. Read on the first start only.
+      CONSOLE_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?set it in .env, see DOCKER_SETUP.md}
+      CONSOLE_FIRST_NAME: Wavefront
+      CONSOLE_LAST_NAME: Admin
+      # Registers floware in the console. Read on the first start only.
+      DEFAULT_APP_NAME: floware
+      DEFAULT_APP_PUBLIC_URL: http://localhost:8001
+      DEFAULT_APP_PRIVATE_URL: http://floware:8001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8002/floconsole/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
+  # The app server: agents, workflows, chatbots, datasources, knowledge bases
+  floware:
+    <<: *wavefront
+    image: ghcr.io/rootflo/wavefront-floware:${WAVEFRONT_VERSION:-1.1.20}
+    ports:
+      - "127.0.0.1:8001:8001"
+    working_dir: /app/apps/floware/floware
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        /app/.venv/bin/python /wavefront/db_init.py floware &&
+        exec /app/.venv/bin/python -m uvicorn server:app
+        --host=0.0.0.0 --port=8001 --log-level=warning
+    volumes:
+      - ./wavefront/charts/wavefront/files/db_init.py:/wavefront/db_init.py:ro
+      # Keeps downloaded guardrail models. The image owns this folder, so the
+      # volume stays writable by its user.
+      - floware-home:/home/floware
+    environment:
+      <<: *floware-env
+      WAVEFRONT_CREATE_DATABASE: "true"
+      RAG_QUEUE: http://localstack:4566/queue/us-east-1/000000000000/rag-ingestion-queue
+      INFERENCE_SERVICE_URL: http://inference_app:8003
+      ALLOWED_ORIGINS: http://localhost:3000
+      WEB_URL: http://localhost:3000
+      FLOWARE_JWT_ISSUER: http://localhost:8001
+      FLOWARE_JWT_AUDIENCE: http://localhost:8001
+      FLOWARE_JWT_VALIDATION_ISSUER: http://localhost:8002,http://localhost:8001
+      DATASOURCE_AUDIT_ENABLED_FLAG: ${DATASOURCE_AUDIT_ENABLED_FLAG:-false}
+      OTEL_SERVICE_NAME: wavefront-floware
+      # First floware user. Read on the first start only.
+      EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      PASSWORD: ${FLOWARE_PASSWORD:?set it in .env, see DOCKER_SETUP.md}
+      FIRST_NAME: Floware
+      LAST_NAME: Admin
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/floware/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 300s
+
+  # Runs background agent and workflow executions, one at a time
+  celery_worker:
+    <<: *wavefront
+    image: ghcr.io/rootflo/wavefront-celery-worker:${WAVEFRONT_VERSION:-1.1.20}
+    environment:
+      <<: *floware-env
+      OTEL_SERVICE_NAME: wavefront-celery-worker
+    depends_on:
+      # floware migrates the database the worker reads.
+      floware:
+        condition: service_healthy
+
+  # Reads uploaded documents into knowledge bases
+  rag_ingestion:
+    <<: *wavefront
+    profiles: [knowledge-base]
+    image: ghcr.io/rootflo/wavefront-rag-ingestion:${WAVEFRONT_VERSION:-1.1.20}
+    environment:
+      <<: [*service-auth, *cloud, *redis-env]
+      RAG_QUEUE: http://localstack:4566/queue/us-east-1/000000000000/rag-ingestion-queue
+      FLOWARE_BASE_URL: http://floware:8001
+      # Same as floware's APP_NAME: it prefixes the keys they share in Redis.
+      FLOWARE_APP_NAME: floware
+      INFERENCE_SERVICE_URL: http://inference_app:8003
+    depends_on:
+      floware:
+        condition: service_healthy
+      inference_app:
+        condition: service_started
+
+  # Text and image embeddings
+  inference_app:
+    <<: *wavefront
+    profiles: [knowledge-base]
+    image: ghcr.io/rootflo/wavefront-inference-app:${WAVEFRONT_VERSION:-1.1.20}
+    environment:
+      <<: [*service-auth, *cloud, *redis-env]
+      # true returns made-up embeddings: the API works but search results mean
+      # nothing. For real ones set false in .env, with the model locations.
+      INFERENCE_MOCK_MODELS: ${INFERENCE_MOCK_MODELS:-true}
+      CLIP_VIT_BASE_PATCH32_MODEL_URI: ${CLIP_VIT_BASE_PATCH32_MODEL_URI:-}
+      DINOV3_VITL16_HF_MODEL_URI: ${DINOV3_VITL16_HF_MODEL_URI:-}
+      BGE_M3_MODEL_URI: ${BGE_M3_MODEL_URI:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  # Real-time runtime for voice agents
+  call_processing:
+    <<: *wavefront
+    profiles: [voice]
+    image: ghcr.io/rootflo/wavefront-call-processing:${WAVEFRONT_VERSION:-1.1.20}
+    ports:
+      - "127.0.0.1:8004:8004"
+    working_dir: /app/apps/call_processing/call_processing
+    command:
+      - /app/.venv/bin/python
+      - -m
+      - uvicorn
+      - server:app
+      - --host=0.0.0.0
+      - --port=8004
+      - --log-level=warning
+    shm_size: 512mb
+    environment:
+      <<: [*service-auth, *redis-env]
+      FLOWARE_BASE_URL: http://floware:8001
+      # Telephony providers call this, so it must be reachable from the internet
+      # for phone calls, e.g. through a tunnel to port 8004.
+      CALL_PROCESSING_BASE_URL: ${CALL_PROCESSING_PUBLIC_URL:-http://localhost:8004}
+      WEBRTC_SIGNALING_PUBLIC_URL: ${CALL_PROCESSING_PUBLIC_URL:-http://localhost:8004}/api/webrtc
+      WEBRTC_ICE_SERVERS: ${WEBRTC_ICE_SERVERS:-stun:stun.l.google.com:19302}
+      ALLOWED_ORIGINS: http://localhost:3000
+    depends_on:
+      floware:
+        condition: service_healthy
+
+  postgres:
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     environment:
-      - POSTGRES_USER=<YOUR_POSTGRES_USER>
-      - POSTGRES_PASSWORD=<YOUR_POSTGRES_PASSWORD>
-      - POSTGRES_DB=<YOUR_FLOWARE_DB_NAME>
-    ports:
-      - '5432:5432'
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env, see DOCKER_SETUP.md}
     volumes:
-      - postgres-floware-data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U <YOUR_POSTGRES_USER> -d <YOUR_FLOWARE_DB_NAME>"]
-      interval: 10s
+      # Over TCP: the first start runs a temporary server on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
       timeout: 5s
-      retries: 5
-    networks:
-      - floware-network
+      retries: 10
 
-  # PostgreSQL for Console
-  postgres-console:
-    image: postgres:16
-    container_name: postgres-console
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      - POSTGRES_USER=<YOUR_POSTGRES_USER>
-      - POSTGRES_PASSWORD=<YOUR_POSTGRES_PASSWORD>
-      - POSTGRES_DB=<YOUR_CONSOLE_DB_NAME>
-    ports:
-      - '5433:5432'
-    volumes:
-      - postgres-console-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U <YOUR_POSTGRES_USER> -d <YOUR_CONSOLE_DB_NAME>"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - floware-network
-
-  # Redis for Floware — also the Celery broker. noeviction so queued tasks are
-  # never evicted; at the cap, writes fail and reads keep working.
-  redis-floware:
+  # Cache, sessions and the Celery queue. noeviction so queued tasks are never
+  # evicted; at the cap, writes fail and reads keep working.
+  redis:
     image: redis:7.4
-    container_name: redis-floware
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -63,483 +293,50 @@ services:
       - noeviction
       - --maxmemory-clients
       - ${REDIS_MAXMEMORY_CLIENTS:-5%}
-    ports:
-      - '6379:6379'
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
-    networks:
-      - floware-network
 
-  # Redis for Call Processing — a cache only, so a smaller cap.
-  redis-call-processing:
-    image: redis:7.4
-    container_name: redis-call-processing
+  # S3, SQS and KMS. This community build keeps its data across restarts.
+  localstack:
+    image: gresau/localstack-persist:4.14
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    command:
-      - redis-server
-      - --maxmemory
-      - ${REDIS_CALL_PROCESSING_MAXMEMORY:-512mb}
-      - --maxmemory-policy
-      - noeviction
-      - --maxmemory-clients
-      - ${REDIS_MAXMEMORY_CLIENTS:-5%}
-    ports:
-      - '6380:6379'
+    environment:
+      SERVICES: s3,sqs,kms
+      SQS_ENDPOINT_STRATEGY: path
+      LOCALSTACK_HOST: localstack:4566
+      AWS_DEFAULT_REGION: us-east-1
+      BUCKET: application-bucket
+      QUEUE: rag-ingestion-queue
+      FLOWARE_SIGNING_KEY_ID: 00000000-0000-0000-0000-00000000519e
+      CONSOLE_SIGNING_KEY_ID: 00000000-0000-0000-0000-00000000c519
+      ENCRYPTION_KEY_ID: 00000000-0000-0000-0000-00000000e0c1
+      ENCRYPTION_KEY_MATERIAL: ${LOCALSTACK_KEY_MATERIAL:?set it in .env, see DOCKER_SETUP.md}
+    volumes:
+      - localstack-data:/persisted-data
+      # Creates the bucket, the queue and the keys.
+      - ./wavefront/charts/wavefront/files/localstack-init.sh:/etc/localstack/init/ready.d/wavefront.sh:ro
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "test", "-f", "/tmp/wavefront-ready"]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 5
-    networks:
-      - floware-network
+      start_period: 120s
 
-  # OpenTelemetry Collector Contrib Gateway. Two --config files layer a
-  # pluggable exporter overlay on top of the local-only base config; swapping
-  # cloud backends is a matter of pointing OTEL_EXPORTER_OVERLAY at a different
-  # file in otel/exporters/ - no application code or rebuild involved. See
-  # otel/collector-base.yaml for the fan-out design.
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.159.0
-    container_name: otel-collector
-    restart: unless-stopped
-    command:
-      - "--config=/etc/otel/collector-base.yaml"
-      - "--config=${OTEL_EXPORTER_OVERLAY:-/etc/otel/exporters/none.yaml}"
-    mem_limit: 768m
-    volumes:
-      - ./otel:/etc/otel:ro
-    environment:
-      - APPLICATIONINSIGHTS_CONNECTION_STRING=${APPLICATIONINSIGHTS_CONNECTION_STRING:-}
-      - AWS_REGION=${AWS_REGION:-}
-      - GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-}
-      - OTEL_CLOUD_ENDPOINT=${OTEL_CLOUD_ENDPOINT:-}
-      - OTEL_CLOUD_HEADERS_AUTHORIZATION=${OTEL_CLOUD_HEADERS_AUTHORIZATION:-}
-    # Bound to the loopback interface, not 0.0.0.0. Only the host needs these:
-    # the application containers reach the collector over the floware-network
-    # bridge by service name, which publishing does not affect. 4317/4318 are
-    # unauthenticated OTLP *ingest*, so an all-interfaces bind lets anyone who
-    # can route to this host inject arbitrary spans into your telemetry.
-    ports:
-      - "127.0.0.1:4317:4317"
-      - "127.0.0.1:4318:4318"
-      - "127.0.0.1:13133:13133"
-      - "127.0.0.1:8888:8888"
-    # No container healthcheck: the collector-contrib image is distroless (no
-    # shell, wget or curl) and the collector binary has no probe subcommand, so
-    # any in-container probe fails by construction. The health_check extension
-    # still serves :13133 - check it from the host with
-    # `curl -sf http://localhost:13133`. Dependents use service_started because
-    # the OTLP exporters retry, so a late collector is not a startup blocker.
-    networks:
-      - floware-network
-
-  # Jaeger v2 for Local Distributed Tracing UI. OTLP ingest is on by default
-  # in v2 (no COLLECTOR_OTLP_ENABLED needed - that was a v1 all-in-one flag).
+  # Traces: http://localhost:16686. Also needs OTEL_EXPORTER_OTLP_ENDPOINT.
+  # Published on localhost only: it has no login, and traces hold user ids.
   jaeger:
+    profiles: [tracing]
     image: jaegertracing/jaeger:2.20.0
-    container_name: jaeger
-    restart: unless-stopped
-    # Loopback only. Jaeger ships with no authentication, and the local pipeline
-    # keeps app.user.id / app.session.id / app.role.id unhashed on purpose (the
-    # collector only redacts on the cloud-export path), so this UI serves raw
-    # authenticated identifiers alongside request paths and DB query spans.
-    # For remote access put it behind authenticated ingress rather than
-    # widening this bind.
-    ports:
-      - "127.0.0.1:16686:16686" # Jaeger Web UI
-    networks:
-      - floware-network
-
-  # Wavefront - AI middleware web
-  wavefront:
-    build:
-      context: .
-      dockerfile: ./wavefront/client/.Dockerfile
-    container_name: wavefront
     restart: unless-stopped
     ports:
-      - '3000:3000'
-    environment:
-      - APP_ENV=local
-      - BASE_URL=http://floconsole:8002/floconsole
-      - FEATURE_API_SERVICES=true
-    networks:
-      - floware-network
-
-  # Floware - Core AI middleware
-  floware:
-    build:
-      context: .
-      dockerfile: ./wavefront/server/docker/floware.Dockerfile
-    container_name: floware
-    restart: unless-stopped
-    ports:
-      - '8001:8001'
-
-    # ============================================
-    # Volume Mounts for Credential Files
-    # Uncomment the volumes you need and update the host path (left side of :)
-    # ============================================
-    volumes:
-      # GCP Service Account JSON (for cloud storage, KMS, Pub/Sub)
-      # Required if CLOUD_PROVIDER=gcp
-      - ./credentials/gcp-service-account.json:/app/credentials/gcp-service-account.json:ro
-
-      # Google OAuth Client Secret (for Google OAuth integration)
-      # Required if using Google OAuth for Gmail/Drive
-      # - ./credentials/google-oauth-client-secret.json:/app/credentials/google-oauth-client-secret.json:ro
-
-      # Gmail Service Account JSON (for Gmail email sending)
-      # Required if EMAIL_PROVIDER=gmail with service account
-      # - ./credentials/gmail-service-account.json:/app/credentials/gmail-service-account.json:ro
-
-      # Guardrails spaCy model cache (~/.cache/wavefront/spacy): Floware downloads
-      # the model on first start and reuses it after. Mounted on the floware
-      # user's home, which the image owns, so it stays writable by that user.
-      - floware-spacy-models:/home/floware
-
-    environment: &floware-env
-      # ============================================
-      # Database Configuration
-      # ============================================
-      - DB_USERNAME=<YOUR_DB_USERNAME>
-      - DB_PASSWORD=<YOUR_DB_PASSWORD>
-      - DB_HOST=postgres-floware
-      - DB_PORT=5432
-      - DB_NAME=<YOUR_FLOWARE_DB_NAME>
-
-      # ============================================
-      # Redis Configuration
-      # ============================================
-      - REDIS_PROTOCOL=redis
-      - REDIS_HOST=redis-floware
-      - REDIS_PORT=6379
-
-      # ============================================
-      # Application Settings
-      # ============================================
-      - APP_ENV=<YOUR_APP_ENV>
-      - APP_NAME=floware
-      - ALLOWED_ORIGINS=<YOUR_ALLOWED_ORIGINS>
-      - PASSTHROUGH_SECRET=<YOUR_PASSTHROUGH_SECRET>
-
-      # ============================================
-      # JWT Configuration
-      # Generate keys using: ./scripts/generate-keys.sh
-      # ============================================
-      - TOKEN_EXPIRY=<YOUR_TOKEN_EXPIRY>
-      - TEMPORARY_TOKEN_EXPIRY=<YOUR_TEMPORARY_TOKEN_EXPIRY>
-      - ENABLE_CLOUD_KMS=<YOUR_ENABLE_CLOUD_KMS>
-      - CONSOLE_TOKEN_PREFIX=<YOUR_CONSOLE_TOKEN_PREFIX>
-      - FLOWARE_JWT_ISSUER=<YOUR_FLOWARE_JWT_ISSUER>
-      - FLOWARE_JWT_AUDIENCE=<YOUR_FLOWARE_JWT_AUDIENCE>
-      - FLOWARE_JWT_VALIDATION_ISSUER=<YOUR_FLOWARE_JWT_VALIDATION_ISSUER>
-      - PRIVATE_KEY=<YOUR_BASE64_ENCODED_PRIVATE_KEY>
-      - PUBLIC_KEY=<YOUR_BASE64_ENCODED_PUBLIC_KEY>
-
-      # ============================================
-      # Initial User configuration
-      # ============================================
-      - EMAIL=<USER_EMAIL>
-      - PASSWORD=<USER_PASSWORD>
-      - FIRST_NAME=<USER_FIRST_NAME> 
-      - LAST_NAME=<USER_LAST_NAME>
-
-      # ============================================
-      # Cloud Provider Configuration
-      # Choose: aws or gcp
-      # ============================================
-      - CLOUD_PROVIDER=<YOUR_CLOUD_PROVIDER>
-
-      # AWS Configuration (if CLOUD_PROVIDER=aws)
-      - AWS_ACCESS_KEY_ID=<YOUR_AWS_ACCESS_KEY>
-      - AWS_SECRET_ACCESS_KEY=<YOUR_AWS_SECRET_KEY>
-      - AWS_REGION=<YOUR_AWS_REGION>
-      - AWS_KMS_ARN=<YOUR_AWS_KMS_ARN>
-      - AWS_QUEUE_URL=<YOUR_AWS_QUEUE_URL>
-      - TRANSCRIPT_BUCKET_NAME=<YOUR_TRANSCRIPT_BUCKET>
-      - AUDIO_BUCKET_NAME=<YOUR_AUDIO_BUCKET>
-      - AWS_GOLD_ASSET_BUCKET_NAME=<YOUR_ASSETS_BUCKET>
-      - MODEL_STORAGE_BUCKET=<YOUR_MODEL_BUCKET>
-      - AGENT_YAML_BUCKET=<YOUR_AGENT_YAML_BUCKET>
-      - VOICE_AGENT_BUCKET=<YOUR_VOICE_AGENT_BUCKET>
-      - IMAGE_SEARCH_REFERENCE_IMAGES_BUCKET=<YOUR_IMAGES_BUCKET>
-      - APPLICATION_BUCKET=<YOUR_APPLICATION_BUCKET>
-
-      # GCP Configuration (if CLOUD_PROVIDER=gcp)
-      - GCP_PROJECT_ID=<YOUR_GCP_PROJECT_ID>
-      - GCP_LOCATION=<YOUR_GCP_LOCATION>
-      - GOOGLE_APPLICATION_CREDENTIALS=/app/credentials/gcp-service-account.json
-      - GCP_ASSET_STORAGE_BUCKET=<YOUR_GCP_ASSETS_BUCKET>
-      - GCP_KMS_KEY_RING=<YOUR_KEY_RING>
-      - GCP_KMS_CRYPTO_KEY=<YOUR_CRYPTO_KEY>
-      - GCP_KMS_CRYPTO_KEY_VERSION=<YOUR_GCP_KMS_CRYPTO_KEY_VERSION>
-      - GCP_GOLD_TOPIC_ID=<YOUR_GOLD_TOPIC>
-      - GCP_EMAIL_TOPIC_ID=<YOUR_EMAIL_TOPIC>
-      - WORKFLOW_WORKER_TOPIC=<YOUR_WORKFLOW_TOPIC>
-
-      # ============================================
-      # LLM/AI Configuration
-      # ============================================
-      - OPENAI_API_KEY=<YOUR_OPENAI_API_KEY>
-      - OPENAI_MODEL_NAME=<YOUR_OPENAI_MODEL_NAME>
-
-      # Other AI APIs
-      - GOOGLE_API_KEY=<YOUR_GOOGLE_API_KEY>
-
-      # ============================================
-      # External Services
-      # ============================================
-      - INFERENCE_SERVICE_URL=<YOUR_INFERENCE_SERVICE_URL>
-      - CALL_PROCESSING_BASE_URL=<YOUR_CALL_PROCESSING_BASE_URL>
-      - HERMES_URL=<YOUR_HERMES_URL>
-
-      # ============================================
-      # OpenTelemetry APM Configuration
-      # ============================================
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
-      - OTEL_SERVICE_NAME=wavefront-floware
-
-      # ============================================
-      # OAuth Configuration (Optional)
-      # ============================================
-      # Azure OAuth
-      - AZURE_CLIENT_ID=<YOUR_AZURE_CLIENT_ID>
-      - AZURE_TENANT_ID=<YOUR_AZURE_TENANT_ID>
-      - AZURE_CLIENT_SECRET=<YOUR_AZURE_CLIENT_SECRET>
-      - AZURE_SCOPES=<YOUR_AZURE_SCOPES>
-      - AZURE_REDIRECT_URI=<YOUR_AZURE_REDIRECT_URI>
-
-      # ============================================
-      # Email Configuration (Optional)
-      # ============================================
-      - EMAIL_PROVIDER=<YOUR_EMAIL_PROVIDER>
-
-      # Gmail
-      - GMAIL_SERVICE_ACCOUNT_FILE=/app/credentials/gmail-service-account.json
-      - GMAIL_SENDER_EMAILID=<YOUR_SENDER_EMAIL>
-      - GMAIL_DELEGATE_USER=<YOUR_DELEGATE_EMAIL>
-
-      # Outlook
-      - OUTLOOK_CLIENT_ID=<YOUR_OUTLOOK_CLIENT_ID>
-      - OUTLOOK_CLIENT_SECRET=<YOUR_OUTLOOK_CLIENT_SECRET>
-      - OUTLOOK_TENANT_ID=<YOUR_OUTLOOK_TENANT_ID>
-      - OUTLOOK_SENDER_EMAILID=<YOUR_OUTLOOK_EMAIL>
-
-      # ============================================
-      # Analytics (Optional)
-      # ============================================
-      - SUPERSET_URL=<YOUR_SUPERSET_URL>
-      - SUPERSET_USERNAME=<YOUR_SUPERSET_USERNAME>
-      - SUPERSET_PASSWORD=<YOUR_SUPERSET_PASSWORD>
-      - BQ_PROJECT_ID=<YOUR_BIGQUERY_PROJECT>
-      - BQ_DATASET_ID=<YOUR_BIGQUERY_DATASET>
-
-      # Redshift
-      - REDSHIFT_DB=<YOUR_REDSHIFT_DB>
-      - REDSHIFT_USERNAME=<YOUR_REDSHIFT_USER>
-      - REDSHIFT_PASSWORD=<YOUR_REDSHIFT_PASSWORD>
-      - REDSHIFT_HOST=<YOUR_REDSHIFT_HOST>
-      - REDSHIFT_PORT=<YOUR_REDSHIFT_PORT>
-
-      # ============================================
-      # Security Settings
-      # ============================================
-      - MAX_FAILED_ATTEMPTS=<YOUR_MAX_FAILED_ATTEMPTS>
-      - LOCKOUT_DURATION_HOURS=<YOUR_LOCKOUT_DURATION_HOURS>
-      - INACTIVE_DAYS_THRESHOLD=<YOUR_INACTIVE_DAYS_THRESHOLD>
-
-      # ============================================
-      # Feature Flags (true/false)
-      # ============================================
-      - AZURE_FLAG=<YOUR_AZURE_FLAG>
-      - AZURE_OPENAI_FLAG=<YOUR_AZURE_OPENAI_FLAG>
-      - CELERY_FLAG=<YOUR_CELERY_FLAG>
-      - EMAIL_SYNC_FLAG=<YOUR_EMAIL_SYNC_FLAG>
-      - GOOGLE_FLAG=<YOUR_GOOGLE_FLAG>
-      - INACTIVE_ACCOUNT_DISABLE_FLAG=<YOUR_INACTIVE_ACCOUNT_DISABLE_FLAG>
-      - SAML_FLAG=<YOUR_SAML_FLAG>
-      - SLACK_FLAG=<YOUR_SLACK_FLAG>
-      - SUPERSET_FLAG=<YOUR_SUPERSET_FLAG>
-      - VECTOR_DB_FLAG=<YOUR_VECTOR_DB_FLAG>
-      - GUARDRAILS_ENABLED=<YOUR_GUARDRAILS_ENABLED>
-      # Required for Presidio PII detection/redaction on lean Docker images.
-      # Point to a spaCy model archive (e.g. https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0.tar.gz)
-      - GUARDRAILS_SPACY_MODEL_URL=<YOUR_GUARDRAILS_SPACY_MODEL_URL>
-      # Leave unset to cache in ~/.cache/wavefront/spacy (the floware-spacy-models volume)
-      - GUARDRAILS_MODEL_CACHE_DIR=${GUARDRAILS_MODEL_CACHE_DIR:-}
-
-    depends_on:
-      postgres-floware:
-        condition: service_healthy
-      redis-floware:
-        condition: service_healthy
-      otel-collector:
-        condition: service_started
-    networks:
-      - floware-network
-
-  # FloConsole - Management console
-  floconsole:
-    build:
-      context: .
-      dockerfile: ./wavefront/server/docker/floconsole.Dockerfile
-    container_name: floconsole
-    restart: unless-stopped
-    ports:
-      - '8002:8002'
-    environment:
-      - CONSOLE_DB_HOST=postgres-console
-      - CONSOLE_DB_PORT=5432
-      - CONSOLE_DB_USERNAME=<YOUR_CONSOLE_DB_USERNAME>
-      - CONSOLE_DB_PASSWORD=<YOUR_CONSOLE_DB_PASSWORD>
-      - CONSOLE_DB_NAME=<YOUR_CONSOLE_DB_NAME>
-      # ============================================
-      # Application Configuration
-      # ============================================
-      - ALLOWED_ORIGINS=http://wavefront:3000
-      - CONSOLE_EMAIL=<YOUR_ADMIN_EMAIL>
-      - CONSOLE_PASSWORD=<YOUR_ADMIN_PASSWORD>
-      - CONSOLE_FIRST_NAME=<YOUR_FIRST_NAME>
-      - CONSOLE_LAST_NAME=<YOUR_LAST_NAME>
-      - CONSOLE_JWT_ISSUER=<YOUR_CONSOLE_JWT_ISSUER>
-      - CONSOLE_JWT_AUDIENCE=<YOUR_CONSOLE_JWT_AUDIENCE>
-      - CONSOLE_TOKEN_PREFIX=<YOUR_CONSOLE_TOKEN_PREFIX>
-      - TOKEN_EXPIRY=<YOUR_TOKEN_EXPIRY>
-      - TEMPORARY_TOKEN_EXPIRY=<YOUR_TEMPORARY_TOKEN_EXPIRY>
-      - PRIVATE_KEY=<YOUR_BASE64_ENCODED_PRIVATE_KEY>
-      - PUBLIC_KEY=<YOUR_BASE64_ENCODED_PUBLIC_KEY>
-      - APP_ENV=<YOUR_APP_ENV>
-      - ENABLE_CLOUD_KMS=<YOUR_ENABLE_CLOUD_KMS>
-      - PASSTHROUGH_SECRET=<YOUR_PASSTHROUGH_SECRET>
-      # ===============================================
-      # Default App
-      # ===============================================
-      - DEFAULT_APP_NAME=floware-dev
-      - DEFAULT_APP_PUBLIC_URL=http://floware:8001
-      - DEFAULT_APP_PRIVATE_URL=http://floware:8001
-    depends_on:
-      postgres-console:
-        condition: service_healthy
-      floware:
-        condition: service_started
-    networks:
-      - floware-network
-
-  # Call Processing - Voice call processing with Pipecat
-  call_processing:
-    build:
-      context: .
-      dockerfile: ./wavefront/server/docker/call_processing.Dockerfile
-    container_name: call_processing
-    restart: unless-stopped
-    ports:
-      - '8004:8004'
-    environment:
-      # ============================================
-      # Redis Configuration
-      # ============================================
-      - REDIS_HOST=redis-call-processing
-      - REDIS_PORT=6379
-      - REDIS_DB=0
-
-      # ============================================
-      # Application Settings
-      # ============================================
-      - APP_ENV=<YOUR_APP_ENV>
-      - APP_NAME=call_processing
-      - APP_NAME_FLOWARE=floware
-
-      # ============================================
-      # Floware Integration
-      # ============================================
-      - FLOWARE_BASE_URL=<YOUR_FLOWARE_BASE_URL>
-      - PASSTHROUGH_SECRET=<YOUR_PASSTHROUGH_SECRET>
-
-      # ============================================
-      # JWT Configuration
-      # ============================================
-      - TOKEN_EXPIRY=<YOUR_TOKEN_EXPIRY>
-      - TEMPORARY_TOKEN_EXPIRY=<YOUR_TEMPORARY_TOKEN_EXPIRY>
-      - CALL_PROCESSING_TOKEN_PREFIX=<YOUR_CALL_PROCESSING_TOKEN_PREFIX>
-      - CALL_PROCESSING_JWT_ISSUER=<YOUR_CALL_PROCESSING_JWT_ISSUER>
-
-      # ============================================
-      # OpenTelemetry APM Configuration
-      # ============================================
-      - CALL_PROCESSING_ENABLE_TRACING=true
-      - CALL_PROCESSING_OTLP_ENDPOINT=http://otel-collector:4317
-      - OTEL_SERVICE_NAME=wavefront-call-processing
-
-    depends_on:
-      redis-call-processing:
-        condition: service_healthy
-      floware:
-        condition: service_started
-      otel-collector:
-        condition: service_started
-    networks:
-      - floware-network
-
-  # Inference App - ML inference service
-  # Uncomment to enable inference service
-  inference_app:
-    build:
-      context: .
-      dockerfile: ./wavefront/server/docker/inference_app.Dockerfile
-    container_name: inference_app
-    restart: unless-stopped
-    ports:
-      - '8003:8003'
-  #
-    # ============================================
-    # Volume Mounts for Credential Files
-    # Uncomment if using GCP for model storage
-    # ============================================
-    volumes:
-      # GCP Service Account JSON (for model storage access)
-      # Required if CLOUD_PROVIDER=gcp
-      - ./credentials/gcp-service-account.json:/app/credentials/gcp-service-account.json:ro
-  
-    environment:
-      # ============================================
-      # Application Settings
-      # ============================================
-      - APP_ENV=<YOUR_APP_ENV>
-  
-      # ============================================
-      # Cloud Provider Configuration
-      # Choose: aws or gcp
-      # ============================================
-      - CLOUD_PROVIDER=<YOUR_CLOUD_PROVIDER>
-  
-      # AWS Configuration (if CLOUD_PROVIDER=aws)
-      - AWS_ACCESS_KEY_ID=<YOUR_AWS_ACCESS_KEY>
-      - AWS_SECRET_ACCESS_KEY=<YOUR_AWS_SECRET_KEY>
-      - AWS_REGION=<YOUR_AWS_REGION>
-      - MODEL_STORAGE_BUCKET=<YOUR_MODEL_BUCKET>
-  
-      # GCP Configuration (if CLOUD_PROVIDER=gcp)
-      - GCP_PROJECT_ID=<YOUR_GCP_PROJECT_ID>
-      - GCP_LOCATION=<YOUR_GCP_LOCATION>
-      - GOOGLE_APPLICATION_CREDENTIALS=/app/credentials/gcp-service-account.json
-  
-    networks:
-      - floware-network
+      - "127.0.0.1:16686:16686"
 
 volumes:
-  postgres-floware-data:
-    driver: local
-  postgres-console-data:
-    driver: local
-  floware-spacy-models:
-    driver: local
-
-networks:
-  floware-network:
-    driver: bridge
+  postgres-data:
+  localstack-data:
+  floware-home:

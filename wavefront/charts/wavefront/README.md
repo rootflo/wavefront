@@ -1,6 +1,6 @@
 # Wavefront Helm chart
 
-Installs [Wavefront](https://github.com/rootflo/wavefront), the open-source AI middleware platform for building agents, workflows, chatbots and voice agents on enterprise data, on Kubernetes.
+Installs [Wavefront](https://github.com/rootflo/wavefront), the open-source Agent Factory for building, governing and running enterprise AI agents, on Kubernetes.
 
 With no configuration you get a self-contained evaluation setup. For production, point the chart at managed PostgreSQL, Redis and cloud services: see [Production](#production).
 
