@@ -127,7 +127,7 @@ Each application runs as its own deployment, and a single console manages all of
 | **floware** | The core server for one application: agents, workflows, chatbots, datasources, knowledge bases, tools, RBAC |
 | **call_processing** | The real-time voice runtime that handles phone calls for voice agents |
 | **Background jobs** | Celery workers for async agent and workflow runs, RAG ingestion, and scheduled workflow jobs |
-| **inference_app** | Hosts custom PyTorch models (experimental) |
+| **inference_app** | Hosts custom PyTorch models |
 
 Because each application has its own floware, each gets its own database, storage and secrets.
 
@@ -135,9 +135,22 @@ Because each application has its own floware, each gets its own database, storag
 
 **Option 1**: [Schedule a demo](https://calendly.com/meetings-rootflo/30min) and we help you build immediately. 
 
-**Option 2**: Self-host for maximum control and customization. Start with the [Docker setup guide](DOCKER_SETUP.md), then see [Architecture](https://wavefront.rootflo.ai/operations/architecture) and [Environment and configuration](https://wavefront.rootflo.ai/operations/environment) in the documentation.
+**Option 2**: Self-host for maximum control and customization. Install on Kubernetes with the [Helm chart](#kubernetes-with-helm), or start with the [Docker setup guide](DOCKER_SETUP.md). Then see [Architecture](https://wavefront.rootflo.ai/operations/architecture) and [Environment and configuration](https://wavefront.rootflo.ai/operations/environment) in the documentation.
 
 **Option 3**: Run Wavefront locally for development with the interactive scripts.
+
+### Kubernetes with Helm
+
+The [Wavefront Helm chart](wavefront/charts/wavefront) installs the console, floware and the background worker from public images. By default it also runs PostgreSQL, Redis and LocalStack in the cluster, so you can evaluate Wavefront without a cloud account. You need Kubernetes 1.25+ with amd64 nodes, and Helm 3.8+.
+
+```bash
+helm install wavefront oci://ghcr.io/rootflo/charts/wavefront \
+  --namespace wavefront --create-namespace
+```
+
+The command prints how to open the console and get the admin password. Document ingestion, inference and voice agents are off by default.
+
+The default setup is for evaluation only. For production, use managed PostgreSQL, Redis and cloud services on AWS, Google Cloud or Azure: see the [chart README](wavefront/charts/wavefront/README.md#production).
 
 ### Local development setup
 
@@ -193,7 +206,7 @@ The full documentation is at **[wavefront.rootflo.ai](https://wavefront.rootflo.
 | Connect your application | [Running workflows](https://wavefront.rootflo.ai/wavefront/running-workflows), [Integrating an application](https://wavefront.rootflo.ai/wavefront/integrating-an-app), [Users and access](https://wavefront.rootflo.ai/wavefront/users-and-access), [Chatbots](https://wavefront.rootflo.ai/wavefront/chatbots), [Deploying from git](https://wavefront.rootflo.ai/wavefront/deploy-as-code) |
 | Follow an end-to-end example | Guides: [document verification](https://wavefront.rootflo.ai/guides/document-verification), [configurable rules and scoring](https://wavefront.rootflo.ai/guides/rules-and-scoring), [a chat assistant beside a record](https://wavefront.rootflo.ai/guides/record-chat-assistant), [a review dashboard](https://wavefront.rootflo.ai/guides/review-dashboard) |
 | Fix a problem | [Troubleshooting](https://wavefront.rootflo.ai/wavefront/troubleshooting) (including known issues), [Patterns and best practices](https://wavefront.rootflo.ai/wavefront/patterns) |
-| Run Wavefront | [Architecture](https://wavefront.rootflo.ai/operations/architecture), [Environment and configuration](https://wavefront.rootflo.ai/operations/environment), [Running several apps](https://wavefront.rootflo.ai/operations/multi-app), [Upgrades](https://wavefront.rootflo.ai/operations/upgrades) |
+| Run Wavefront | [Helm chart](wavefront/charts/wavefront/README.md), [Architecture](https://wavefront.rootflo.ai/operations/architecture), [Environment and configuration](https://wavefront.rootflo.ai/operations/environment), [Running several apps](https://wavefront.rootflo.ai/operations/multi-app), [Upgrades](https://wavefront.rootflo.ai/operations/upgrades) |
 | Use the FloAI engine directly | [FloAI documentation](https://wavefront.rootflo.ai/flo-ai) |
 
 The documentation source lives in [`documentation/`](documentation); run `mint dev` there to preview it locally.
@@ -210,11 +223,6 @@ The documentation source lives in [`documentation/`](documentation); run `mint d
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for detailed feature plans and contribution opportunities.
-
-> [!WARNING]
-> 
-> - This project is under active development and APIs may change without notice. Please checkout the [platform docs](https://wavefront.rootflo.ai) for the latest information.
-> - The platform is not in the GA state, and there are unimplemented features. Checkout [ROADMAP.md](ROADMAP.md) for the list of features, and what's missing.
 
 ## ⭐ Show Your Support
 
