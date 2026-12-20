@@ -1,0 +1,45 @@
+{{- if .Values.ingress.enabled }}
+{{- $root := . }}
+{{- $services := list
+  (dict "key" "web" "component" "web" "path" "/")
+  (dict "key" "floconsole" "component" "floconsole" "path" "/floconsole")
+  (dict "key" "floware" "component" "floware" "path" "/floware")
+  (dict "key" "callProcessing" "component" "call-processing" "path" "/")
+}}
+{{- range $services }}
+{{- $host := index $root.Values.ingress.hosts .key }}
+{{- $values := index $root.Values .key }}
+{{- if and $host $values.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "wavefront.fullname" $root }}-{{ .component }}
+  labels:
+    {{- include "wavefront.labels" (dict "root" $root "component" .component) | nindent 4 }}
+  {{- with $root.Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $root.Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: {{ .path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "wavefront.fullname" $root }}-{{ .component }}
+                port:
+                  name: http
+  {{- with $root.Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

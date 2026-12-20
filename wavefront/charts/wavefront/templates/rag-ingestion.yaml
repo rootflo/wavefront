@@ -1,0 +1,29 @@
+{{- define "wavefront.ragIngestion.env" -}}
+{{- $cloud := include "wavefront.cloud" . | fromYaml }}
+{{ include "wavefront.env.serviceAuth" . }}
+{{ include "wavefront.env.redis" . }}
+{{ include "wavefront.env.cloud" . }}
+- name: RAG_QUEUE
+  value: {{ required "cloud.ragQueue is required when ragIngestion is enabled" $cloud.ragQueue | quote }}
+{{- with $cloud.ragQueueSubscription }}
+- name: RAG_QUEUE_SUBSCRIPTION
+  value: {{ . | quote }}
+{{- end }}
+- name: FLOWARE_BASE_URL
+  value: {{ include "wavefront.flowareInternalUrl" . }}
+# Index statuses are published under floware's key prefix.
+- name: FLOWARE_APP_NAME
+  value: {{ .Values.floware.appName | quote }}
+- name: INFERENCE_SERVICE_URL
+  value: {{ required "ragIngestion needs inferenceApp.enabled or inferenceApp.externalUrl" (include "wavefront.inferenceUrl" .) | quote }}
+{{- end }}
+
+{{- if .Values.ragIngestion.enabled }}
+{{- /* No command: the image starts the worker. */}}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "rag-ingestion"
+  "values" .Values.ragIngestion
+  "env" (include "wavefront.ragIngestion.env" .)
+) }}
+{{- end }}

@@ -1,0 +1,65 @@
+{{- /* In mesh mode a test pod would need a sidecar, which never exits. */}}
+{{- if and .Values.web.enabled (eq .Values.serviceAuth.mode "passthrough") }}
+{{- $name := include "wavefront.fullname" . }}
+{{- $urls := list (printf "http://%s-web:%v/login" $name .Values.web.service.port) }}
+{{- if .Values.floconsole.enabled }}
+{{- $urls = append $urls (printf "http://%s-floconsole:%v/floconsole/v1/health" $name .Values.floconsole.service.port) }}
+{{- end }}
+{{- if .Values.floware.enabled }}
+{{- $urls = append $urls (printf "http://%s-floware:%v/floware/v1/health" $name .Values.floware.service.port) }}
+{{- end }}
+{{- if .Values.callProcessing.enabled }}
+{{- $urls = append $urls (printf "http://%s-call-processing:%v/health" $name .Values.callProcessing.service.port) }}
+{{- end }}
+{{- if .Values.inferenceApp.enabled }}
+{{- $urls = append $urls (printf "http://%s-inference-app:%v/inference/v1/health" $name .Values.inferenceApp.service.port) }}
+{{- end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}-test-health
+  labels:
+    {{- include "wavefront.labels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: health
+      image: "{{ .Values.web.image.repository }}:{{ default .Chart.AppVersion .Values.web.image.tag }}"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      command:
+        - node
+        - -e
+        - |
+          (async () => {
+            for (const url of process.argv.slice(1)) {
+              let result;
+              // Services may still be starting right after an install.
+              for (let attempt = 0; attempt < 40; attempt++) {
+                if (attempt) await new Promise((done) => setTimeout(done, 5000));
+                result = await fetch(url).then((r) => r.status, (e) => e.cause?.code ?? e.message);
+                if (result === 200) break;
+              }
+              console.log(result, url);
+              if (result !== 200) process.exit(1);
+            }
+          })();
+        {{- range $urls }}
+        - {{ . | quote }}
+        {{- end }}
+{{- end }}

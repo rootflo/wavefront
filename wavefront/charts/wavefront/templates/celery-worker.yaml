@@ -1,0 +1,14 @@
+{{- define "wavefront.celeryWorker.env" -}}
+{{ include "wavefront.env.flowareShared" . }}
+{{ include "wavefront.env.telemetry" (dict "root" . "component" "celery-worker") }}
+{{- end }}
+
+{{- if .Values.celeryWorker.enabled }}
+{{- /* No command: the image starts the worker. */}}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "celery-worker"
+  "values" .Values.celeryWorker
+  "env" (include "wavefront.celeryWorker.env" .)
+) }}
+{{- end }}

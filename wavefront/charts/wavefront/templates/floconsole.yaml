@@ -1,0 +1,47 @@
+{{- define "wavefront.floconsole.env" -}}
+{{- $cloud := include "wavefront.cloud" . | fromYaml }}
+{{ include "wavefront.env.serviceAuth" . }}
+{{ include "wavefront.env.database" (dict "root" . "prefix" "CONSOLE_DB_" "name" .Values.database.consoleName) }}
+{{ include "wavefront.env.cloud" . }}
+- name: KMS_SIGNING_KEY
+  value: {{ required "cloud.kms.consoleSigningKey is required when localstack.enabled is false" $cloud.kms.consoleSigningKey | quote }}
+{{- with $cloud.kms.consoleSigningKeyVersion }}
+- name: KMS_SIGNING_KEY_VERSION
+  value: {{ . | quote }}
+{{- end }}
+- name: ALLOWED_ORIGINS
+  value: {{ include "wavefront.webUrl" . }}
+- name: CONSOLE_JWT_ISSUER
+  value: {{ include "wavefront.floconsoleUrl" . }}
+- name: CONSOLE_JWT_AUDIENCE
+  value: {{ include "wavefront.floconsoleUrl" . }}
+- name: CONSOLE_EMAIL
+  value: {{ .Values.floconsole.admin.email | quote }}
+- name: CONSOLE_FIRST_NAME
+  value: {{ .Values.floconsole.admin.firstName | quote }}
+- name: CONSOLE_LAST_NAME
+  value: {{ .Values.floconsole.admin.lastName | quote }}
+{{ include "wavefront.secretEnv" (dict "root" . "name" "CONSOLE_PASSWORD" "key" "console-admin-password") }}
+{{- if and .Values.floware.enabled .Values.floconsole.defaultAppName }}
+- name: DEFAULT_APP_NAME
+  value: {{ .Values.floconsole.defaultAppName | quote }}
+- name: DEFAULT_APP_PUBLIC_URL
+  value: {{ include "wavefront.flowareUrl" . }}
+- name: DEFAULT_APP_PRIVATE_URL
+  value: {{ include "wavefront.flowareInternalUrl" . }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.floconsole.enabled }}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "floconsole"
+  "values" .Values.floconsole
+  "env" (include "wavefront.floconsole.env" .)
+  "command" (include "wavefront.uvicorn" (dict "port" 8002 "workers" 1) | fromYamlArray)
+  "workingDir" "/app/apps/floconsole/floconsole"
+  "port" 8002
+  "probePath" "/floconsole/v1/health"
+  "dbInit" "floconsole"
+) }}
+{{- end }}

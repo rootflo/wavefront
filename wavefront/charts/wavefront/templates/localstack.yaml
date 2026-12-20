@@ -1,0 +1,132 @@
+{{- if .Values.localstack.enabled }}
+{{- $name := printf "%s-localstack" (include "wavefront.fullname" .) }}
+{{- $labelArgs := dict "root" . "component" "localstack" }}
+{{- $ids := include "wavefront.localstackKeyIds" . | fromYaml }}
+{{- with .Values.localstack }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-init
+  labels:
+    {{- include "wavefront.labels" $labelArgs | nindent 4 }}
+data:
+  wavefront.sh: |
+    {{- $.Files.Get "files/localstack-init.sh" | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wavefront.labels" $labelArgs | nindent 4 }}
+spec:
+  selector:
+    {{- include "wavefront.selectorLabels" $labelArgs | nindent 4 }}
+  ports:
+    - name: http
+      port: 4566
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wavefront.labels" $labelArgs | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "wavefront.selectorLabels" $labelArgs | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wavefront.labels" $labelArgs | nindent 8 }}
+        sidecar.istio.io/inject: "false"
+      annotations:
+        checksum/init: {{ $.Files.Get "files/localstack-init.sh" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The image only runs as root.
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: localstack
+          image: "{{ .image.repository }}:{{ .image.tag }}"
+          imagePullPolicy: {{ .image.pullPolicy }}
+          env:
+            - name: SERVICES
+              value: s3,sqs,kms
+            - name: SQS_ENDPOINT_STRATEGY
+              value: path
+            - name: LOCALSTACK_HOST
+              value: {{ $name }}:4566
+            - name: AWS_DEFAULT_REGION
+              value: us-east-1
+            - name: BUCKET
+              value: application-bucket
+            - name: QUEUE
+              value: rag-ingestion-queue
+            - name: FLOWARE_SIGNING_KEY_ID
+              value: {{ $ids.flowareSigning }}
+            - name: CONSOLE_SIGNING_KEY_ID
+              value: {{ $ids.consoleSigning }}
+            - name: ENCRYPTION_KEY_ID
+              value: {{ $ids.encryption }}
+            {{- include "wavefront.secretEnv" (dict "root" $ "name" "ENCRYPTION_KEY_MATERIAL" "key" "localstack-key-material") | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 4566
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/wavefront-ready"]
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /_localstack/health
+              port: http
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /persisted-data
+            - name: init
+              mountPath: /etc/localstack/init/ready.d
+      volumes:
+        - name: init
+          configMap:
+            name: {{ $name }}-init
+            defaultMode: 0755
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .persistence.size }}
+{{- end }}
+{{- end }}

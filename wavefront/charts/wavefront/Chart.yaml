@@ -1,0 +1,27 @@
+apiVersion: v2
+name: wavefront
+description: Wavefront, the open-source AI middleware platform for building agents, workflows, chatbots and voice agents on enterprise data
+type: application
+# Chart version. Bump on every change to the chart.
+version: 0.1.0
+# Wavefront release. Used as the default image tag.
+appVersion: "1.1.20"
+kubeVersion: ">=1.25.0-0"
+home: https://rootflo.ai
+icon: https://raw.githubusercontent.com/rootflo/wavefront/develop/images/wavefront-icon.png
+sources:
+  - https://github.com/rootflo/wavefront
+keywords:
+  - ai
+  - agents
+  - llm
+  - workflows
+  - rag
+  - middleware
+maintainers:
+  - name: rootflo
+    url: https://github.com/rootflo
+annotations:
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://wavefront.rootflo.ai
