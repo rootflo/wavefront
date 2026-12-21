@@ -154,3 +154,20 @@ def test_image_documents_send_clip_and_dino(storage):
     assert payload['embedding_vector'] == [[0.5]]
     assert payload['embedding_vector_1'] == [[0.6]]
     assert 'text_embedding' not in payload and 'text_sparse_embedding' not in payload
+
+
+def test_dino_only_image_documents_omit_clip(storage):
+    # The inference service no longer computes CLIP: floware stores DINO alone.
+    chunk = KnowledgeBaseEmbeddingObject(
+        chunk_text='image data',
+        chunk_index='chunk_0',
+        embedding_vector=[],
+        embedding_vector_1=[0.6],
+    )
+
+    [payload] = captured_payload(
+        storage, EmbeddingsToStore([chunk], 'doc-3', 'kb-2', DocumentType.IMAGE)
+    )
+
+    assert 'embedding_vector' not in payload
+    assert payload['embedding_vector_1'] == [[0.6]]

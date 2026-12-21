@@ -2,7 +2,7 @@ from authz_module import Legacy, requires
 import base64
 import binascii
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from inference_app.di.application_container import ApplicationContainer
 from inference_app.middleware.rate_limiter import SlidingWindowRateLimiter
+from inference_app.service.embedding_cache import ModelRateLimitedError
+from inference_app.service.model_ids import ModelNotLoadedError
 from inference_app.service.text_embedding_provider import (
     TextEmbeddingProvider,
     TextEmbeddingUnavailable,
@@ -19,15 +21,29 @@ from inference_app.service.text_embedding_provider import (
 if TYPE_CHECKING:
     # Annotation only: the real model needs torch, which mock mode runs without
     from inference_app.service.image_embedding import ImageEmbedding
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+# Image models a request can ask for. Omitted: DINO only.
+ImageModelName = Literal['clip', 'dino']
+_MODELS_DESCRIPTION = (
+    'Image models to run: ["dino"], ["clip"] or ["dino", "clip"]. Omit for '
+    'DINO only. A model that is not loaded (CLIP with models.load_clip off) '
+    'is a 400.'
+)
 
 
 class ImagePayload(BaseModel):
     image_data: str  # base64 encoded image data
+    models: Optional[List[ImageModelName]] = Field(
+        None, min_length=1, description=_MODELS_DESCRIPTION
+    )
 
 
 class ImageBatchPayload(BaseModel):
     image_batch: list[str]  # list of base64 encoded image data
+    models: Optional[List[ImageModelName]] = Field(
+        None, min_length=1, description=_MODELS_DESCRIPTION
+    )
 
 
 class TextEmbeddingPayload(BaseModel):
@@ -36,21 +52,27 @@ class TextEmbeddingPayload(BaseModel):
     return_sparse: bool = True
 
 
+def _too_many_requests(retry_after: float) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail='Rate limit exceeded for embedding requests',
+        headers={'Retry-After': str(math.ceil(retry_after))},
+    )
+
+
 @inject
 async def enforce_rate_limit(
     rate_limiter: SlidingWindowRateLimiter = Depends(
         Provide[ApplicationContainer.rate_limiter]
     ),
 ):
-    # async so it runs on the event loop: an over-limit request is rejected
-    # immediately even when every threadpool thread is waiting on the model.
+    # Front-door limit, for every request. async so it runs on the event
+    # loop: an over-limit request is rejected immediately even when every
+    # threadpool thread is waiting on the model. The model limit is taken
+    # later, only by requests that run a model (see CachedImageEmbedding).
     retry_after = rate_limiter.acquire()
     if retry_after is not None:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail='Rate limit exceeded for embedding requests',
-            headers={'Retry-After': str(math.ceil(retry_after))},
-        )
+        raise _too_many_requests(retry_after)
 
 
 # Health checks live on health_router (no rate limit), not this router.
@@ -85,7 +107,16 @@ def image_embedding(
             content=response_formatter.buildErrorResponse('Invalid base64 image data'),
         )
     try:
-        embeddings = image_embedding_service.query_embed(image_data)
+        embeddings = image_embedding_service.query_embed(
+            image_data, models=payload.models
+        )
+    except ModelRateLimitedError as err:
+        raise _too_many_requests(err.retry_after) from err
+    except ModelNotLoadedError as err:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(err)),
+        )
     except ValueError as err:
         # query_embed raises ValueError when the bytes are not a decodable image
         return JSONResponse(
@@ -150,7 +181,16 @@ def image_embedding_batch(
             ),
         )
     try:
-        embeddings = image_embedding_service.query_embed_batch(image_batch)
+        embeddings = image_embedding_service.query_embed_batch(
+            image_batch, models=payload.models
+        )
+    except ModelRateLimitedError as err:
+        raise _too_many_requests(err.retry_after) from err
+    except ModelNotLoadedError as err:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(err)),
+        )
     except ValueError as err:
         # query_embed_batch raises ValueError naming the image it could not decode
         return JSONResponse(
@@ -191,6 +231,9 @@ def text_embedding(
     ),
     max_text_embedding_batch_size: str = Depends(
         Provide[ApplicationContainer.config.inference.max_text_embedding_batch_size]
+    ),
+    model_rate_limiter: SlidingWindowRateLimiter = Depends(
+        Provide[ApplicationContainer.model_rate_limiter]
     ),
 ):
     """BGE-M3 dense and/or sparse embeddings, one result per text, in order.
@@ -233,6 +276,11 @@ def text_embedding(
             if loading
             else None,
         )
+
+    # Every text request runs the model, so each takes a model-limit slot.
+    retry_after = model_rate_limiter.acquire()
+    if retry_after is not None:
+        raise _too_many_requests(retry_after)
 
     embeddings = model.embed(
         payload.texts,

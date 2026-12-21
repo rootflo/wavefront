@@ -10,7 +10,7 @@ def _service(results_by_query_id):
     service = ScheduledJobService.__new__(ScheduledJobService)
     service.dynamic_query_service = MagicMock()
     service.dynamic_query_service.get_dynamic_yaml_query = AsyncMock(
-        side_effect=lambda query_id: ([{'id': query_id}], query_id)
+        side_effect=lambda datasource_id, query_id: ([{'id': query_id}], query_id)
     )
 
     plugin = MagicMock()
@@ -89,7 +89,7 @@ async def test_validate_payload_rejects_bad_payloads(job_type, payload, message)
 async def test_unresolvable_queries_fail_the_run_but_others_still_run():
     service, plugin = _service({'ok': _ok([{'x': 1}]), 'later': _ok([])})
     service.dynamic_query_service.get_dynamic_yaml_query = AsyncMock(
-        side_effect=lambda query_id: (
+        side_effect=lambda datasource_id, query_id: (
             (None, None) if query_id == 'missing' else ([{'id': query_id}], query_id)
         )
     )
@@ -175,3 +175,62 @@ async def test_validate_payload_accepts_a_lowercase_and_filter():
     }
 
     await service._validate_payload('scheduled_query', payload)
+
+
+async def test_same_query_name_on_two_datasources_resolves_each_separately():
+    """The YAML cache is keyed by (datasource, query): a name shared by two
+    datasources is looked up, and answered, once per datasource."""
+    service, _ = _service({})
+    service.dynamic_query_service.get_dynamic_yaml_query = AsyncMock(
+        side_effect=lambda datasource_id, query_id: (
+            [{'id': f'{datasource_id}:{query_id}'}],
+            query_id,
+        )
+    )
+    service._get_datasource_plugin = AsyncMock(
+        side_effect=lambda datasource_id: (MagicMock(), 'pg', datasource_id)
+    )
+    datasource_plugins, yaml_cache = {}, {}
+
+    resolved = [
+        (
+            await service._resolve_query(
+                {'query_id': 'sales', 'datasource_id': datasource_id},
+                datasource_plugins,
+                yaml_cache,
+            )
+        )[1][0]['id']
+        for datasource_id in ('ds-a', 'ds-b', 'ds-a')
+    ]
+
+    assert resolved == ['ds-a:sales', 'ds-b:sales', 'ds-a:sales']
+    looked_up = [
+        call.args
+        for call in service.dynamic_query_service.get_dynamic_yaml_query.await_args_list
+    ]
+    assert looked_up == [('ds-a', 'sales'), ('ds-b', 'sales')]  # repeat is cached
+    assert set(yaml_cache) == {('ds-a', 'sales'), ('ds-b', 'sales')}
+
+
+async def test_email_job_reads_each_query_from_its_own_datasource():
+    service, _ = _service({})
+    service._get_datasource_plugin = AsyncMock(
+        side_effect=lambda datasource_id: (MagicMock(), 'pg', datasource_id)
+    )
+    payload = {
+        'datasource_id': 'ds-a',
+        'queries': [
+            {'query_id': 'sales'},
+            {'query_id': 'churn', 'datasource_id': 'ds-b'},
+        ],
+    }
+
+    _, plugins, yaml_cache = await service._prepare_query_specs(payload)
+
+    looked_up = [
+        call.args
+        for call in service.dynamic_query_service.get_dynamic_yaml_query.await_args_list
+    ]
+    assert looked_up == [('ds-a', 'sales'), ('ds-b', 'churn')]
+    assert set(plugins) == {'ds-a', 'ds-b'}
+    assert set(yaml_cache) == {('ds-a', 'sales'), ('ds-b', 'churn')}

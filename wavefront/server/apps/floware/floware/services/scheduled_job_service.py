@@ -1202,7 +1202,7 @@ class ScheduledJobService:
     ) -> tuple[
         list[dict],
         dict[str, DatasourcePlugin],
-        dict[str, tuple[list, str | None]],
+        dict[tuple[str, str], tuple[list, str | None]],
     ]:
         """Resolve merged specs, datasource plugins and query YAMLs for a job.
 
@@ -1210,7 +1210,7 @@ class ScheduledJobService:
         """
         merged_specs = self._merged_query_specs(payload)
         datasource_plugins: dict[str, DatasourcePlugin] = {}
-        yaml_by_query_id: dict[str, tuple[list, str | None]] = {}
+        yaml_by_query_id: dict[tuple[str, str], tuple[list, str | None]] = {}
 
         for spec in merged_specs:
             await self._resolve_query(spec, datasource_plugins, yaml_by_query_id)
@@ -1221,7 +1221,7 @@ class ScheduledJobService:
         self,
         spec: dict,
         datasource_plugins: dict[str, DatasourcePlugin],
-        yaml_by_query_id: dict[str, tuple[list, str | None]],
+        yaml_by_query_id: dict[tuple[str, str], tuple[list, str | None]],
     ) -> tuple[DatasourcePlugin, list]:
         """A query's datasource plugin and YAML, cached in the dicts on success."""
         query_id = spec['query_id']
@@ -1229,15 +1229,18 @@ class ScheduledJobService:
         if datasource_id not in datasource_plugins:
             plugin, _, _ = await self._get_datasource_plugin(datasource_id)
             datasource_plugins[datasource_id] = plugin
-        if query_id not in yaml_by_query_id:
+        cache_key = (datasource_id, query_id)
+        if cache_key not in yaml_by_query_id:
             (
                 yaml_query,
                 yaml_name,
-            ) = await self.dynamic_query_service.get_dynamic_yaml_query(query_id)
+            ) = await self.dynamic_query_service.get_dynamic_yaml_query(
+                datasource_id, query_id
+            )
             if not yaml_query:
                 raise ValueError(f'Dynamic query not found: {query_id}')
-            yaml_by_query_id[query_id] = (yaml_query, yaml_name)
-        return datasource_plugins[datasource_id], yaml_by_query_id[query_id][0]
+            yaml_by_query_id[cache_key] = (yaml_query, yaml_name)
+        return datasource_plugins[datasource_id], yaml_by_query_id[cache_key][0]
 
     async def _execute_scheduled_query_job(self, payload: dict, job_timezone: str):
         """Run each query on schedule and discard the rows (no email).
@@ -1247,7 +1250,7 @@ class ScheduledJobService:
         """
         merged_specs = self._merged_query_specs(payload)
         datasource_plugins: dict[str, DatasourcePlugin] = {}
-        yaml_by_query_id: dict[str, tuple[list, str | None]] = {}
+        yaml_by_query_id: dict[tuple[str, str], tuple[list, str | None]] = {}
 
         failed_query_ids: list[str] = []
         for spec in merged_specs:
@@ -1341,7 +1344,7 @@ class ScheduledJobService:
             for spec in merged_specs:
                 query_id = spec['query_id']
                 datasource_id = spec['datasource_id']
-                yaml_query, yaml_name = yaml_by_query_id[query_id]
+                yaml_query, yaml_name = yaml_by_query_id[(datasource_id, query_id)]
                 datasource_plugin = datasource_plugins[datasource_id]
                 filter_expr = spec.get('filter')
                 offset = spec.get('offset', 0)

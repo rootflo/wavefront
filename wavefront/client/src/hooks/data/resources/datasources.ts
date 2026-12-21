@@ -49,14 +49,15 @@ const DYNAMIC_QUERIES_PAGE_SIZE = 200;
 // Every page: search, bulk download and the upload duplicate check need the whole list.
 const getAllDynamicQueriesQueryFn = async (datasourceId: string): Promise<DynamicQuery[]> => {
   const queries: DynamicQuery[] = [];
-  for (let page = 1; ; page++) {
+  for (let offset = 0; ; ) {
     const response = await floConsoleService.datasourcesService.getAllDynamicQueries(
       datasourceId,
-      page,
-      DYNAMIC_QUERIES_PAGE_SIZE
+      DYNAMIC_QUERIES_PAGE_SIZE,
+      offset
     );
     const yamls = response.data?.data?.yamls ?? [];
     queries.push(...yamls);
+    offset += yamls.length;
     if (!response.data?.data?.has_more || yamls.length === 0) return queries;
   }
 };

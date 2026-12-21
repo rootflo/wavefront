@@ -84,15 +84,23 @@ class DynamicQueryExecuteRequest(BaseModel):
 
 def generate_cache_key(
     query_id: str,
+    datasource_id: str = None,
     filter: str = None,
     rls_filter_str: str = None,
     limit: int = None,
     offset: int = None,
     params: dict[str, str] = None,
+    query_content: list | None = None,
 ) -> str:
-    """Generate a unique cache key based on query parameters."""
+    """Generate a unique cache key based on query parameters.
+
+    ``query_content`` is the query's parsed YAML: re-uploading a query with
+    different SQL changes the key, so stale results are not served.
+    """
     key_dict = {
         'query_id': query_id,
+        'query_content': query_content,
+        'datasource_id': datasource_id,
         'filter': filter,
         'rls_filter': rls_filter_str,
         'limit': limit,
@@ -100,7 +108,7 @@ def generate_cache_key(
         'params': params,
     }
 
-    key_json = json.dumps(key_dict, sort_keys=True, separators=(',', ':'))
+    key_json = json.dumps(key_dict, sort_keys=True, separators=(',', ':'), default=str)
     hash_digest = hashlib.md5(key_json.encode()).hexdigest()
     return f'dynamic_query:{hash_digest}'
 
@@ -111,16 +119,20 @@ def generate_export_filename_hash(
     offset: int = None,
     params: dict[str, str] = None,
     rls_filter_str: str = None,
+    query_content: list | None = None,
 ) -> str:
-    """Generate a short hash for export filename from $filter, limit, offset, dynamic_query params, and RLS scope."""
+    """Generate a short hash for export filename from $filter, limit, offset,
+    dynamic_query params, RLS scope and the query's parsed YAML (so a re-uploaded
+    query does not reuse the previous version's export)."""
     key_dict = {
+        'query_content': query_content,
         'filter': filter,
         'limit': limit,
         'offset': offset,
         'params': params or {},
         'rls': rls_filter_str,
     }
-    key_json = json.dumps(key_dict, sort_keys=True, separators=(',', ':'))
+    key_json = json.dumps(key_dict, sort_keys=True, separators=(',', ':'), default=str)
     return hashlib.md5(key_json.encode()).hexdigest()
 
 

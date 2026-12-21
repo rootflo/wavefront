@@ -43,7 +43,11 @@ def ready_provider(model):
 
 
 def make_client(
-    provider, rate_limiter=None, *, max_text_embedding_batch_size: str = '16'
+    provider,
+    rate_limiter=None,
+    *,
+    model_rate_limiter=None,
+    max_text_embedding_batch_size: str = '16',
 ):
     from inference_app import server
 
@@ -52,6 +56,9 @@ def make_client(
         container.text_embedding_provider.override(providers.Object(provider)),
         container.rate_limiter.override(
             providers.Object(rate_limiter or SlidingWindowRateLimiter([]))
+        ),
+        container.model_rate_limiter.override(
+            providers.Object(model_rate_limiter or SlidingWindowRateLimiter([]))
         ),
         container.config.inference.max_text_embedding_batch_size.override(
             max_text_embedding_batch_size
@@ -142,12 +149,35 @@ def test_unavailable_model_returns_503_with_reason(setup, message):
     assert message in response.text
 
 
-def test_text_embeddings_share_the_rate_limit():
+def test_text_embeddings_take_a_model_rate_limit_slot():
+    # The model limit is shared with image requests that run the model.
+    for client in make_client(
+        ready_provider(FakeTextModel()),
+        model_rate_limiter=SlidingWindowRateLimiter([(1, 60.0)]),
+    ):
+        assert client.post(URL, json={'texts': ['a']}).status_code == 200
+        response = client.post(URL, json={'texts': ['a']})
+        assert response.status_code == 429
+        assert response.headers['Retry-After'] == '60'
+
+
+def test_text_embeddings_are_behind_the_front_door_limit():
     for client in make_client(
         ready_provider(FakeTextModel()), SlidingWindowRateLimiter([(1, 60.0)])
     ):
         assert client.post(URL, json={'texts': ['a']}).status_code == 200
         assert client.post(URL, json={'texts': ['a']}).status_code == 429
+
+
+def test_rejected_text_requests_do_not_use_a_model_slot(fake_model):
+    model_limiter = SlidingWindowRateLimiter([(1, 60.0)])
+    for client in make_client(
+        ready_provider(fake_model),
+        model_rate_limiter=model_limiter,
+        max_text_embedding_batch_size='1',
+    ):
+        assert client.post(URL, json={'texts': ['a', 'b']}).status_code == 413
+        assert client.post(URL, json={'texts': ['a']}).status_code == 200
 
 
 class TestStartup:

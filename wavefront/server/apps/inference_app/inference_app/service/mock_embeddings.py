@@ -21,12 +21,13 @@ import io
 import math
 import re
 from collections import Counter
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from PIL import Image
 
 from common_module.utils.image_formats import SUPPORTED_PILLOW_FORMATS
+from inference_app.service.model_ids import resolve_models
 
 CLIP_DIM = 512
 DINO_DIM = 1024
@@ -43,8 +44,9 @@ def _stable_hash(*parts: bytes) -> int:
 
 
 def _unit_vector(seed: int, dim: int) -> List[float]:
+    """float32 values, like the real models' output."""
     vector = np.random.default_rng(seed).standard_normal(dim)
-    return (vector / np.linalg.norm(vector)).tolist()
+    return (vector / np.linalg.norm(vector)).astype(np.float32).tolist()
 
 
 def _decode(image_content: bytes) -> Image.Image:
@@ -54,38 +56,45 @@ def _decode(image_content: bytes) -> Image.Image:
 
 
 class MockImageEmbedding:
-    """Same interface as ImageEmbedding (CLIP 512 + DINOv3 1024)."""
+    """Same interface as ImageEmbedding (DINOv3 1024, plus CLIP 512 unless
+    load_clip is False)."""
 
-    def _vectors(self, image: Image.Image) -> Dict[str, List[float]]:
+    def __init__(self, load_clip: bool = True):
+        self.model_names = ['clip', 'dino'] if load_clip else ['dino']
+
+    @staticmethod
+    def _vectors(image: Image.Image, names: List[str]) -> Dict[str, List[float]]:
         pixels = image.tobytes() + repr(image.size).encode()
+        dims = {'clip': CLIP_DIM, 'dino': DINO_DIM}
         return {
-            'clip': _unit_vector(_stable_hash(b'clip', pixels), CLIP_DIM),
-            'dino': _unit_vector(_stable_hash(b'dino', pixels), DINO_DIM),
+            name: _unit_vector(_stable_hash(name.encode(), pixels), dims[name])
+            for name in names
         }
 
-    def query_embed(self, image_content: bytes) -> List[Dict[str, List[float]]]:
+    def query_embed(
+        self, image_content: bytes, models: Optional[List[str]] = None
+    ) -> List[Dict[str, List[float]]]:
+        names = resolve_models(models, self.model_names)
         try:
             image = _decode(image_content)
         except Exception as e:
             raise ValueError(f'Failed to decode image: {e}') from e
-        vectors = self._vectors(image)
-        return [{'clip': vectors['clip']}, {'dino': vectors['dino']}]
+        vectors = self._vectors(image, names)
+        return [{name: vectors[name]} for name in names]
 
     def query_embed_batch(
-        self, image_batch: List[bytes]
+        self, image_batch: List[bytes], models: Optional[List[str]] = None
     ) -> List[Dict[str, List[List[float]]]]:
+        names = resolve_models(models, self.model_names)
         if not image_batch:
             return []
         vectors = []
         for idx, image_content in enumerate(image_batch):
             try:
-                vectors.append(self._vectors(_decode(image_content)))
+                vectors.append(self._vectors(_decode(image_content), names))
             except Exception as e:
                 raise ValueError(f'Failed to decode image at index {idx}: {e}') from e
-        return [
-            {'clip': [v['clip'] for v in vectors]},
-            {'dino': [v['dino'] for v in vectors]},
-        ]
+        return [{name: [v[name] for v in vectors]} for name in names]
 
 
 class MockTextEmbedding:

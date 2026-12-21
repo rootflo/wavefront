@@ -138,6 +138,33 @@ class TestDocx:
         assert 'Region,Revenue' in result
         assert 'East,1200' in result
 
+    def test_table_nested_in_a_cell_is_extracted(self):
+        """cell.text skips nested tables; a slip's SI breakdown lives in one."""
+        from docx import Document
+
+        document = Document()
+        outer = document.add_table(rows=2, cols=2)
+        outer.cell(0, 0).text = 'Period'
+        outer.cell(0, 1).text = '12 months'
+        outer.cell(1, 0).text = 'Sum Insured (AED)'
+        value_cell = outer.cell(1, 1)
+        value_cell.text = 'Section I - Material Damage'
+        inner = value_cell.add_table(rows=2, cols=2)
+        inner.cell(0, 0).text = 'Contract Value'
+        inner.cell(0, 1).text = '214,811,000'
+        inner.cell(1, 0).text = 'TOTAL SUM INSURED'
+        inner.cell(1, 1).text = '238,551,550'
+        buffer = io.BytesIO()
+        document.save(buffer)
+
+        result = extract_document_text(buffer.getvalue(), DOCX_MIME_TYPE, 'slip.docx')
+
+        assert 'Period,12 months' in result
+        assert 'Section I - Material Damage' in result
+        assert '214,811,000' in result
+        assert 'TOTAL SUM INSURED' in result
+        assert '238,551,550' in result
+
     def test_non_zip_content_is_rejected(self):
         with pytest.raises(DocumentExtractionError) as exc_info:
             extract_document_text(b'not a zip at all', DOCX_MIME_TYPE, 'fake.docx')
