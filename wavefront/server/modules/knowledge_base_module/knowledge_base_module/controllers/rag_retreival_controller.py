@@ -510,6 +510,21 @@ def _parse_chunk_index(value: str) -> Optional[int]:
     return int(number) if prefix == 'chunk' and number.isdigit() else None
 
 
+def _has_image_vectors(embedding: EmbeddingSchema) -> bool:
+    """Image documents send CLIP (embedding_vector) and/or DINO
+    (embedding_vector_1). DINO alone is valid: the inference service stops
+    computing CLIP once INFERENCE_LOAD_CLIP is off."""
+    return bool(embedding.embedding_vector) or any(embedding.embedding_vector_1 or [])
+
+
+def _chunk_count(embedding: EmbeddingSchema, is_text: bool) -> int:
+    if is_text:
+        return len(embedding.text_embedding)
+    if embedding.embedding_vector:
+        return len(embedding.embedding_vector)
+    return len(embedding.embedding_vector_1 or [])
+
+
 def _store_rejection_reason(
     embedding: EmbeddingSchema, kb: Optional[KnowledgeBase]
 ) -> Optional[str]:
@@ -517,14 +532,12 @@ def _store_rejection_reason(
     if kb is None:
         return KB_NOT_FOUND_REASON
     is_text = bool(embedding.text_embedding)
-    is_image = bool(embedding.embedding_vector)
+    is_image = _has_image_vectors(embedding)
     if is_text and is_image:
         return 'A document must send either text or image embeddings, not both'
     if not (is_text or is_image):
         return 'The document has no embeddings'
-    chunk_count = len(
-        embedding.text_embedding if is_text else embedding.embedding_vector
-    )
+    chunk_count = _chunk_count(embedding, is_text)
     if (
         len(embedding.chunk_text) != chunk_count
         or len(embedding.chunk_index) != chunk_count
@@ -545,8 +558,8 @@ def _store_rejection_reason(
 def _image_rejection_reason(
     embedding: EmbeddingSchema, kb: KnowledgeBase, chunk_count: int
 ) -> Optional[str]:
-    """Image documents (CLIP + DINO vectors per chunk) only go into image
-    knowledge bases."""
+    """Image documents (DINO, and optionally CLIP, per chunk) only go into
+    image knowledge bases."""
     if kb.type != KnowledgeBaseType.IMAGE.value:
         return (
             f'Image embeddings can only be stored in an image knowledge base; '
@@ -554,6 +567,11 @@ def _image_rejection_reason(
         )
     if any(len(vector) != kb.vector_size for vector in embedding.embedding_vector):
         return VECTOR_SIZE_MISMATCH_REASON
+    if not embedding.embedding_vector and not kb.vector_size_1:
+        return (
+            'The embedding has no first vector (embedding_vector), which this '
+            'knowledge base requires'
+        )
     second_vectors = embedding.embedding_vector_1 or []
     if kb.vector_size_1:
         if len(second_vectors) != chunk_count or any(
@@ -613,9 +631,8 @@ def _sparse_value(vector: Optional[SparseEmbeddingSchema]) -> Optional[SparseVec
 
 def _embedding_rows(embedding: EmbeddingSchema) -> List[KnowledgeBaseEmbeddings]:
     is_text = bool(embedding.text_embedding)
-    chunk_count = len(
-        embedding.text_embedding if is_text else embedding.embedding_vector
-    )
+    chunk_count = _chunk_count(embedding, is_text)
+    first_vectors = embedding.embedding_vector
     second_vectors = embedding.embedding_vector_1 or []
     sparse = embedding.text_sparse_embedding
     rows = []
@@ -629,7 +646,8 @@ def _embedding_rows(embedding: EmbeddingSchema) -> List[KnowledgeBaseEmbeddings]
             }
             if is_text
             else {
-                'embedding_vector': embedding.embedding_vector[index],
+                # No CLIP (DINO-only image): the column stays NULL.
+                'embedding_vector': first_vectors[index] if first_vectors else None,
                 'embedding_vector_1': second_vectors[index]
                 if index < len(second_vectors) and second_vectors[index]
                 else None,

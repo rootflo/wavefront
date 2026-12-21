@@ -105,3 +105,32 @@ def test_concurrent_callers_never_exceed_the_limit():
         thread.join()
 
     assert sum(results) == 4
+
+
+def test_peek_reports_room_without_using_a_slot():
+    limiter = SlidingWindowRateLimiter([(1, 1.0)], clock=FakeClock())
+
+    assert limiter.peek() is None
+    assert limiter.peek() is None  # peeking twice still uses nothing
+    assert limiter.acquire() is None  # the one slot is still there
+
+
+def test_peek_reports_the_same_wait_acquire_would():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter([(2, 1.0), (2, 60.0)], clock=clock)
+    assert admitted(limiter, 2) == 2
+    clock.advance(0.5)
+
+    assert limiter.peek() == pytest.approx(59.5)
+    assert limiter.acquire() == pytest.approx(59.5)
+
+
+def test_peek_sees_slots_freed_by_the_window_sliding():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter([(1, 1.0)], clock=clock)
+    assert limiter.acquire() is None
+    assert limiter.peek() is not None
+
+    clock.advance(1.0)
+
+    assert limiter.peek() is None

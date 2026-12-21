@@ -8,6 +8,23 @@ import pytest
 from celery_worker.tasks import agent_task, workflow_task
 
 
+@pytest.fixture(autouse=True)
+def _result_cache_is_services_cache():
+    # Tasks publish on get_result_cache(); route it to the mocked services'
+    # cache, looked up at call time so each test's get_services patch applies.
+    with (
+        patch.object(
+            agent_task, 'get_result_cache', lambda: agent_task.get_services().cache
+        ),
+        patch.object(
+            workflow_task,
+            'get_result_cache',
+            lambda: workflow_task.get_services().cache,
+        ),
+    ):
+        yield
+
+
 def _services_mock():
     services = MagicMock()
     services.cache.namespace = 'floware'
@@ -214,6 +231,94 @@ async def test_workflow_run_publishes_failed_and_reraises():
             await workflow_task._run(MagicMock(), payload)
 
     statuses = [c.args[1]['status'] for c in services.cache.xadd.call_args_list]
+    assert statuses == ['in_progress', 'failed']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task_module', [agent_task, workflow_task])
+async def test_run_publishes_failed_when_services_setup_fails(task_module):
+    cache = MagicMock()
+    cache.namespace = 'floware'
+    cache.xadd.return_value = '1-0'
+    payload = {'execution_id': str(uuid4())}
+
+    with (
+        patch.object(
+            task_module,
+            'get_services',
+            side_effect=ValueError('APPLICATION_BUCKET must be set'),
+        ),
+        patch.object(task_module, 'get_result_cache', return_value=cache),
+    ):
+        with pytest.raises(ValueError, match='APPLICATION_BUCKET'):
+            await task_module._run(MagicMock(), payload)
+
+    statuses = [c.args[1]['status'] for c in cache.xadd.call_args_list]
+    assert statuses == ['in_progress', 'failed']
+    call = cache.xadd.call_args_list[-1]
+    assert call.args[1]['execution_id'] == payload['execution_id']
+    assert call.args[1]['error'] == 'APPLICATION_BUCKET must be set'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task_module', [agent_task, workflow_task])
+async def test_cache_setup_failure_logs_execution_id_without_publishing(task_module):
+    execution_id = str(uuid4())
+    with (
+        patch.object(
+            task_module, 'get_result_cache', side_effect=ConnectionError('redis down')
+        ),
+        patch.object(task_module, 'publish_failure') as publish_failure,
+        patch.object(task_module.logger, 'error') as log_error,
+    ):
+        with pytest.raises(ConnectionError, match='redis down'):
+            await task_module._run(MagicMock(), {'execution_id': execution_id})
+
+    publish_failure.assert_not_called()
+    log_error.assert_called_once()
+    assert execution_id in log_error.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task_module', [agent_task, workflow_task])
+async def test_run_skips_failed_publish_when_in_progress_publish_fails(
+    task_module,
+):
+    services = _services_mock()
+    services.cache.xadd.side_effect = ConnectionError('redis down')
+    payload = {'execution_id': str(uuid4())}
+
+    with patch.object(task_module, 'get_services', return_value=services):
+        with pytest.raises(ConnectionError, match='redis down'):
+            await task_module._run(MagicMock(), payload)
+
+    # Redis already failed after its retries; no second round for 'failed'.
+    statuses = [c.args[1]['status'] for c in services.cache.xadd.call_args_list]
+    assert statuses == ['in_progress']
+    services.workflow_inference.perform_inference_v2.assert_not_called()
+    services.agent_inference.perform_inference_v2.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task_module', [agent_task, workflow_task])
+async def test_failed_publish_error_does_not_replace_the_run_error(task_module):
+    cache = MagicMock()
+    cache.namespace = 'floware'
+    cache.xadd.side_effect = ['1-0', ConnectionError('redis dropped')]
+    payload = {'execution_id': str(uuid4())}
+
+    with (
+        patch.object(
+            task_module,
+            'get_services',
+            side_effect=ValueError('APPLICATION_BUCKET must be set'),
+        ),
+        patch.object(task_module, 'get_result_cache', return_value=cache),
+    ):
+        with pytest.raises(ValueError, match='APPLICATION_BUCKET'):
+            await task_module._run(MagicMock(), payload)
+
+    statuses = [c.args[1]['status'] for c in cache.xadd.call_args_list]
     assert statuses == ['in_progress', 'failed']
 
 

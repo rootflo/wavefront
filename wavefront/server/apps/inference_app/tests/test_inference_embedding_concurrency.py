@@ -38,7 +38,7 @@ class BlockingEmbedding:
         self.release = threading.Event()
         self.finished = False
 
-    def query_embed(self, image_content: bytes):
+    def query_embed(self, image_content: bytes, models=None):
         self.started.set()
         # Bounded so the test fails rather than hangs if the call ever runs on
         # the event loop again.
@@ -133,7 +133,9 @@ def test_concurrent_query_embed_calls_do_not_overlap_forward_passes():
     service, stats = make_service_with_fake_models()
     image = png_bytes()
 
-    results = run_concurrently(lambda: service.query_embed(image), count=4)
+    results = run_concurrently(
+        lambda: service.query_embed(image, models=['dino', 'clip']), count=4
+    )
 
     assert stats['max_active'] == 1
     for result in results:
@@ -144,7 +146,9 @@ def test_concurrent_query_embed_batch_calls_do_not_overlap_forward_passes():
     service, stats = make_service_with_fake_models()
     batch = [png_bytes(), png_bytes()]
 
-    results = run_concurrently(lambda: service.query_embed_batch(batch), count=4)
+    results = run_concurrently(
+        lambda: service.query_embed_batch(batch, models=['dino', 'clip']), count=4
+    )
 
     assert stats['max_active'] == 1
     for result in results:

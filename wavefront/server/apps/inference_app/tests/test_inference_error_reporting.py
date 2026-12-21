@@ -125,7 +125,7 @@ def sentry_transport():
 
 
 class _BrokenEmbedding:
-    def query_embed(self, image_content):
+    def query_embed(self, image_content, models=None):
         raise RuntimeError('embedding model crashed')
 
 
