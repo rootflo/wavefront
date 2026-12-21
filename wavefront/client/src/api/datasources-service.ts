@@ -274,11 +274,11 @@ export class DatasourcesService {
 
   async getAllDynamicQueries(
     dataSourceId: string,
-    pageNumber: number = 1,
-    pageSize: number = 50
+    limit: number = 100,
+    offset: number = 0
   ): Promise<AllDynamicQueriesResponse> {
     const response = await this.http.get(`/v1/:appId/floware/v1/${dataSourceId}/dynamic-queries`, {
-      params: { page_number: pageNumber, page_size: pageSize },
+      params: { limit, offset },
     });
     return response;
   }
