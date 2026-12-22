@@ -2,8 +2,11 @@
 {{- if and (not .Values.localstack.enabled) (not (has .Values.cloud.provider (list "aws" "gcp" "azure"))) }}
 {{- fail "cloud.provider must be aws, gcp or azure when localstack.enabled is false" }}
 {{- end }}
-{{- if and .Values.ingress.enabled (not (and .Values.ingress.hosts.web .Values.ingress.hosts.floconsole)) }}
-{{- fail "ingress.hosts.web and ingress.hosts.floconsole are required when ingress.enabled is true: the browser calls both" }}
+{{- if and .Values.ingress.enabled .Values.web.enabled (not .Values.ingress.hosts.web) }}
+{{- fail "ingress.hosts.web is required when ingress.enabled and web.enabled are true" }}
+{{- end }}
+{{- if and .Values.ingress.enabled .Values.web.enabled .Values.floconsole.enabled (not .Values.ingress.hosts.floconsole) }}
+{{- fail "ingress.hosts.floconsole is required when ingress.enabled, web.enabled and floconsole.enabled are true" }}
 {{- end }}
 {{- if and .Values.ingress.hosts.callProcessing (has .Values.ingress.hosts.callProcessing (list .Values.ingress.hosts.web .Values.ingress.hosts.floconsole .Values.ingress.hosts.floware)) }}
 {{- fail "ingress.hosts.callProcessing needs a host of its own: it serves from /" }}
