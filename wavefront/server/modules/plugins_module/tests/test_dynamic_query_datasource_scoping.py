@@ -235,16 +235,18 @@ async def test_list_returns_only_this_datasources_queries_with_paging():
 
 
 @pytest.mark.asyncio
-async def test_list_search_filters_the_count_and_the_page_by_escaped_name():
+async def test_list_search_filters_the_count_and_the_page_by_escaped_file_name():
     repo, session = _listing_repo(total=0, rows=[])
 
-    await _service(repo).retrive_dynamic_query_yaml('ds-a', search=' 100%_ ')
+    await _service(repo).retrive_dynamic_query_yaml('ds-a', search=' 100%_.yaml ')
 
     for call in (session.scalar.await_args, session.scalars.await_args):
         compiled = call.args[0].compile(dialect=postgresql.dialect())
-        assert 'dynamic_query_yaml.name ILIKE' in str(compiled)
+        assert 'dynamic_query_yaml.name || ' in str(compiled)
+        assert ' ILIKE ' in str(compiled)
         assert 'dynamic_query_yaml.datasource_id =' in str(compiled)
-        assert '%100\\%\\_%' in compiled.params.values()
+        assert '.yaml' in compiled.params.values()
+        assert '%100\\%\\_.yaml%' in compiled.params.values()
 
 
 @pytest.mark.asyncio

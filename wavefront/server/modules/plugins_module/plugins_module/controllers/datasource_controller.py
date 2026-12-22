@@ -1480,7 +1480,7 @@ async def get_all_dynamic_query_yaml(
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(
-        None, description='Optional search term matching dynamic query name'
+        None, description='Optional search term matching dynamic query file name'
     ),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]

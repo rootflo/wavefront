@@ -110,7 +110,7 @@ class DynamicQueryService:
             datasource_id: The ID of the datasource to filter queries by
             limit: Maximum number of records to return
             offset: Number of records to skip
-            search: Optional term matched against the query name
+            search: Optional term matched against the file name (<query name>.yaml)
 
         Returns:
             dict: Contains yamls list, pagination info, and total count
@@ -118,12 +118,13 @@ class DynamicQueryService:
         predicates = [DynamicQueryYaml.datasource_id == datasource_id]
         needle = search.strip() if search else ''
         if needle:
-            # Name only: every file_path holds the prefix and datasource id, so
-            # matching on it would return unrelated queries.
+            # The file name as listed, not file_path: every path holds the prefix
+            # and datasource id, so matching on it would return unrelated queries.
             escaped = (
                 needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
             )
-            predicates.append(DynamicQueryYaml.name.ilike(f'%{escaped}%', escape='\\'))
+            file_name = DynamicQueryYaml.name + '.yaml'
+            predicates.append(file_name.ilike(f'%{escaped}%', escape='\\'))
 
         async with self.dynamic_query_repo.session() as session:
             total_count = await session.scalar(
