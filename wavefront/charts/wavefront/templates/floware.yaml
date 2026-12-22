@@ -1,0 +1,40 @@
+{{- define "wavefront.floware.env" -}}
+{{- $cloud := include "wavefront.cloud" . | fromYaml }}
+{{ include "wavefront.env.flowareShared" . }}
+{{ include "wavefront.env.telemetry" (dict "root" . "component" "floware") }}
+- name: RAG_QUEUE
+  value: {{ $cloud.ragQueue | quote }}
+- name: INFERENCE_SERVICE_URL
+  value: {{ include "wavefront.inferenceUrl" . | quote }}
+- name: ALLOWED_ORIGINS
+  value: {{ prepend .Values.floware.allowedOrigins (include "wavefront.webUrl" .) | uniq | join "," | quote }}
+- name: WEB_URL
+  value: {{ include "wavefront.webUrl" . }}
+- name: FLOWARE_JWT_ISSUER
+  value: {{ include "wavefront.flowareUrl" . }}
+- name: FLOWARE_JWT_AUDIENCE
+  value: {{ include "wavefront.flowareUrl" . }}
+- name: FLOWARE_JWT_VALIDATION_ISSUER
+  value: {{ list (include "wavefront.floconsoleUrl" .) (include "wavefront.flowareUrl" .) | uniq | join "," | quote }}
+- name: EMAIL
+  value: {{ .Values.floware.admin.email | quote }}
+- name: FIRST_NAME
+  value: {{ .Values.floware.admin.firstName | quote }}
+- name: LAST_NAME
+  value: {{ .Values.floware.admin.lastName | quote }}
+{{ include "wavefront.secretEnv" (dict "root" . "name" "PASSWORD" "key" "floware-admin-password") }}
+{{- end }}
+
+{{- if .Values.floware.enabled }}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "floware"
+  "values" .Values.floware
+  "env" (include "wavefront.floware.env" .)
+  "command" (include "wavefront.uvicorn" (dict "port" 8001 "workers" .Values.floware.workers) | fromYamlArray)
+  "workingDir" "/app/apps/floware/floware"
+  "port" 8001
+  "probePath" "/floware/v1/health"
+  "dbInit" "floware"
+) }}
+{{- end }}

@@ -1,0 +1,432 @@
+# Default values for the wavefront chart.
+#
+# With no changes this installs a self-contained EVALUATION setup: the console,
+# one floware app server, a background worker, and in-cluster PostgreSQL, Redis
+# and LocalStack (which stands in for S3, SQS and KMS). For production, use
+# managed services instead: see examples/ and the README.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Pull secrets for private registries, e.g. [{name: my-registry}]
+imagePullSecrets: []
+
+# ---------------------------------------------------------------------------
+# Public URLs: how a browser reaches each service
+# ---------------------------------------------------------------------------
+# Leave empty to derive them from `ingress` or, without an ingress, from the
+# port-forward addresses printed after install. Set them when something the
+# chart does not manage (a gateway, a load balancer) fronts the services.
+publicUrls:
+  web: ""             # http://localhost:3000
+  floconsole: ""      # http://localhost:8002
+  floware: ""         # http://localhost:8001
+  callProcessing: ""  # http://localhost:8004
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # An empty host is not exposed. web, floconsole and floware may share a host
+  # (they use the paths /, /floconsole and /floware). callProcessing needs its own;
+  # only its telephony webhooks (/webhooks) and browser signaling
+  # (/api/webrtc/offer) are exposed.
+  hosts:
+    web: ""
+    floconsole: ""
+    floware: ""
+    callProcessing: ""
+  # e.g. [{secretName: wavefront-tls, hosts: [wavefront.example.com]}]
+  # Derived public URLs use https when this is not empty.
+  tls: []
+
+# ---------------------------------------------------------------------------
+# Service-to-service authentication
+# ---------------------------------------------------------------------------
+serviceAuth:
+  # passthrough: services share a generated secret. Works on any cluster.
+  # mesh: services trust Istio mTLS identities. Needs Istio sidecar injection;
+  #       without a mesh, internal calls are rejected or, for call processing,
+  #       accepted from anyone.
+  mode: passthrough
+  mesh:
+    # Other namespaces whose workloads may call Wavefront as a trusted service.
+    # The release namespace is always allowed. Call processing's internal routes
+    # accept only these namespaces (an Istio AuthorizationPolicy).
+    extraAllowedNamespaces: []
+    # Reject plaintext traffic to Wavefront pods. Leave on: otherwise a caller
+    # outside the mesh can forge the identity header.
+    strictMtls: true
+
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+secrets:
+  # -- Use your own Secret instead of the generated one. Required with tools that
+  # render without cluster access (Argo CD, helm template), because generated
+  # passwords would change on every render. Keys are listed in the README.
+  existingSecret: ""
+  # Empty values are generated on install and kept across upgrades.
+  consoleAdminPassword: ""
+  flowareAdminPassword: ""
+  passthroughSecret: ""
+
+# ---------------------------------------------------------------------------
+# PostgreSQL (with the pgvector extension)
+# ---------------------------------------------------------------------------
+postgresql:
+  # -- Run a single in-cluster PostgreSQL. For evaluation only: no backups or failover.
+  enabled: true
+  image:
+    repository: pgvector/pgvector
+    tag: pg16
+    pullPolicy: IfNotPresent
+  persistence:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+database:
+  # Used when postgresql.enabled is false.
+  host: ""
+  port: 5432
+  username: postgres
+  # Letters and digits only, or URL-safe characters: it becomes part of a URL.
+  password: ""
+  # libpq sslmode, e.g. require
+  sslMode: ""
+  # Two separate databases on the same server.
+  flowareName: floware
+  consoleName: floconsole
+  # Create the databases when missing. Needs the CREATEDB privilege and access
+  # to the `postgres` database; turn off if you create them yourself.
+  create: true
+
+# ---------------------------------------------------------------------------
+# Redis (cache, sessions, the background queue)
+# ---------------------------------------------------------------------------
+redis:
+  # -- Run a single in-cluster Redis.
+  enabled: true
+  image:
+    repository: redis
+    tag: "7.4"
+    pullPolicy: IfNotPresent
+  maxMemory: 512mb
+  persistence:
+    size: 2Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+
+externalRedis:
+  # Used when redis.enabled is false.
+  host: ""
+  port: 6379
+  # Set to false when the server has no password.
+  auth: true
+  # URL-safe characters only, like the database password.
+  password: ""
+  tls: false
+  db: 0
+
+# ---------------------------------------------------------------------------
+# Cloud: object storage, queue and encryption keys
+# ---------------------------------------------------------------------------
+localstack:
+  # -- Run LocalStack in place of AWS. For evaluation only: it has no real access
+  # control. Overrides everything under `cloud`.
+  enabled: true
+  image:
+    repository: gresau/localstack-persist
+    tag: "4.14"
+    pullPolicy: IfNotPresent
+  persistence:
+    size: 5Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+cloud:
+  # Used when localstack.enabled is false.
+  # aws, gcp or azure
+  provider: ""
+  # AWS region, or the location of the KMS key ring on GCP
+  region: ""
+  # GCP project
+  projectId: ""
+  # S3 or GCS bucket, or Azure Blob container
+  bucket: ""
+  # Azure: https://<account>.blob.core.windows.net
+  storageAccountUrl: ""
+  # Document ingestion queue: SQS queue URL, Pub/Sub topic or Azure queue name
+  ragQueue: ""
+  # GCP: the Pub/Sub subscription the ingestion worker reads
+  ragQueueSubscription: ""
+  kms:
+    # AWS key ARN, GCP key name or Azure Key Vault key name.
+    # The two signing keys are asymmetric RSA keys; they sign login tokens.
+    flowareSigningKey: ""
+    consoleSigningKey: ""
+    # Encrypts and decrypts stored data (symmetric on AWS and GCP, RSA on Azure).
+    encryptionKey: ""
+    # GCP only
+    keyRing: ""
+    flowareSigningKeyVersion: ""
+    consoleSigningKeyVersion: ""
+    encryptionKeyVersion: ""
+    # Azure only: https://<vault>.vault.azure.net
+    keyVaultUrl: ""
+
+# ---------------------------------------------------------------------------
+# Shared by every Wavefront pod
+# ---------------------------------------------------------------------------
+serviceAccount:
+  create: true
+  name: ""
+  # For cloud access without static keys, e.g. eks.amazonaws.com/role-arn
+  annotations: {}
+
+podLabels: {}
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Environment for every Python service, as a Kubernetes env list. An entry here
+# replaces a variable of the same name set by the chart.
+extraEnv: []
+# e.g. [{secretRef: {name: my-cloud-credentials}}]
+extraEnvFrom: []
+
+# Create a PodDisruptionBudget for each service that runs more than one replica.
+podDisruptionBudget:
+  enabled: false
+
+telemetry:
+  # OTLP gRPC endpoint, e.g. http://otel-collector.observability:4317
+  otlpEndpoint: ""
+
+# URL of a flo-hermes function sandbox, e.g. http://flo-hermes/flo-hermes.
+# Functions do not run without one; this chart does not deploy it.
+hermesUrl: ""
+
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
+# Every service below also accepts: extraEnv, extraEnvFrom, extraVolumes,
+# extraVolumeMounts, podLabels, podAnnotations, nodeSelector, tolerations,
+# affinity (the last three replace the shared values) and, except for web and
+# the workers, service.annotations.
+
+# The Wavefront Console UI
+web:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 3000
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 80
+
+# The console's API: console users, apps, and the proxy to each app
+floconsole:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-floconsole
+    tag: ""
+    pullPolicy: IfNotPresent
+  # First console user, created on first install only.
+  admin:
+    email: admin@example.com
+    firstName: Wavefront
+    lastName: Admin
+  # Registers this release's floware in the console on first install.
+  defaultAppName: floware
+  service:
+    type: ClusterIP
+    port: 8002
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 80
+
+# The app server: agents, workflows, chatbots, datasources, knowledge bases
+floware:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-floware
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Server processes per pod. Each needs roughly 1 GiB more memory.
+  workers: 1
+  # Prefix for cache and stream keys. Unique per app on a shared Redis.
+  appName: floware
+  # Background queue. Unique per app on a shared Redis.
+  queueName: celery
+  # First floware user, created on first install only.
+  admin:
+    email: admin@example.com
+    firstName: Floware
+    lastName: Admin
+  # Extra browser origins allowed to call the API. The console is always allowed.
+  allowedOrigins: []
+  logLevel: INFO
+  service:
+    type: ClusterIP
+    port: 8001
+    annotations: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 80
+
+# Runs background agent and workflow executions. Each pod runs one at a time.
+celeryWorker:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-celery-worker
+    tag: ""
+    pullPolicy: IfNotPresent
+  # How long a running execution may take to finish when its pod is stopped.
+  terminationGracePeriodSeconds: 300
+  resources:
+    requests:
+      cpu: 200m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+
+# Reads uploaded documents into knowledge bases. Needs the inference app.
+ragIngestion:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-rag-ingestion
+    tag: ""
+    pullPolicy: IfNotPresent
+  terminationGracePeriodSeconds: 120
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1536Mi
+    limits:
+      memory: 3Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+
+# Text and image embeddings for knowledge bases
+inferenceApp:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-inference-app
+    tag: ""
+    pullPolicy: IfNotPresent
+  # An inference app running elsewhere. Used when enabled is false.
+  externalUrl: ""
+  # Return synthetic embeddings. For testing the API only: search is meaningless.
+  mockModels: false
+  # Where the models are: s3://, gs:// or azure:// folders matching
+  # cloud.provider, or paths on a volume you mount with extraVolumes.
+  models:
+    clip: ""
+    dinov3: ""
+    bgeM3: ""
+  service:
+    type: ClusterIP
+    port: 8003
+    annotations: {}
+  resources:
+    requests:
+      cpu: "1"
+      memory: 5Gi
+    limits:
+      memory: 8Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 80
+
+# Real-time runtime for voice agents
+callProcessing:
+  enabled: false
+  # More than one replica needs sticky routing for browser voice sessions.
+  replicas: 1
+  image:
+    repository: ghcr.io/rootflo/wavefront-call-processing
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Comma-separated STUN/TURN URLs for browser voice sessions
+  iceServers: stun:stun.l.google.com:19302
+  # Calls in progress are cut off when the pod stops after this long.
+  terminationGracePeriodSeconds: 300
+  service:
+    type: ClusterIP
+    port: 8004
+    annotations: {}
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70

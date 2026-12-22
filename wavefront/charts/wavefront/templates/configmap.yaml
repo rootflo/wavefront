@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "wavefront.fullname" . }}-db-init
+  labels:
+    {{- include "wavefront.labels" (dict "root" . "component" "db-init") | nindent 4 }}
+data:
+  db_init.py: |
+    {{- .Files.Get "files/db_init.py" | nindent 4 }}

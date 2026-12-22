@@ -1,0 +1,110 @@
+name: Publish Helm chart to GHCR for Open Source
+
+# Packages wavefront/charts/wavefront and pushes it to
+# oci://ghcr.io/rootflo/charts/wavefront, from where anyone can install it.
+# Started by hand from the Actions tab. The version comes from Chart.yaml and can
+# be published once: bump it there before publishing a change.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-helm-ghcr
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CHART: wavefront/charts/wavefront
+      REPOSITORY: ${{ github.repository_owner }}/charts/wavefront
+      ACCEPT: "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Read the chart version
+        id: chart
+        run: echo "version=$(helm show chart "$CHART" | yq .version)" >> "$GITHUB_OUTPUT"
+
+      - name: Lint
+        run: |
+          helm lint --strict "$CHART"
+          for values in "$CHART"/examples/*.yaml; do
+            helm lint --strict "$CHART" --values "$values"
+          done
+
+      # A chart whose images are missing or private would publish but never start.
+      - name: Check the Wavefront images are public
+        run: |
+          images=$(helm template wavefront "$CHART" \
+            --set ragIngestion.enabled=true,callProcessing.enabled=true \
+            --set inferenceApp.enabled=true,inferenceApp.mockModels=true |
+            grep -oE 'ghcr\.io/rootflo/[a-z-]+:[A-Za-z0-9._-]+' | sort -u)
+          [ -n "$images" ] || { echo "::error::No Wavefront images found in the chart"; exit 1; }
+          failed=0
+          for image in $images; do
+            path=${image#ghcr.io/}
+            token=$(curl -sS --retry 3 "https://ghcr.io/token?service=ghcr.io&scope=repository:${path%:*}:pull" | jq -r '.token // empty')
+            status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H "$ACCEPT" \
+              "https://ghcr.io/v2/${path%:*}/manifests/${path##*:}")
+            echo "$status $image"
+            if [ "$status" != 200 ]; then
+              echo "::error::$image cannot be pulled without logging in (HTTP $status)"
+              failed=1
+            fi
+          done
+          exit $failed
+
+      - name: Refuse to overwrite a published version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          token=$(curl -sS --retry 3 -u "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$REPOSITORY:pull" | jq -r '.token // empty')
+          status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H "$ACCEPT" \
+            "https://ghcr.io/v2/$REPOSITORY/manifests/$VERSION")
+          case $status in
+            200)
+              echo "::error::Version $VERSION is already published. Bump version in $CHART/Chart.yaml."
+              exit 1 ;;
+            401 | 403 | 404) ;; # not published; GHCR denies access to a package that does not exist
+            *)
+              echo "::error::Could not check for an existing version (HTTP $status)"
+              exit 1 ;;
+          esac
+
+      - name: Package and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm package "$CHART" --destination "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/wavefront-$VERSION.tgz" "oci://ghcr.io/${REPOSITORY%/*}"
+
+      # GitHub has no API to make a package public, so check that it is.
+      - name: Check the chart can be pulled without logging in
+        env:
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          helm registry logout ghcr.io
+          if ! helm pull "oci://ghcr.io/$REPOSITORY" --version "$VERSION" --destination "$(mktemp -d)"; then
+            echo "::error::The chart was pushed but cannot be pulled without logging in. An admin can change it under the package's settings: Change visibility > Public. Do not run this again for the same version."
+            exit 1
+          fi
+          {
+            echo "Published \`$VERSION\`. Install it with:"
+            echo '```'
+            echo "helm install wavefront oci://ghcr.io/$REPOSITORY --version $VERSION --namespace wavefront --create-namespace"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
