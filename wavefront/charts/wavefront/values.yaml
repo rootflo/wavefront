@@ -28,7 +28,9 @@ ingress:
   className: ""
   annotations: {}
   # An empty host is not exposed. web, floconsole and floware may share a host
-  # (they use the paths /, /floconsole and /floware). callProcessing needs its own.
+  # (they use the paths /, /floconsole and /floware). callProcessing needs its own;
+  # only its telephony webhooks (/webhooks) and browser signaling
+  # (/api/webrtc/offer) are exposed.
   hosts:
     web: ""
     floconsole: ""
@@ -49,7 +51,8 @@ serviceAuth:
   mode: passthrough
   mesh:
     # Other namespaces whose workloads may call Wavefront as a trusted service.
-    # The release namespace is always allowed.
+    # The release namespace is always allowed. Call processing's internal routes
+    # accept only these namespaces (an Istio AuthorizationPolicy).
     extraAllowedNamespaces: []
     # Reject plaintext traffic to Wavefront pods. Leave on: otherwise a caller
     # outside the mesh can forge the identity header.

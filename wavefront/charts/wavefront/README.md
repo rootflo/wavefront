@@ -141,7 +141,7 @@ Pin the chart with `--version` so that later installs give the same result.
 
 ### Ingress
 
-`ingress.hosts.web` and `ingress.hosts.floconsole` are required when the ingress is on, because the browser calls both. They can share a host with `floware`. `callProcessing` needs a host of its own.
+`ingress.hosts.web` and `ingress.hosts.floconsole` are required when the ingress is on, because the browser calls both. They can share a host with `floware`. `callProcessing` needs a host of its own, on which the chart exposes only the telephony webhooks (`/webhooks/…`) and browser signaling (`/api/webrtc/offer`).
 
 Agent responses can be slow and file uploads large, so raise your controller's limits. For ingress-nginx:
 
@@ -166,6 +166,8 @@ Credentials saved in the console, such as LLM provider keys and datasource passw
 - **`mesh`**: services trust Istio mTLS identities. Istio sidecar injection must be working in the cluster.
 
 In `mesh` mode the identity arrives in a request header, which anyone outside the mesh could forge. The chart therefore adds a `PeerAuthentication` that rejects plaintext traffic. Keep `serviceAuth.mesh.strictMtls` on unless your mesh already enforces this, and make sure your ingress gateway replaces `X-Forwarded-Client-Cert` headers sent by clients. Do not use this mode without a mesh: call processing would accept requests from anyone.
+
+Call processing has routes that only Wavefront services may call, and in this mode it does not check callers itself. The chart therefore adds an Istio `AuthorizationPolicy`: those routes accept only workloads in the release namespace and in `serviceAuth.mesh.extraAllowedNamespaces`. Telephony webhooks (`/webhooks/…`) and browser signaling (`/api/webrtc/offer`) stay public. If you route traffic to call processing yourself, for example with an Istio `VirtualService`, expose only those paths too.
 
 ## Optional services
 

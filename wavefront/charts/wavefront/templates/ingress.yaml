@@ -1,12 +1,18 @@
 {{- if .Values.ingress.enabled }}
 {{- $root := . }}
+{{- $prefix := dict "type" "Prefix" }}
+{{- /* Call processing: only what telephony providers and browsers call. Its other
+routes are for floware, and in mesh mode they accept any caller. */}}
 {{- $services := list
-  (dict "key" "web" "component" "web" "path" "/")
-  (dict "key" "floconsole" "component" "floconsole" "path" "/floconsole")
-  (dict "key" "floware" "component" "floware" "path" "/floware")
-  (dict "key" "callProcessing" "component" "call-processing" "path" "/")
+  (dict "key" "web" "component" "web" "paths" (list (set (deepCopy $prefix) "path" "/")))
+  (dict "key" "floconsole" "component" "floconsole" "paths" (list (set (deepCopy $prefix) "path" "/floconsole")))
+  (dict "key" "floware" "component" "floware" "paths" (list (set (deepCopy $prefix) "path" "/floware")))
+  (dict "key" "callProcessing" "component" "call-processing" "paths" (list
+    (dict "path" "/webhooks" "type" "Prefix")
+    (dict "path" "/api/webrtc/offer" "type" "Exact")))
 }}
 {{- range $services }}
+{{- $component := .component }}
 {{- $host := index $root.Values.ingress.hosts .key }}
 {{- $values := index $root.Values .key }}
 {{- if and $host $values.enabled }}
@@ -29,13 +35,15 @@ spec:
     - host: {{ $host | quote }}
       http:
         paths:
+          {{- range .paths }}
           - path: {{ .path }}
-            pathType: Prefix
+            pathType: {{ .type }}
             backend:
               service:
-                name: {{ include "wavefront.fullname" $root }}-{{ .component }}
+                name: {{ include "wavefront.fullname" $root }}-{{ $component }}
                 port:
                   name: http
+          {{- end }}
   {{- with $root.Values.ingress.tls }}
   tls:
     {{- toYaml . | nindent 4 }}
