@@ -6,9 +6,10 @@ YAML files are stored directly in buckets, and only the file URL is stored in th
 import contextlib
 
 import yaml
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from uuid import uuid4
 import flo_lib.http as http
+from sqlalchemy import String, cast, func, or_, select
 
 from common_module.blocking_io import Pool, run_in_pool
 from db_repo_module.cache.cache_manager import CacheManager
@@ -203,6 +204,57 @@ class MessageProcessorService:
     async def list_message_processors(self) -> List[MessageProcessors]:
         processors = await self.message_processor_repository.find()
         return processors
+
+    async def list_message_processors_page(
+        self,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> Tuple[List[MessageProcessors], int]:
+        """List message processors with optional search, limit, and offset."""
+        needle = search.strip() if search else ''
+        if limit is None and offset == 0 and not needle:
+            processors = await self.list_message_processors()
+            return processors, len(processors)
+
+        predicates = []
+        if needle:
+            escaped = (
+                needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            )
+            pattern = f'%{escaped}%'
+            predicates.append(
+                or_(
+                    MessageProcessors.name.ilike(pattern, escape='\\'),
+                    MessageProcessors.description.ilike(pattern, escape='\\'),
+                    cast(MessageProcessors.id, String).ilike(pattern, escape='\\'),
+                )
+            )
+
+        async with self.message_processor_repository.session() as session:
+            total = (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(MessageProcessors)
+                    .where(*predicates)
+                )
+            ) or 0
+            stmt = (
+                select(MessageProcessors)
+                .where(*predicates)
+                .order_by(
+                    func.lower(MessageProcessors.name).asc(),
+                    MessageProcessors.name.asc(),
+                    MessageProcessors.id.asc(),
+                )
+            )
+            if offset:
+                stmt = stmt.offset(offset)
+            if limit is not None:
+                stmt = stmt.limit(limit)
+            processors = (await session.scalars(stmt)).all()
+
+        return list(processors), int(total)
 
     async def update_message_processor(
         self,

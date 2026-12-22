@@ -1,7 +1,15 @@
 import floConsoleService from '@app/api';
-import { Datasource, DynamicQuery, ReadDynamicQueryData } from '@app/types/datasource';
+import {
+  Datasource,
+  DatasourceListPage,
+  DynamicQueriesPage,
+  DynamicQuery,
+  ListDatasourcesParams,
+  ListDynamicQueriesParams,
+  ReadDynamicQueryData,
+} from '@app/types/datasource';
 import { useQueryInit } from '@app/lib/react-query';
-import { UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, UseQueryResult } from '@tanstack/react-query';
 import { useResourceMutation } from './use-resource-mutation';
 import {
   getAllDatasourcesKey,
@@ -18,6 +26,18 @@ const getAllDatasourcesQueryFn = async () => {
     data: { data = { datasources: [] } },
   } = await floConsoleService.datasourcesService.getAllDatasources();
   return data.datasources;
+};
+
+const getDatasourcesPageQueryFn = async (params: ListDatasourcesParams): Promise<DatasourceListPage> => {
+  const response = await floConsoleService.datasourcesService.getAllDatasources(params);
+  const data = response.data?.data;
+  const datasources = data?.datasources ?? [];
+  return {
+    datasources,
+    total: data?.total ?? data?.count ?? datasources.length,
+    offset: data?.offset ?? params.offset ?? 0,
+    limit: data?.limit ?? params.limit ?? datasources.length,
+  };
 };
 
 const getDatasourceQueryFn = async (datasourceId: string): Promise<Datasource | null> => {
@@ -50,16 +70,30 @@ const DYNAMIC_QUERIES_PAGE_SIZE = 200;
 const getAllDynamicQueriesQueryFn = async (datasourceId: string): Promise<DynamicQuery[]> => {
   const queries: DynamicQuery[] = [];
   for (let offset = 0; ; ) {
-    const response = await floConsoleService.datasourcesService.getAllDynamicQueries(
-      datasourceId,
-      DYNAMIC_QUERIES_PAGE_SIZE,
-      offset
-    );
+    const response = await floConsoleService.datasourcesService.getAllDynamicQueries(datasourceId, {
+      limit: DYNAMIC_QUERIES_PAGE_SIZE,
+      offset,
+    });
     const yamls = response.data?.data?.yamls ?? [];
     queries.push(...yamls);
     offset += yamls.length;
     if (!response.data?.data?.has_more || yamls.length === 0) return queries;
   }
+};
+
+const getDynamicQueriesPageQueryFn = async (
+  datasourceId: string,
+  params: ListDynamicQueriesParams
+): Promise<DynamicQueriesPage> => {
+  const response = await floConsoleService.datasourcesService.getAllDynamicQueries(datasourceId, params);
+  const data = response.data?.data;
+  const yamls = data?.yamls ?? [];
+  return {
+    yamls,
+    total: data?.total_count ?? yamls.length,
+    offset: data?.offset ?? params.offset ?? 0,
+    limit: data?.limit ?? params.limit ?? yamls.length,
+  };
 };
 
 const readDynamicQueryQueryFn = async (datasourceId: string, queryId: string): Promise<ReadDynamicQueryData | null> => {
@@ -82,6 +116,21 @@ export const useGetAllDatasources = (appId: string | undefined): UseQueryResult<
   return useQueryInit(getAllDatasourcesKey(appId || ''), getAllDatasourcesQueryFn, !!appId);
 };
 
+export const useGetDatasourcesPage = (
+  appId: string | undefined,
+  params: { search?: string; limit: number; offset: number }
+): UseQueryResult<DatasourceListPage, Error> => {
+  const { search, limit, offset } = params;
+  return useQuery<DatasourceListPage>({
+    queryKey: getAllDatasourcesKey(appId || '', { search, limit, offset }),
+    queryFn: () => getDatasourcesPageQueryFn({ search, limit, offset }),
+    enabled: !!appId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+  });
+};
+
 export const useGetDatasource = (
   appId: string | undefined,
   datasourceId: string | undefined
@@ -95,13 +144,30 @@ export const useGetDatasource = (
 
 export const useGetAllDynamicQueries = (
   appId: string | undefined,
-  datasourceId: string | undefined
+  datasourceId: string | undefined,
+  enabled = true
 ): UseQueryResult<DynamicQuery[], Error> => {
   return useQueryInit(
     getAllDynamicQueriesKey(appId || '', datasourceId || ''),
     () => getAllDynamicQueriesQueryFn(datasourceId!),
-    !!appId && !!datasourceId
+    enabled && !!appId && !!datasourceId
   );
+};
+
+export const useGetDynamicQueriesPage = (
+  appId: string | undefined,
+  datasourceId: string | undefined,
+  params: { search?: string; limit: number; offset: number }
+): UseQueryResult<DynamicQueriesPage, Error> => {
+  const { search, limit, offset } = params;
+  return useQuery<DynamicQueriesPage>({
+    queryKey: getAllDynamicQueriesKey(appId || '', datasourceId || '', { search, limit, offset }),
+    queryFn: () => getDynamicQueriesPageQueryFn(datasourceId!, { search, limit, offset }),
+    enabled: !!appId && !!datasourceId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+  });
 };
 
 export const useReadDynamicQuery = (

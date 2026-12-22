@@ -235,6 +235,21 @@ async def test_list_returns_only_this_datasources_queries_with_paging():
 
 
 @pytest.mark.asyncio
+async def test_list_search_filters_the_count_and_the_page_by_escaped_file_name():
+    repo, session = _listing_repo(total=0, rows=[])
+
+    await _service(repo).retrive_dynamic_query_yaml('ds-a', search=' 100%_.yaml ')
+
+    for call in (session.scalar.await_args, session.scalars.await_args):
+        compiled = call.args[0].compile(dialect=postgresql.dialect())
+        assert 'dynamic_query_yaml.name || ' in str(compiled)
+        assert ' ILIKE ' in str(compiled)
+        assert 'dynamic_query_yaml.datasource_id =' in str(compiled)
+        assert '.yaml' in compiled.params.values()
+        assert '%100\\%\\_.yaml%' in compiled.params.values()
+
+
+@pytest.mark.asyncio
 async def test_list_has_no_more_on_the_last_page():
     rows = [MagicMock(file_path='dynamic_query/v2/ds-a/sales.yaml')]
     repo, _ = _listing_repo(total=3, rows=rows)
@@ -373,6 +388,26 @@ async def test_list_endpoint_passes_datasource_and_paging_to_the_service():
 
     assert response.status_code == 200
     service.retrive_dynamic_query_yaml.assert_awaited_once_with('ds-a', 25, 50)
+
+
+@pytest.mark.asyncio
+async def test_list_endpoint_passes_a_trimmed_search_to_the_service():
+    service = MagicMock()
+    service.retrive_dynamic_query_yaml = AsyncMock(return_value={'yamls': []})
+
+    await datasource_controller.get_all_dynamic_query_yaml(
+        request=_request(),
+        datasource_id='ds-a',
+        limit=25,
+        offset=0,
+        search=' sales ',
+        response_formatter=ResponseFormatter(),
+        dynamic_query_yaml_service=service,
+    )
+
+    service.retrive_dynamic_query_yaml.assert_awaited_once_with(
+        'ds-a', 25, 0, search='sales'
+    )
 
 
 @pytest.mark.asyncio
