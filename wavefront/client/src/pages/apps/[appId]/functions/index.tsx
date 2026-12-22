@@ -1,4 +1,5 @@
 import ListHeader from '@app/components/ListHeader';
+import ListPagination from '@app/components/ListPagination';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
 import { useListView } from '@app/lib/list-view';
@@ -10,21 +11,21 @@ import { EmptyStateCard } from '@app/components/EmptyCard';
 import { ErrorBanner } from '@app/components/Banner';
 import { Button } from '@wavefront/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@wavefront/ui/table';
-import { useDeleteMessageProcessor, useGetMessageProcessors } from '@app/hooks';
+import { useDeleteMessageProcessor, useGetMessageProcessors, useGetMessageProcessorsPage } from '@app/hooks';
 import { getMessageProcessorsKey } from '@app/hooks/data/query-keys';
+import { DEFAULT_PAGE_SIZE, clampPageOffset } from '@app/lib/pagination';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { createZipBlob, downloadBlobFile, downloadTextFile, getYamlFilename } from '@app/utils/download';
 import { useDashboardStore, useNotifyStore } from '@app/store';
 import { MessageProcessorListItem } from '@app/types/message-processor';
 import { useQueryClient } from '@tanstack/react-query';
 import { Copy, Download, Trash2, Braces, Upload } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import CreateFunctionDialog from './CreateFunctionDialog';
 import { parseUploadedFunction } from './function-utils';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
 import { useDeleteConfirm } from '@app/hooks';
-import { matchesSearch } from '@app/utils/search';
 
 const formatCreatedAt = (value?: string) => {
   if (!value) return '—';
@@ -41,6 +42,9 @@ const FunctionsManagement: React.FC = () => {
   const deleteMessageProcessor = useDeleteMessageProcessor(appId);
   const deletion = useDeleteConfirm<MessageProcessorListItem>((item) => deleteMessageProcessor.mutateAsync(item.id));
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
+  const [offset, setOffset] = useState(0);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
@@ -50,15 +54,52 @@ const FunctionsManagement: React.FC = () => {
   const { selectedApp } = useDashboardStore();
   const { notifySuccess, notifyError } = useNotifyStore();
 
-  const { data: processors = [], isLoading: loading } = useGetMessageProcessors(appId);
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
-  const filteredProcessors = useMemo(() => {
-    const filtered = processors.filter((processor) =>
-      matchesSearch(searchTerm, processor.name, processor.id, processor.description)
-    );
+  const {
+    data: processorsPage,
+    isLoading: loading,
+    isFetching,
+  } = useGetMessageProcessorsPage(appId, {
+    search: debouncedSearch || undefined,
+    limit: pageSize,
+    offset,
+  });
+  const processors = processorsPage?.processors ?? [];
+  const total = processorsPage?.total ?? 0;
 
-    return [...filtered].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  }, [processors, searchTerm]);
+  const pageHasEverything = total <= processors.length && !debouncedSearch;
+  // Uploads always need the full list: a missed duplicate could replace an existing item.
+  const needsFullList = bulkUploadOpen || (bulkDownloadOpen && !pageHasEverything);
+  const allProcessorsQuery = useGetMessageProcessors(appId, needsFullList);
+  const fetchedAllProcessors = allProcessorsQuery.data ?? [];
+  const allProcessors = pageHasEverything ? processors : fetchedAllProcessors;
+
+  useEffect(() => {
+    if (isFetching || total <= 0 || offset < total) return;
+    const clamped = clampPageOffset(offset, total, pageSize);
+    if (clamped !== offset) {
+      setOffset(clamped);
+    }
+  }, [isFetching, total, offset, pageSize]);
+
+  const handleSearchChange = (value: string) => {
+    setSearchTerm(value);
+    setOffset(0);
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setOffset(0);
+  };
 
   const handleCreateProcessor = () => {
     setCreateDialogOpen(true);
@@ -164,15 +205,15 @@ const FunctionsManagement: React.FC = () => {
       <ListHeader
         extras={<ListViewToggle view={view} onChange={setView} />}
         title="Functions"
-        count={filteredProcessors.length || undefined}
+        count={total || undefined}
         subtitle={<>Manage and configure functions for {selectedApp?.app_name}</>}
-        search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search functions' }}
+        search={{ value: searchTerm, onChange: handleSearchChange, placeholder: 'Search functions' }}
         secondary={[
           {
             label: 'Download',
             icon: Download,
             onClick: () => setBulkDownloadOpen(true),
-            disabled: processors.length === 0,
+            disabled: loading || (total === 0 && !debouncedSearch),
           },
           { label: 'Upload', icon: Upload, onClick: () => setBulkUploadOpen(true) },
         ]}
@@ -183,7 +224,7 @@ const FunctionsManagement: React.FC = () => {
 
       {loading ? (
         <ResourceListSkeleton view={view} />
-      ) : filteredProcessors.length === 0 ? (
+      ) : processors.length === 0 ? (
         <div className="mt-10 flex justify-center">
           <EmptyStateCard
             title="No functions found"
@@ -193,97 +234,112 @@ const FunctionsManagement: React.FC = () => {
           />
         </div>
       ) : (
-        <ResourceList
-          view={view}
-          cards={
-            <>
-              {filteredProcessors.map((processor) => (
-                <ResourceCard
-                  key={processor.id}
-                  icon={Braces}
-                  title={processor.name}
-                  description={processor.description || undefined}
-                  metadata={[
-                    { label: 'Id', value: processor.id, isMono: true, isCopyable: true },
-                    { label: 'Created', value: formatCreatedAt(processor.created_at) },
-                  ]}
-                  onClick={() => handleProcessorClick(processor.id)}
-                  onDeleteClick={() => deletion.ask(processor)}
-                  deleteTitle="Delete function"
-                  extraActions={[
-                    {
-                      label: 'Download',
-                      icon: Download,
-                      disabled: downloadingId === processor.id,
-                      onClick: () => void handleFunctionDownload(processor),
-                    },
-                  ]}
-                />
-              ))}
-            </>
-          }
-          table={
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>ID</TableHead>
-                  <TableHead>Description</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredProcessors.map((processor) => (
-                  <TableRow
+        <>
+          <ResourceList
+            view={view}
+            cards={
+              <>
+                {processors.map((processor) => (
+                  <ResourceCard
                     key={processor.id}
-                    className="cursor-pointer"
+                    icon={Braces}
+                    title={processor.name}
+                    description={processor.description || undefined}
+                    metadata={[
+                      { label: 'Id', value: processor.id, isMono: true, isCopyable: true },
+                      { label: 'Created', value: formatCreatedAt(processor.created_at) },
+                    ]}
                     onClick={() => handleProcessorClick(processor.id)}
-                  >
-                    <TableCell className="max-w-[220px] truncate font-medium" title={processor.name}>
-                      {processor.name}
-                    </TableCell>
-                    <TableCell className="max-w-[240px]" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center gap-1">
-                        <span className="truncate font-mono text-xs" title={processor.id}>
-                          {processor.id}
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Copy ID"
-                          onClick={() => void handleCopyId(processor.id)}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-[280px] truncate text-sm" title={processor.description || ''}>
-                      {processor.description || '—'}
-                    </TableCell>
-                    <TableCell className="text-sm whitespace-nowrap">{formatCreatedAt(processor.created_at)}</TableCell>
-                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Download"
-                          loading={downloadingId === processor.id}
-                          onClick={() => void handleFunctionDownload(processor)}
-                        >
-                          <Download className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="sm" title="Delete" onClick={() => deletion.ask(processor)}>
-                          <Trash2 className="h-4 w-4 text-red-600" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+                    onDeleteClick={() => deletion.ask(processor)}
+                    deleteTitle="Delete function"
+                    extraActions={[
+                      {
+                        label: 'Download',
+                        icon: Download,
+                        disabled: downloadingId === processor.id,
+                        onClick: () => void handleFunctionDownload(processor),
+                      },
+                    ]}
+                  />
                 ))}
-              </TableBody>
-            </Table>
-          }
-        />
+              </>
+            }
+            table={
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>ID</TableHead>
+                    <TableHead>Description</TableHead>
+                    <TableHead>Created</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {processors.map((processor) => (
+                    <TableRow
+                      key={processor.id}
+                      className="cursor-pointer"
+                      onClick={() => handleProcessorClick(processor.id)}
+                    >
+                      <TableCell className="max-w-[220px] truncate font-medium" title={processor.name}>
+                        {processor.name}
+                      </TableCell>
+                      <TableCell className="max-w-[240px]" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-1">
+                          <span className="truncate font-mono text-xs" title={processor.id}>
+                            {processor.id}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Copy ID"
+                            onClick={() => void handleCopyId(processor.id)}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-[280px] truncate text-sm" title={processor.description || ''}>
+                        {processor.description || '—'}
+                      </TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">
+                        {formatCreatedAt(processor.created_at)}
+                      </TableCell>
+                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Download"
+                            loading={downloadingId === processor.id}
+                            onClick={() => void handleFunctionDownload(processor)}
+                          >
+                            <Download className="h-4 w-4" />
+                          </Button>
+                          <Button variant="ghost" size="sm" title="Delete" onClick={() => deletion.ask(processor)}>
+                            <Trash2 className="h-4 w-4 text-red-600" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            }
+          />
+
+          <ListPagination
+            offset={offset}
+            pageSize={pageSize}
+            itemCount={processors.length}
+            total={total}
+            isFetching={isFetching}
+            pageSizeLabel="Functions per page"
+            onPageSizeChange={handlePageSizeChange}
+            onOffsetChange={setOffset}
+          />
+        </>
       )}
 
       <DeleteConfirmationDialog
@@ -300,7 +356,7 @@ const FunctionsManagement: React.FC = () => {
         title="Download Functions"
         description="Select functions to download. Each file is named after the function."
         emptyLabel="No functions available"
-        items={processors}
+        items={allProcessors}
         getItemId={(processor) => processor.id}
         getItemLabel={(processor) => getYamlFilename(processor.name)}
         onDownload={handleFunctionDownloadMany}
@@ -310,8 +366,9 @@ const FunctionsManagement: React.FC = () => {
         onOpenChange={setBulkUploadOpen}
         title="Upload Functions"
         description={`Upload up to ${MAX_BULK_UPLOAD_FILES} YAML files. The file name (without .yaml) is used as the function name. Only valid function YAML files are accepted. Files whose name already exists will be skipped.`}
+        existingItems={allProcessorsQuery}
         parseFile={(filename, content, seen) => {
-          const existingNames = new Set(processors.map((processor) => processor.name.trim().toLowerCase()));
+          const existingNames = new Set(fetchedAllProcessors.map((processor) => processor.name.trim().toLowerCase()));
           const parsed = parseUploadedFunction(filename, content, existingNames, seen);
           return { ...parsed, label: parsed.name };
         }}

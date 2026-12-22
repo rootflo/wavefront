@@ -71,3 +71,11 @@ export const parseUploadedWorkflow = (
 
   return { name, error: '' };
 };
+
+export {
+  DEFAULT_PAGE_SIZE as DEFAULT_WORKFLOW_PAGE_SIZE,
+  PAGE_SIZES as WORKFLOW_PAGE_SIZES,
+  clampPageOffset as clampWorkflowOffset,
+  getPageRange as getWorkflowPageRange,
+  type PageRange as WorkflowPageRange,
+} from '@app/lib/pagination';

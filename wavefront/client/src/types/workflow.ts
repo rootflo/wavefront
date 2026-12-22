@@ -44,12 +44,29 @@ export interface WorkflowListItem {
   current_version?: number;
 }
 
+export interface ListWorkflowsParams {
+  namespace?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface WorkflowListData {
   message: string;
   data: {
     workflows: WorkflowListItem[];
     count: number;
+    total?: number;
+    offset?: number;
+    limit?: number;
   };
+}
+
+export interface WorkflowListPage {
+  workflows: WorkflowListItem[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 // SSE Event Types

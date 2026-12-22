@@ -98,7 +98,11 @@ class DynamicQueryService:
             raise ValueError(f'Failed to upload YAML file: {str(e)}')
 
     async def retrive_dynamic_query_yaml(
-        self, datasource_id: str, limit: int = 50, offset: int = 0
+        self,
+        datasource_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        search: Optional[str] = None,
     ):
         """Retrieve dynamic query YAML metadata for a datasource from the database
 
@@ -106,20 +110,32 @@ class DynamicQueryService:
             datasource_id: The ID of the datasource to filter queries by
             limit: Maximum number of records to return
             offset: Number of records to skip
+            search: Optional term matched against the query name
 
         Returns:
             dict: Contains yamls list, pagination info, and total count
         """
+        predicates = [DynamicQueryYaml.datasource_id == datasource_id]
+        needle = search.strip() if search else ''
+        if needle:
+            # Name only: every file_path holds the prefix and datasource id, so
+            # matching on it would return unrelated queries.
+            escaped = (
+                needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            )
+            predicates.append(DynamicQueryYaml.name.ilike(f'%{escaped}%', escape='\\'))
+
         async with self.dynamic_query_repo.session() as session:
             total_count = await session.scalar(
-                select(func.count())
-                .select_from(DynamicQueryYaml)
-                .where(DynamicQueryYaml.datasource_id == datasource_id)
+                select(func.count()).select_from(DynamicQueryYaml).where(*predicates)
             )
             query = (
                 select(DynamicQueryYaml)
-                .where(DynamicQueryYaml.datasource_id == datasource_id)
-                .order_by(DynamicQueryYaml.created_at.desc())
+                .where(*predicates)
+                .order_by(
+                    func.lower(DynamicQueryYaml.name).asc(),
+                    DynamicQueryYaml.name.asc(),
+                )
                 .offset(offset)
                 .limit(limit)
             )

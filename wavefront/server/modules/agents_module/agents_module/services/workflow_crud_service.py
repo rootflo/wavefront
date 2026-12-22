@@ -4,6 +4,7 @@ import yaml
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from db_repo_module.cache.cache_manager import CacheManager
@@ -887,9 +888,32 @@ class WorkflowCrudService:
         logger.info(f'Successfully deleted workflow - ID: {workflow_id}')
         return True
 
+    @staticmethod
+    def _build_list_predicates(
+        namespace: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[Any]:
+        predicates: List[Any] = []
+        if namespace:
+            predicates.append(Workflow.namespace == namespace)
+        needle = search.strip() if search else ''
+        if needle:
+            escaped = (
+                needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            )
+            pattern = f'%{escaped}%'
+            predicates.append(
+                or_(
+                    Workflow.name.ilike(pattern, escape='\\'),
+                    Workflow.namespace.ilike(pattern, escape='\\'),
+                    cast(Workflow.id, String).ilike(pattern, escape='\\'),
+                )
+            )
+        return predicates
+
     async def list_workflows(self, namespace: Optional[str] = None) -> List[dict]:
         """
-        List workflows from database with optional namespace filtering
+        List all workflows from database with optional namespace filtering.
 
         Args:
             namespace: Optional namespace to filter workflows
@@ -899,10 +923,18 @@ class WorkflowCrudService:
         """
 
         async def load() -> str:
-            if namespace:
-                workflows = await self.workflow_repository.find(namespace=namespace)
-            else:
-                workflows = await self.workflow_repository.find()
+            predicates = self._build_list_predicates(namespace=namespace)
+            async with self.workflow_repository.session() as session:
+                stmt = (
+                    select(Workflow)
+                    .where(*predicates)
+                    .order_by(
+                        func.lower(Workflow.name).asc(),
+                        Workflow.name.asc(),
+                        Workflow.id.asc(),
+                    )
+                )
+                workflows = (await session.scalars(stmt)).all()
             return json.dumps([workflow.to_dict() for workflow in workflows])
 
         workflows_list = json.loads(
@@ -917,6 +949,50 @@ class WorkflowCrudService:
             f'Successfully retrieved {len(workflows_list)} workflows - namespace: {namespace}'
         )
         return workflows_list
+
+    async def list_workflows_page(
+        self,
+        namespace: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> Tuple[List[dict], int]:
+        """
+        List workflows with optional namespace, search, limit, and offset.
+
+        Unpaginated calls without search reuse the cached full-list path.
+        """
+        if limit is None and offset == 0 and not (search and search.strip()):
+            workflows_list = await self.list_workflows(namespace=namespace)
+            return workflows_list, len(workflows_list)
+
+        predicates = self._build_list_predicates(namespace=namespace, search=search)
+        async with self.workflow_repository.session() as session:
+            total = (
+                await session.scalar(
+                    select(func.count()).select_from(Workflow).where(*predicates)
+                )
+            ) or 0
+            stmt = (
+                select(Workflow)
+                .where(*predicates)
+                .order_by(
+                    func.lower(Workflow.name).asc(),
+                    Workflow.name.asc(),
+                    Workflow.id.asc(),
+                )
+            )
+            if offset:
+                stmt = stmt.offset(offset)
+            if limit is not None:
+                stmt = stmt.limit(limit)
+            workflows = (await session.scalars(stmt)).all()
+
+        workflows_list = [workflow.to_dict() for workflow in workflows]
+        logger.info(
+            f'Successfully retrieved {len(workflows_list)} of {total} workflows - namespace: {namespace}, offset: {offset}, limit: {limit}'
+        )
+        return workflows_list, int(total)
 
     async def promote_workflow_version(self, workflow_id: UUID, version: int) -> dict:
         """

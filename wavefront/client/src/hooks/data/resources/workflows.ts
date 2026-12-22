@@ -1,8 +1,8 @@
 import floConsoleService from '@app/api';
-import { Workflow, WorkflowListItem } from '@app/types/workflow';
+import { ListWorkflowsParams, Workflow, WorkflowListItem, WorkflowListPage } from '@app/types/workflow';
 import { EntityVersion } from '@app/types/version';
 import { useQueryInit } from '@app/lib/react-query';
-import { UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, UseQueryResult } from '@tanstack/react-query';
 import { savedVersionMessage } from './agents';
 import { useResourceMutation } from './use-resource-mutation';
 import { getWorkflowKey, getWorkflowsKey, getWorkflowVersionsKey } from '../query-keys';
@@ -15,6 +15,26 @@ const getWorkflowsQueryFn = async (namespace?: string): Promise<WorkflowListItem
     return response.data.data.data.workflows;
   }
   return [];
+};
+
+const getWorkflowsPageQueryFn = async (params: ListWorkflowsParams): Promise<WorkflowListPage> => {
+  const response = await floConsoleService.workflowService.listWorkflows(params);
+  if (response.data?.meta?.status === 'success' && response.data.data?.data) {
+    const data = response.data.data.data;
+    const workflows = data.workflows ?? [];
+    return {
+      workflows,
+      total: data.total ?? data.count ?? workflows.length,
+      offset: data.offset ?? params.offset ?? 0,
+      limit: data.limit ?? params.limit ?? workflows.length,
+    };
+  }
+  return {
+    workflows: [],
+    total: 0,
+    offset: params.offset ?? 0,
+    limit: params.limit ?? 0,
+  };
 };
 
 const getWorkflowVersionsQueryFn = async (workflowId: string): Promise<EntityVersion[]> => {
@@ -56,9 +76,29 @@ export const useGetWorkflow = (
 
 export const useGetWorkflows = (
   appId: string | undefined,
-  namespace?: string
+  namespace?: string,
+  enabled: boolean = true
 ): UseQueryResult<WorkflowListItem[], Error> => {
-  return useQueryInit(getWorkflowsKey(appId || '', namespace), () => getWorkflowsQueryFn(namespace), !!appId);
+  return useQueryInit(
+    getWorkflowsKey(appId || '', namespace),
+    () => getWorkflowsQueryFn(namespace),
+    !!appId && enabled
+  );
+};
+
+export const useGetWorkflowsPage = (
+  appId: string | undefined,
+  params: { namespace?: string; search?: string; limit: number; offset: number }
+): UseQueryResult<WorkflowListPage, Error> => {
+  const { namespace, search, limit, offset } = params;
+  return useQuery<WorkflowListPage>({
+    queryKey: getWorkflowsKey(appId || '', namespace, { search, limit, offset }),
+    queryFn: () => getWorkflowsPageQueryFn({ namespace, search, limit, offset }),
+    enabled: !!appId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+  });
 };
 
 export const useGetWorkflowVersions = (

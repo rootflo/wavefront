@@ -34,6 +34,7 @@ from fastapi import status
 from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRouter
+from sqlalchemy import String, cast, func, or_, select
 
 from common_module.common_container import CommonContainer
 from common_module.feature.feature_flag import (
@@ -527,6 +528,13 @@ async def delete_datasource(
 @inject
 async def get_datasources(
     request: Request,
+    search: Optional[str] = Query(
+        None, description='Optional search term matching datasource name, ID, or type'
+    ),
+    limit: Optional[int] = Query(
+        None, ge=1, le=200, description='Maximum number of datasources to return'
+    ),
+    offset: int = Query(0, ge=0, description='Number of datasources to skip'),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
@@ -534,10 +542,76 @@ async def get_datasources(
         Provide[PluginsContainer.datasource_repository]
     ),
 ):
-    datasources = await datasource_repository.find()
-    datasources = [_datasource_response(datasource) for datasource in datasources]
+    # Unwrap FastAPI Query(...) defaults when called directly in unit tests.
+    search_value = search if isinstance(search, str) else None
+    limit_value = (
+        limit if isinstance(limit, int) and not isinstance(limit, bool) else None
+    )
+    offset_value = (
+        offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
+    )
+    needle = search_value.strip() if search_value else ''
+
+    if limit_value is None and offset_value == 0 and not needle:
+        rows = await datasource_repository.find()
+        datasources = [_datasource_response(datasource) for datasource in rows]
+        return JSONResponse(
+            content=response_formatter.buildSuccessResponse(
+                {
+                    'datasources': datasources,
+                    'count': len(datasources),
+                    'total': len(datasources),
+                    'offset': 0,
+                }
+            ),
+            status_code=status.HTTP_200_OK,
+        )
+
+    predicates = []
+    if needle:
+        escaped = needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        pattern = f'%{escaped}%'
+        predicates.append(
+            or_(
+                Datasource.name.ilike(pattern, escape='\\'),
+                Datasource.type.ilike(pattern, escape='\\'),
+                cast(Datasource.id, String).ilike(pattern, escape='\\'),
+            )
+        )
+
+    async with datasource_repository.session() as session:
+        total = (
+            await session.scalar(
+                select(func.count()).select_from(Datasource).where(*predicates)
+            )
+        ) or 0
+        stmt = (
+            select(Datasource)
+            .where(*predicates)
+            .order_by(
+                func.lower(Datasource.name).asc(),
+                Datasource.name.asc(),
+                Datasource.id.asc(),
+            )
+        )
+        if offset_value:
+            stmt = stmt.offset(offset_value)
+        if limit_value is not None:
+            stmt = stmt.limit(limit_value)
+        rows = (await session.scalars(stmt)).all()
+
+    datasources = [_datasource_response(datasource) for datasource in rows]
+    data: Dict[str, Any] = {
+        'datasources': datasources,
+        'count': len(datasources),
+        'total': int(total),
+        'offset': offset_value,
+    }
+    if limit_value is not None:
+        data['limit'] = limit_value
+
     return JSONResponse(
-        content=response_formatter.buildSuccessResponse({'datasources': datasources}),
+        content=response_formatter.buildSuccessResponse(data),
         status_code=status.HTTP_200_OK,
     )
 
@@ -1405,6 +1479,9 @@ async def get_all_dynamic_query_yaml(
     datasource_id: str,
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    search: Optional[str] = Query(
+        None, description='Optional search term matching dynamic query name'
+    ),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
@@ -1412,8 +1489,11 @@ async def get_all_dynamic_query_yaml(
         Provide[PluginsContainer.dynamic_query_service]
     ),
 ):
+    # Unwrap FastAPI Query(...) defaults when called directly in unit tests.
+    needle = search.strip() if isinstance(search, str) else ''
+    filters = {'search': needle} if needle else {}
     result = await dynamic_query_yaml_service.retrive_dynamic_query_yaml(
-        datasource_id, limit, offset
+        datasource_id, limit, offset, **filters
     )
 
     return JSONResponse(

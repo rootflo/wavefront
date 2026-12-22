@@ -1,5 +1,6 @@
 import { IApiResponse } from '@app/lib/axios';
 import {
+  ListWorkflowsParams,
   WorkflowData,
   WorkflowInferenceData,
   WorkflowInferenceResponse,
@@ -110,11 +111,16 @@ export class WorkflowService {
     return response;
   }
 
-  async listWorkflows(namespace?: string): Promise<WorkflowListResponse> {
+  async listWorkflows(params?: string | ListWorkflowsParams): Promise<WorkflowListResponse> {
+    const query = typeof params === 'string' ? { namespace: params } : params;
+    const cleanParams = query
+      ? Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined && value !== ''))
+      : undefined;
+
     const response: IApiResponse<WorkflowListData> = await this.http.get(
       `/v1/:appId/floware/v1/workflow-management/workflows`,
       {
-        params: namespace ? { namespace } : undefined,
+        params: cleanParams && Object.keys(cleanParams).length > 0 ? cleanParams : undefined,
       }
     );
     return response;

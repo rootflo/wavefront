@@ -22,6 +22,13 @@ export type BulkUploadParseResult<T extends object = object> = T & {
   label?: string;
 };
 
+/** The query for every existing item, which `parseFile` checks the files against. */
+export type ExistingItemsQuery = {
+  isSuccess: boolean;
+  isFetching: boolean;
+  isError: boolean;
+};
+
 const readFileAsText = (file: File) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -36,6 +43,7 @@ const BulkUploadDialog = <T extends object = object>({
   title,
   description,
   maxFiles = MAX_BULK_UPLOAD_FILES,
+  existingItems,
   parseFile,
   onUpload,
 }: {
@@ -44,6 +52,7 @@ const BulkUploadDialog = <T extends object = object>({
   title: string;
   description: string;
   maxFiles?: number;
+  existingItems: ExistingItemsQuery;
   parseFile: (filename: string, content: string, seen: Set<string>) => BulkUploadParseResult<T>;
   onUpload: (files: Array<T & BulkUploadFile>) => Promise<void>;
 }) => {
@@ -55,6 +64,9 @@ const BulkUploadDialog = <T extends object = object>({
   const [reading, setReading] = useState(false);
   const [limitError, setLimitError] = useState('');
   const isBusy = uploading || reading;
+  // Until the whole list is in, a file that would replace an existing item looks new.
+  const canCheckExisting = existingItems.isSuccess && !existingItems.isFetching;
+  const existingItemsFailed = existingItems.isError && !existingItems.isFetching;
 
   const parsedFiles = useMemo(() => {
     const seen = new Set<string>();
@@ -63,6 +75,10 @@ const BulkUploadDialog = <T extends object = object>({
       return { ...file, ...parsed };
     });
   }, [files, parseFile]);
+
+  let pendingLabel = 'Ready to upload';
+  if (existingItemsFailed) pendingLabel = 'Not checked for duplicates';
+  else if (!canCheckExisting) pendingLabel = 'Checking for duplicates…';
 
   const validFiles = parsedFiles.filter((file) => !file.error);
 
@@ -124,7 +140,7 @@ const BulkUploadDialog = <T extends object = object>({
   };
 
   const handleUpload = async () => {
-    if (validFiles.length === 0) return;
+    if (validFiles.length === 0 || !canCheckExisting) return;
     setUploading(true);
     try {
       await onUpload(
@@ -178,6 +194,11 @@ const BulkUploadDialog = <T extends object = object>({
         </div>
 
         {limitError ? <p className="text-sm text-red-500">{limitError}</p> : null}
+        {existingItemsFailed ? (
+          <p role="alert" className="text-sm text-red-500">
+            Could not load the existing items to check for duplicates. Close this dialog and try again.
+          </p>
+        ) : null}
 
         <div className="frost-glass border-frost-border max-h-[360px] space-y-1 overflow-y-auto rounded-lg border p-2">
           {parsedFiles.length === 0 ? (
@@ -194,7 +215,7 @@ const BulkUploadDialog = <T extends object = object>({
                     {file.label ? <span className="ml-2 font-normal text-gray-500">({file.label})</span> : null}
                   </p>
                   <p className={`mt-0.5 text-xs ${file.error ? 'text-red-500' : 'text-gray-500'}`}>
-                    {file.error || 'Ready to upload'}
+                    {file.error || pendingLabel}
                   </p>
                 </div>
                 <Button
@@ -220,7 +241,7 @@ const BulkUploadDialog = <T extends object = object>({
             type="button"
             onClick={() => void handleUpload()}
             loading={isBusy}
-            disabled={validFiles.length === 0 || isBusy}
+            disabled={validFiles.length === 0 || isBusy || !canCheckExisting}
           >
             Upload{validFiles.length > 0 ? ` (${validFiles.length})` : ''}
           </Button>

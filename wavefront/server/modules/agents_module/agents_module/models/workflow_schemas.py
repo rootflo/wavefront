@@ -98,6 +98,9 @@ class WorkflowListItem(BaseModel):
     id: uuid.UUID = Field(..., description='The unique UUID of the workflow')
     name: str = Field(..., description='The unique name of the workflow')
     namespace: str = Field(..., description='The namespace of the workflow')
+    current_version: Optional[int] = Field(
+        None, description='Current active version of the workflow'
+    )
     created_at: str = Field(..., description='Creation timestamp in ISO format')
     updated_at: str = Field(..., description='Last update timestamp in ISO format')
 
@@ -109,6 +112,13 @@ class WorkflowsListResponse(BaseModel):
         ..., description='List of workflow metadata'
     )
     count: int = Field(..., description='Total number of workflows returned')
+    total: Optional[int] = Field(
+        None, description='Total number of matching workflows across all pages'
+    )
+    offset: Optional[int] = Field(None, description='Number of workflows skipped')
+    limit: Optional[int] = Field(
+        None, description='Maximum number of workflows requested'
+    )
 
 
 class WorkflowEventMessage(BaseModel):
