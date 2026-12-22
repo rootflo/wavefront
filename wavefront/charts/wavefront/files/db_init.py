@@ -9,6 +9,7 @@ Usage: db_init.py floware|floconsole
 
 import importlib.util
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,13 @@ APPS = {
 }
 WAIT_SECONDS = 300
 LOCK_KEY = 0x77617665  # arbitrary, fixed
+# Failures that waiting cannot fix. Matched on the message because psycopg2
+# leaves pgcode as None when connecting fails. Anything else is retried.
+PERMANENT_ERROR = re.compile(
+    r'password authentication failed'
+    r'|(?:database|role) ".*" does not exist'
+    r'|pg_hba\.conf'
+)
 
 app = sys.argv[1]
 prefix, package, ini = APPS[app]
@@ -49,6 +57,10 @@ def connect_with_retry(dbname):
         try:
             return connect(dbname)
         except psycopg2.OperationalError as e:
+            if PERMANENT_ERROR.search(str(e)):
+                sys.exit(
+                    f'Cannot connect to PostgreSQL, not retrying: {str(e).strip()}'
+                )
             if time.monotonic() > deadline:
                 raise
             print(f'Waiting for PostgreSQL: {str(e).strip()}', flush=True)
