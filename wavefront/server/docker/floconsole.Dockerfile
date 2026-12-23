@@ -9,7 +9,7 @@ WORKDIR /app
 # image does not ship the uv binary and the Rust crates it bundles; the app
 # runs straight from the venv.
 # Keep uv/pip download caches out of the image layers; build the venv on the
-# distro's python3.11 rather than a uv-downloaded interpreter (not UV_PYTHON:
+# distro's python3.14 rather than a uv-downloaded interpreter (not UV_PYTHON:
 # that would also point `uv pip` at the system interpreter instead of the venv)
 ENV UV_NO_CACHE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -21,7 +21,7 @@ ENV UV_NO_CACHE=1 \
 # Every locked dependency ships a wheel (psycopg/psycopg2 -binary bundle libpq),
 # so no compiler, headers or libpq are needed; bash is for the init script.
 RUN apk upgrade --no-cache && \
-    apk add --no-cache bash python-3.11
+    apk add --no-cache bash python-3.14
 
 COPY wavefront/server/pyproject.toml wavefront/server/uv.lock ./
 

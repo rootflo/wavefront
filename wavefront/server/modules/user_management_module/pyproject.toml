@@ -5,7 +5,7 @@ description = "User Management Module"
 authors = [
     { name = "rootflo engineering", email = "engineering@rootflo.ai" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 
 dependencies = [
     "authz-module",

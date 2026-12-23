@@ -193,7 +193,7 @@ The default setup is for evaluation only. For production, use managed PostgreSQL
 
 [`wavefront/dev-start.sh`](wavefront/dev-start.sh) sets up and starts selected services on your machine. [`wavefront/dev-stop.sh`](wavefront/dev-stop.sh) stops them (running ones are pre-checked). Both are safe to re-run: services that are already running are left as they are on start.
 
-**Prerequisites**: Python 3.11+, [uv](https://docs.astral.sh/uv/), Docker (running), Node.js 20+, pnpm (`corepack enable`) and openssl. `dev-start.sh` checks for all of them first.
+**Prerequisites**: Python 3.14 (uv installs it), [uv](https://docs.astral.sh/uv/), Docker (running), Node.js 20+, pnpm (`corepack enable`) and openssl. `dev-start.sh` checks for all of them first.
 
 ```bash
 cd wavefront
