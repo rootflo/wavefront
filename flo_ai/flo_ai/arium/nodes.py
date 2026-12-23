@@ -4,6 +4,7 @@ from flo_ai.agent.base_agent import BaseAgent
 from flo_ai.models import BaseMessage, UserMessage
 from flo_ai.arium.protocols import ExecutableNode
 import asyncio
+import inspect
 
 
 if TYPE_CHECKING:  # need to have an optional import else will get circular dependency error as arium also has AriumNode reference
@@ -192,7 +193,7 @@ class FunctionNode:
         variables: Optional[Dict[str, Any]] = None,
         **kwargs,
     ) -> Any:
-        if asyncio.iscoroutinefunction(self.function):
+        if inspect.iscoroutinefunction(self.function):
             logger.info(f"Executing FunctionNode '{self.name}' as a coroutine function")
             result = await self.function(
                 inputs=inputs, variables=variables, **self.prefilled_params, **kwargs
