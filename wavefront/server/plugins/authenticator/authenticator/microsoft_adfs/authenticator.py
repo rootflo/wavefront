@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import ssl
 import jwt
 import flo_lib.http as http
 from datetime import datetime
@@ -31,11 +32,12 @@ class MicrosoftADFSAuthenticator(AuthenticatorABC):
         self.token_url = f'{base}{config.token_path}'
         self.jwks_url = f'{base}{config.jwks_path}'
 
-        # Same context as the http.* calls to this host: create_default_context()
-        # adds VERIFY_X509_STRICT on 3.13+, which rejects some on-prem CAs.
-        ssl_ctx = http.create_ssl_context(verify=config.verify_ssl)
+        # One context for every call to this host, without the VERIFY_X509_STRICT that
+        # create_default_context() adds on 3.13+ (httpx2's SSL_CERT_FILE/DIR path).
+        self._ssl_ctx = http.create_ssl_context(verify=config.verify_ssl)
+        self._ssl_ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
         # PyJWKClient caches keys in-process; safe to construct once per instance.
-        self._jwks_client = PyJWKClient(self.jwks_url, ssl_context=ssl_ctx)
+        self._jwks_client = PyJWKClient(self.jwks_url, ssl_context=self._ssl_ctx)
 
     @staticmethod
     def validate_config_static(config: Dict[str, Any]) -> bool:
@@ -212,7 +214,7 @@ class MicrosoftADFSAuthenticator(AuthenticatorABC):
                 self.token_url,
                 data=data,
                 timeout=10,
-                verify=self.config.verify_ssl,
+                verify=self._ssl_ctx,
             )
             response.raise_for_status()
             token_data = response.json()
@@ -246,7 +248,7 @@ class MicrosoftADFSAuthenticator(AuthenticatorABC):
             f'{self.config.authority.rstrip("/")}/adfs/.well-known/openid-configuration'
         )
         try:
-            response = http.get(discovery_url, timeout=5, verify=self.config.verify_ssl)
+            response = http.get(discovery_url, timeout=5, verify=self._ssl_ctx)
             details['discovery_reachable'] = response.status_code == 200
             if response.status_code != 200:
                 is_healthy = False
@@ -287,7 +289,7 @@ class MicrosoftADFSAuthenticator(AuthenticatorABC):
                 self.token_url,
                 data=data,
                 timeout=10,
-                verify=self.config.verify_ssl,
+                verify=self._ssl_ctx,
             )
             response.raise_for_status()
             token_data = response.json()
