@@ -1,7 +1,6 @@
 import json
 import logging
 import re
-import ssl
 import jwt
 import flo_lib.http as http
 from datetime import datetime
@@ -32,10 +31,9 @@ class MicrosoftADFSAuthenticator(AuthenticatorABC):
         self.token_url = f'{base}{config.token_path}'
         self.jwks_url = f'{base}{config.jwks_path}'
 
-        ssl_ctx = ssl.create_default_context()
-        if not config.verify_ssl:
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
+        # Same context as the http.* calls to this host: create_default_context()
+        # adds VERIFY_X509_STRICT on 3.13+, which rejects some on-prem CAs.
+        ssl_ctx = http.create_ssl_context(verify=config.verify_ssl)
         # PyJWKClient caches keys in-process; safe to construct once per instance.
         self._jwks_client = PyJWKClient(self.jwks_url, ssl_context=ssl_ctx)
 

@@ -7,7 +7,7 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:be019c1c74fe69204a42c4e10bc4d886a49bf5
 # image does not ship the uv binary and the Rust crates it bundles; the app
 # runs straight from the venv.
 # Keep uv/pip download caches out of the image layers; build the venv on the
-# distro's python3.11 rather than a uv-downloaded interpreter (not UV_PYTHON:
+# distro's python3.14 rather than a uv-downloaded interpreter (not UV_PYTHON:
 # that would also point `uv pip` at the system interpreter instead of the venv)
 ENV UV_NO_CACHE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -19,8 +19,8 @@ ENV UV_NO_CACHE=1 \
 # bash is for the startup script. The app runs from the uv venv, so drop
 # ensurepip's bundled pip/setuptools wheels (they vendor urllib3, msgpack, etc.)
 RUN apk upgrade --no-cache && \
-    apk add --no-cache bash python-3.11 && \
-    rm -rf /usr/lib/python3.11/ensurepip/_bundled
+    apk add --no-cache bash python-3.14 && \
+    rm -rf /usr/lib/python3.14/ensurepip/_bundled
 
 # Set working directory
 WORKDIR /app

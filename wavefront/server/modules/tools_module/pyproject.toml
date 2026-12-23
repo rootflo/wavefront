@@ -2,6 +2,7 @@
 name = "tools_module"
 version = "0.1.0"
 description = "Tools module for Flo AI agent system"
+requires-python = ">=3.14"
 dependencies = [
     "authz-module",
     "flo-ai[video]==1.1.23",

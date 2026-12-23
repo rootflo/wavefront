@@ -5,12 +5,13 @@ description = ""
 authors = [
     { name = "rootflo engineering", email = "engineering@rootflo.ai" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 
 dependencies = [
     "common_module",
     "dependency-injector>=4.42.0,<5.0.0",
-    "sqlalchemy>=2.0.36,<3.0.0",
+    # [asyncio] brings greenlet, which SQLAlchemy only installs by default below 3.14
+    "sqlalchemy[asyncio]>=2.0.36,<3.0.0",
     "alembic>=1.14.1,<2.0.0",
     "redis>=5.2.1,<6.0.0",
     "redis-entraid>=1.2.1,<2.0.0",

@@ -3,7 +3,8 @@
 # Local development setup for wavefront.
 #
 # Steps:
-#   1. Check prerequisites (python >= 3.11, uv, docker, openssl, node, pnpm)
+#   1. Check prerequisites (uv, which provides python from server/.python-version;
+#      docker, openssl, node, pnpm)
 #   2. Ask which apps to start (interactive checkbox: floconsole, floware,
 #      web client, celery, RAG ingestion, inference, call processing), then
 #      separately whether to replace existing .env files (off by default)
@@ -34,8 +35,6 @@ INFERENCE_DIR="$SERVER_DIR/apps/inference_app/inference_app"
 CALL_PROCESSING_DIR="$SERVER_DIR/apps/call_processing/call_processing"
 CLIENT_DIR="$ROOT_DIR/client"
 
-REQUIRED_PYTHON_MAJOR=3
-REQUIRED_PYTHON_MINOR=11
 REQUIRED_NODE_MAJOR=20
 
 # ---------------------------------------------------------------------------
@@ -292,31 +291,22 @@ checkbox_select() {
 # Step 1: prerequisites
 # ---------------------------------------------------------------------------
 
+# The services run on the python that server/.python-version names, provided by
+# uv rather than the system. Installed now, so a failed download stops the run
+# here, and so app selection can ask it its machine (is_intel_mac_python).
 check_python() {
-  local py=""
-  for candidate in python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      py="$candidate"
-      break
+  command -v uv >/dev/null 2>&1 || return 0  # check_uv reports a missing uv
+  local want found output
+  want="$(<"$SERVER_DIR/.python-version")"
+  if ! found="$(uv python find "$want" 2>/dev/null)"; then
+    if ! output="$(uv python install "$want" 2>&1)" \
+      || ! found="$(uv python find "$want" 2>/dev/null)"; then
+      fail "python $want is not installed, and uv could not install it:"
+      printf '%s\n' "$output" | sed 's/^/      /'
+      return 1
     fi
-  done
-
-  if [[ -z "$py" ]]; then
-    fail "python not found (need >= ${REQUIRED_PYTHON_MAJOR}.${REQUIRED_PYTHON_MINOR})"
-    return 1
   fi
-
-  local version
-  version="$("$py" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}")')"
-  local major="${version%%.*}"
-  local minor="${version#*.}"; minor="${minor%%.*}"
-
-  if (( major > REQUIRED_PYTHON_MAJOR || (major == REQUIRED_PYTHON_MAJOR && minor >= REQUIRED_PYTHON_MINOR) )); then
-    ok "python $version ($py)"
-  else
-    fail "python $version found, need >= ${REQUIRED_PYTHON_MAJOR}.${REQUIRED_PYTHON_MINOR}"
-    return 1
-  fi
+  ok "python $want ($found)"
 }
 
 check_uv() {
@@ -385,8 +375,8 @@ check_pnpm() {
 check_prerequisites() {
   step "Checking prerequisites"
   local failed=0
-  check_python  || failed=1
   check_uv      || failed=1
+  check_python  || failed=1
   check_docker  || failed=1
   check_openssl || failed=1
   check_node    || failed=1
@@ -478,6 +468,14 @@ select_apps() {
   RUN_RAG_WORKER=${CHECKBOX_SELECTED[4]}
   RUN_INFERENCE_APP=${CHECKBOX_SELECTED[5]}
   RUN_CALL_PROCESSING=${CHECKBOX_SELECTED[6]}
+
+  # The lock leaves pipecat's voice stack out for x86_64 macOS python (no 3.14
+  # builds of onnxruntime/numba there), so call processing cannot start.
+  if (( RUN_CALL_PROCESSING )) && is_intel_mac_python; then
+    warn "Skipping call processing: its voice dependencies have no build for x86_64 macOS python"
+    hint "Use an arm64 python (Apple Silicon) or Linux to run call processing locally."
+    RUN_CALL_PROCESSING=0
+  fi
 
   if (( ! RUN_FLOCONSOLE && ! RUN_FLOWARE && ! RUN_CELERY_WORKER && ! RUN_RAG_WORKER && ! RUN_INFERENCE_APP && ! RUN_CALL_PROCESSING && ! RUN_CLIENT )); then
     fail "No apps selected. Re-run ./dev-start.sh and pick at least one."
@@ -621,14 +619,27 @@ inference_models_missing() {
 }
 
 # Inference runs on CPU (CPU-only torch from the pytorch-cpu index) on Linux and
-# Apple Silicon. Intel Macs have no PyTorch build at the supported version
+# Apple Silicon. x86_64 macOS has no PyTorch build at the supported version
 # (>= 2.6), so torch isn't installed there and the inference app serves mock
 # embeddings instead: same API and shapes, synthetic vectors, no models to
-# download. Checks the hardware, not `uname -m`, which also says x86_64 under
-# Rosetta.
+# download.
 INFERENCE_MOCK=0
-is_intel_mac() {
-  [[ "$OSTYPE" == darwin* ]] && [[ "$(sysctl -in hw.optional.arm64 2>/dev/null)" != 1 ]]
+
+# True when uv's python for server/ is x86_64 macOS: the machine the lock's
+# Intel-Mac markers test. That is the interpreter's, not the hardware's: an
+# x86_64 python under Rosetta on Apple Silicon gets the Intel-Mac set too.
+is_intel_mac_python() {
+  [[ "$OSTYPE" == darwin* ]] || return 1
+  local py machine=""
+  if py="$(cd "$SERVER_DIR" && uv python find 2>/dev/null)"; then
+    machine="$("$py" -c 'import platform; print(platform.machine())' 2>/dev/null || true)"
+  fi
+  if [[ -z "$machine" ]]; then
+    # No interpreter to ask; check_python normally installs one first
+    [[ "$(sysctl -in hw.optional.arm64 2>/dev/null)" != 1 ]]
+    return
+  fi
+  [[ "$machine" == x86_64 ]]
 }
 
 setup_inference_env() {
@@ -636,11 +647,11 @@ setup_inference_env() {
   step "Configuring inference app environment"
   local env_file="$INFERENCE_DIR/.env" entry var
 
-  if is_intel_mac; then
-    hint "Intel Mac: PyTorch has no build here at the supported version (>= 2.6), so"
-    hint "the inference app runs in mock mode: the same API returning synthetic"
-    hint "embeddings, for integration testing. Search results won't be meaningful."
-    hint "Use Apple Silicon or Linux for real embeddings."
+  if is_intel_mac_python; then
+    hint "x86_64 macOS python (Intel Mac, or Rosetta): PyTorch has no build for it at"
+    hint "the supported version (>= 2.6), so the inference app runs in mock mode: the"
+    hint "same API returning synthetic embeddings, for integration testing. Search"
+    hint "results won't be meaningful. Use an arm64 python or Linux for real embeddings."
     INFERENCE_MOCK=1
     copy_env_file "$INFERENCE_DIR/.env.sample" "$env_file" || true
     return
@@ -961,7 +972,14 @@ install_python_deps() {
   local venv="$SERVER_DIR/.venv"
 
   if [[ -d "$venv" ]]; then
-    ok "Found existing server/.venv"
+    local have want
+    have="$(sed -nE 's/^version(_info)? = ([0-9]+\.[0-9]+).*/\2/p' "$venv/pyvenv.cfg" 2>/dev/null | head -1 || true)"
+    want="$(<"$SERVER_DIR/.python-version")"
+    if [[ -n "$have" && "$have" != "$want" ]]; then
+      warn "server/.venv is on python $have; uv sync recreates it on python $want"
+    else
+      ok "Found existing server/.venv"
+    fi
   else
     warn "server/.venv does not exist"
     if ! confirm "Create server/.venv and install dependencies?"; then
