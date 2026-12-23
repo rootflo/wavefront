@@ -18,7 +18,7 @@ This project adheres to a [Code of Conduct](CODE_OF_CONDUCT.md). By participatin
 
 Before you begin, ensure you have:
 
-- **Python 3.10 or higher** (check with `python --version`)
+- **Python 3.11 or higher** (check with `python --version`)
 - **Git** installed and configured
 - **uv** package manager (recommended) or **pip/poetry**
 - **API keys** for LLM providers (for testing):

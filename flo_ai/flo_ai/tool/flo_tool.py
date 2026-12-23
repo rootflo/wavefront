@@ -1,6 +1,6 @@
 import inspect
-import asyncio
-from typing import Dict, Any, Callable, Optional, Union
+import types
+from typing import Dict, Any, Callable, Optional, Union, get_args, get_origin
 from functools import wraps
 from .base_tool import Tool
 
@@ -58,7 +58,7 @@ def flo_tool(
             return func(*args, **kwargs)
 
         # Return appropriate wrapper based on whether function is async
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func):
             async_wrapper.tool = tool  # type: ignore[attr-defined]
             return async_wrapper
         else:
@@ -113,11 +113,8 @@ def _create_tool_from_function(
         if not param_desc:
             param_desc = f'Parameter {param_name}'
 
-        # Determine JSON schema type
-        json_type = _get_json_type(param_type)
-
         parameters[param_name] = {
-            'type': json_type,
+            **_get_json_schema(param_type),
             'description': param_desc,
             'required': is_required,
         }
@@ -156,18 +153,35 @@ def _extract_param_description_from_docstring(
     return None
 
 
+def _unwrap_optional(python_type: Any) -> Any:
+    """`Optional[X]` / `X | None` -> X; other unions -> first non-None member."""
+    # get_origin, not __origin__: before 3.14 `str | None` has no __origin__
+    if get_origin(python_type) in (Union, types.UnionType):
+        non_none_types = [arg for arg in get_args(python_type) if arg is not type(None)]
+        if non_none_types:
+            return non_none_types[0]
+    return python_type
+
+
+def _get_json_schema(python_type: Any) -> Dict[str, Any]:
+    """JSON schema fragment for a Python type: `type`, plus `items` for arrays."""
+    json_type = _get_json_type(python_type)
+    if json_type != 'array':
+        return {'type': json_type}
+    # OpenAI and Gemini reject an array without `items`; a bare list holds strings
+    item_args = get_args(_unwrap_optional(python_type))
+    item_type = item_args[0] if item_args else str
+    return {'type': 'array', 'items': _get_json_schema(item_type)}
+
+
 def _get_json_type(python_type: Any) -> str:
     """Convert Python type to JSON schema type."""
     if python_type == inspect.Parameter.empty:
         return 'string'  # Default to string if no type annotation
 
-    # Handle Union types (e.g., Optional[str] -> str)
-    if hasattr(python_type, '__origin__') and python_type.__origin__ is Union:
-        # For Optional types, get the first non-None type
-        args = python_type.__args__
-        non_none_types = [arg for arg in args if arg is not type(None)]
-        if non_none_types:
-            python_type = non_none_types[0]
+    python_type = _unwrap_optional(python_type)
+    # list[str] -> list, dict[str, int] -> dict
+    python_type = get_origin(python_type) or python_type
 
     # Handle basic types
     type_mapping = {

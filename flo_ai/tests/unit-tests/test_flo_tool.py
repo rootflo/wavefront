@@ -5,6 +5,8 @@ Pytest tests for the @flo_tool decorator.
 
 import sys
 import os
+from typing import Optional
+
 import pytest
 
 # Add the flo_ai directory to the path
@@ -32,6 +34,26 @@ async def multiply_numbers(x: int, y: int) -> int:
         y: Second integer
     """
     return x * y
+
+
+@flo_tool()
+async def page_items(
+    limit: int | None = None, offset: Optional[int] = None, cursor: str | None = None
+) -> str:
+    """Return one page of items."""
+    return ''
+
+
+@flo_tool()
+async def tag_items(
+    names: list[str],
+    tags: list | None = None,
+    ids: list[int] | None = None,
+    grid: list[list[float]] | None = None,
+    meta: dict | None = None,
+) -> str:
+    """Tag items."""
+    return ''
 
 
 class TestFloToolDecorator:
@@ -89,6 +111,42 @@ class TestFloToolDecorator:
 
         y_param = multiply_numbers.tool.parameters.get('y', {})
         assert y_param.get('type') == 'integer'
+
+    @pytest.mark.asyncio
+    async def test_optional_parameter_types_use_inner_type(self):
+        """`int | None` and `Optional[int]` both map to the inner type."""
+        params = page_items.tool.parameters
+        assert params['limit']['type'] == 'integer'
+        assert params['offset']['type'] == 'integer'
+        assert params['cursor']['type'] == 'string'
+        assert not params['limit']['required']
+
+    @pytest.mark.asyncio
+    async def test_array_parameters_have_items(self):
+        """Arrays carry `items` (OpenAI and Gemini reject them without it)."""
+        params = tag_items.tool.parameters
+        assert params['names']['type'] == 'array'
+        assert params['names']['items'] == {'type': 'string'}
+        assert params['tags']['items'] == {'type': 'string'}
+        assert params['ids']['items'] == {'type': 'integer'}
+        assert params['grid']['items'] == {
+            'type': 'array',
+            'items': {'type': 'number'},
+        }
+        assert params['meta']['type'] == 'object'
+        assert 'items' not in params['meta']
+
+    def test_openai_schema_includes_items(self):
+        """The provider schema forwards `items` for array parameters."""
+        from flo_ai.llm.openai_llm import OpenAI
+
+        schema = OpenAI(api_key='test-key').format_tool_for_llm(tag_items.tool)
+        properties = schema['function']['parameters']['properties']
+        assert properties['ids'] == {
+            'type': 'array',
+            'description': 'Parameter ids',
+            'items': {'type': 'integer'},
+        }
 
     @pytest.mark.asyncio
     async def test_parameter_descriptions_are_set(self):
