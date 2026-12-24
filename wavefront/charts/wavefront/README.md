@@ -6,7 +6,7 @@ With no configuration you get a self-contained evaluation setup. For production,
 
 ## Requirements
 
-- Kubernetes 1.25 or later, with **amd64** nodes (the images are not built for arm64)
+- Kubernetes 1.25 or later, with **amd64** nodes (the images are not built for arm64). In a cluster that also has arm64 nodes, the chart keeps the Wavefront pods on the amd64 ones
 - Helm 3.8 or later
 - For the evaluation setup: a default StorageClass, and about 4 GiB of free memory and 10 GiB of disk for images
 
@@ -258,7 +258,8 @@ kubectl -n wavefront delete pvc,secret -l app.kubernetes.io/instance=wavefront
 | Symptom | Likely cause |
 |---|---|
 | Pods stay in `Init` | The database is unreachable. Run `kubectl logs <pod> -c db-init` |
-| `exec format error` | The node is arm64 |
+| `exec format error` | The node is arm64. Check that `imageArch` and `nodeSelector` do not allow arm64 nodes |
+| Pods stay `Pending` with `didn't match Pod's node affinity/selector` | The cluster may have no amd64 node. The Wavefront images need one |
 | The console loads but sign-in fails at once | The browser cannot reach `floconsole`. Check the second port-forward, or `publicUrls.floconsole` |
 | Errors about keys at sign-in | The pods lack permission on the signing key, or its type is wrong |
 | Background runs stay pending | Look at the logs of the `celery-worker` pod |
