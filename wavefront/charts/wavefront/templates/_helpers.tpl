@@ -26,6 +26,23 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
+{{/*
+API version of an Istio security resource: (dict "root" $ "kind" "PeerAuthentication")
+Istio before 1.22 may serve a kind only as v1beta1, which has the same spec for the
+resources used here. Defaults to v1 when the cluster's API versions are unknown, as
+in a plain "helm template".
+*/}}
+{{- define "wavefront.istioSecurityApiVersion" -}}
+{{- $versions := .root.Capabilities.APIVersions }}
+{{- $v1 := printf "security.istio.io/v1/%s" .kind }}
+{{- $v1beta1 := printf "security.istio.io/v1beta1/%s" .kind }}
+{{- if and ($versions.Has $v1beta1) (not ($versions.Has $v1)) -}}
+security.istio.io/v1beta1
+{{- else -}}
+security.istio.io/v1
+{{- end }}
+{{- end }}
+
 {{- define "wavefront.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "wavefront.selectorLabels" . }}
