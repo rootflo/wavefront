@@ -203,6 +203,10 @@ serviceAccount:
 podLabels: {}
 podAnnotations: {}
 nodeSelector: {}
+# CPU architecture of the Wavefront images, which are published for amd64 only.
+# Their pods get it as a kubernetes.io/arch node selector, unless nodeSelector
+# sets that label itself. Set to "" if you run your own multi-arch images.
+imageArch: amd64
 tolerations: []
 affinity: {}
 

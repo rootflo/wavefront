@@ -344,6 +344,18 @@ place, because Kubernetes does not merge duplicate names reliably on upgrade.
 {{/* ----------------------------------------------------------- Workloads */}}
 
 {{/*
+Node selector for a pod that runs a Wavefront image, limited to the images'
+architecture: (dict "root" $ "values" <the service's values section>)
+*/}}
+{{- define "wavefront.nodeSelector" -}}
+{{- $selector := default .root.Values.nodeSelector .values.nodeSelector }}
+{{- with .root.Values.imageArch }}
+{{- $selector = merge (dict) (default dict $selector) (dict "kubernetes.io/arch" .) }}
+{{- end }}
+{{- toYaml $selector }}
+{{- end }}
+
+{{/*
 A Deployment, plus its Service when it listens on a port.
   root        the chart context
   component   kebab-case name, used in resource names and labels
@@ -528,7 +540,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- end }}
-      {{- with (default $root.Values.nodeSelector $v.nodeSelector) }}
+      {{- with (include "wavefront.nodeSelector" (dict "root" $root "values" $v) | fromYaml) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
