@@ -20,7 +20,7 @@ from datasource.bigquery.config import BigQueryConfig
 from datasource.redshift.config import RedshiftConfig
 from datasource.postgres.config import PostgresConfig
 from datasource.mssql.config import MSSQLConfig
-from datasource.odata_parser import ODataFilterError
+from datasource.odata_parser import ODataFilterError, SQLODataParser
 from dependency_injector.wiring import inject
 import asyncio
 import json
@@ -700,6 +700,16 @@ async def query_datasource(
         return _no_data_access(response_formatter)
     if not access.unrestricted:
         rls_filter = row_filter_expression(access.filters)
+        # The client filter must be valid on its own. Something like
+        # `a) $or (b` only balances once it is wrapped below, and would then
+        # move `a` outside the RLS condition.
+        try:
+            SQLODataParser().prepare_odata_filter(query_filter)
+        except ODataFilterError as e:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=response_formatter.buildErrorResponse(str(e)),
+            )
         # Parenthesize both sides: AND binds tighter than OR, so an unwrapped
         # `a $or b` would leave rows from every RLS partition reachable.
         filter = f'({query_filter}) $and ({rls_filter})' if query_filter else rls_filter

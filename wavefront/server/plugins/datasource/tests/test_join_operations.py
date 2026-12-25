@@ -670,3 +670,41 @@ def test_fetch_data_keeps_an_or_filter_inside_the_join_filter():
     assert where_clause == (
         '(id > :id OR id < :id_1) AND (orders.region = :orders_region_)'
     )
+
+
+def test_fetch_data_join_filter_keeps_the_main_filter_value():
+    """A join parameter must not replace a main filter value of the same name."""
+    from unittest.mock import MagicMock
+
+    from datasource import DatasourcePlugin
+    from datasource.dialect import PostgresSqlDialect
+
+    plugin = DatasourcePlugin.__new__(DatasourcePlugin)
+    plugin.datasource = MagicMock()
+    plugin.odata_parser = ODataQueryParser(
+        type='sql', dynamic_var_char=':', dialect=PostgresSqlDialect()
+    )
+
+    plugin.fetch_data(
+        'customers',
+        filter="orders_id_ eq '7'",
+        join='$expand=orders($filter=id eq 9)&$join=customer_id',
+    )
+
+    kwargs = plugin.datasource.fetch_data.call_args.kwargs
+    assert kwargs['where_clause'] == (
+        '(orders_id_ = :orders_id_) AND (orders.id = :orders_id__)'
+    )
+    assert kwargs['params'] == {'orders_id_': '7', 'orders_id__': 9}
+
+
+def test_join_filters_on_different_tables_do_not_share_a_parameter():
+    """`a_b.c` and `a.b_c` both map to the name `a_b_c_`."""
+    parser = ODataQueryParser(type='sql', dynamic_var_char=':')
+
+    _, _, where_clause, params = parser.prepare_odata_joins(
+        '$expand=a_b($filter=c eq 1),a($filter=b_c eq 2)&$join=id', 'base'
+    )
+
+    assert where_clause == '(a_b.c = :a_b_c_) AND (a.b_c = :a_b_c__)'
+    assert params == {'a_b_c_': 1, 'a_b_c__': 2}

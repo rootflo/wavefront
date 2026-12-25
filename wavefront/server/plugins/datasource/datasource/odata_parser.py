@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from typing import Any, Tuple, List, Dict, Optional
+from typing import Any, Collection, Tuple, List, Dict, Optional
 from enum import Enum, auto
 from abc import ABC, abstractmethod
 
@@ -231,7 +231,10 @@ class ODataParserABC(ABC):
 
     @abstractmethod
     def prepare_odata_joins(
-        self, odata_query: str, parent_table: str
+        self,
+        odata_query: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
         pass
 
@@ -260,9 +263,14 @@ class ODataQueryParser:
         return self.parser.prepare_odata_filter(odata_filter, param_prefix)
 
     def prepare_odata_joins(
-        self, odata_joins: str, parent_table: str
+        self,
+        odata_joins: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
-        return self.parser.prepare_odata_joins(odata_joins, parent_table)
+        return self.parser.prepare_odata_joins(
+            odata_joins, parent_table, reserved_params
+        )
 
 
 class SQLFilterParser:
@@ -715,9 +723,16 @@ class SQLODataParser(ODataParserABC):
         return sql_expr, parser.params
 
     def prepare_odata_joins(
-        self, odata_query: str, parent_table: str
+        self,
+        odata_query: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
-        """Parses OData query parameters including $expand and $join and generates SQL JOIN statements."""
+        """Parses OData query parameters including $expand and $join and generates SQL JOIN statements.
+
+        ``reserved_params`` are parameter names already bound in the same
+        statement (e.g. by the main ``$filter``). Join filters never reuse them.
+        """
         if not odata_query:
             return '', [], '', {}
 
@@ -733,7 +748,7 @@ class SQLODataParser(ODataParserABC):
 
         join_builder = JoinBuilder(self.dynamic_var_char, self.dialect)
         join_sql, table_aliases, where_clause, filter_params = join_builder.build_joins(
-            expand_tables, join_columns, parent_table
+            expand_tables, join_columns, parent_table, reserved_params
         )
 
         return join_sql, table_aliases, where_clause, filter_params
@@ -753,6 +768,7 @@ class JoinBuilder:
         expand_tables: List[Dict[str, Any]],
         join_columns: List[str],
         parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
         """
         Build SQL JOIN statements with filters
@@ -761,6 +777,7 @@ class JoinBuilder:
             expand_tables: List of table info dicts with names and filters
             join_columns: List of join columns (e.g., ['customer_id', 'order_id'])
             parent_table: The parent table name
+            reserved_params: Parameter names the join filters must not use
 
         Returns:
             Tuple of (join_sql, table_aliases, where_clause, filter_params)
@@ -772,6 +789,7 @@ class JoinBuilder:
         table_aliases = []
         where_clauses = []
         all_filter_params = {}
+        used_params = set(reserved_params)
 
         # Extract table names for backward compatibility
         table_names = [
@@ -844,9 +862,17 @@ class JoinBuilder:
                         if sql_filter:
                             # Rename each parameter to table_param_ so filters on
                             # different tables (and the main $filter) don't
-                            # collide. Match whole names: 'id' must not touch
-                            # 'id_1'.
-                            renames = {key: f'{table}_{key}_' for key in filter_params}
+                            # collide. A name can still be taken, e.g. by a
+                            # main filter on a column called 'orders_id_', and
+                            # reusing it would overwrite that filter's value.
+                            # Match whole names: 'id' must not touch 'id_1'.
+                            renames = {}
+                            for key in filter_params:
+                                name = f'{table}_{key}_'
+                                while name in used_params:
+                                    name += '_'
+                                used_params.add(name)
+                                renames[key] = name
                             sql_filter = re.sub(
                                 re.escape(self.dynamic_var_char) + r'(\w+)',
                                 lambda m: self.dynamic_var_char
