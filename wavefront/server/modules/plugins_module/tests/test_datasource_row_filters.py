@@ -1,11 +1,13 @@
 """A restricted caller's $filter must stay inside their row filters."""
 
+import sqlite3
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from authz_module import RowAccess, RowFilter, user_principal
 from common_module.common_container import CommonContainer
 from datasource import PostgresConfig
+from datasource.odata_parser import SQLODataParser
 from datasource.types import DataSourceType
 from dependency_injector import providers
 from fastapi import FastAPI, Request
@@ -73,3 +75,23 @@ def test_or_filter_is_wrapped_with_the_row_filter(client, plugin):
     assert plugin.fetch_data.call_args.kwargs['filter'] == (
         "(id eq 1 $or id eq 2) $and ((tenant eq 'A'))"
     )
+
+
+def test_or_filter_returns_only_rows_the_caller_may_see(client, plugin):
+    client.get(ORDERS_URL, params={'$filter': 'id eq 1 $or id eq 2'})
+    where, params = SQLODataParser().prepare_odata_filter(
+        plugin.fetch_data.call_args.kwargs['filter']
+    )
+
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE orders (id INTEGER, tenant TEXT)')
+    db.executemany(
+        'INSERT INTO orders VALUES (?, ?)',
+        [(1, 'A'), (2, 'A'), (3, 'A'), (1, 'B'), (2, 'B')],
+    )
+    rows = db.execute(
+        f'SELECT id, tenant FROM orders WHERE {where} ORDER BY id', params
+    ).fetchall()
+    db.close()
+
+    assert rows == [(1, 'A'), (2, 'A')]
