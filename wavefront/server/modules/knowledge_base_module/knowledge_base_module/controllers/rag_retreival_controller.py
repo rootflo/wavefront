@@ -36,6 +36,7 @@ from flo_cloud.cloud_storage import CloudStorageManager
 from pgvector import SparseVector
 from pydantic import BaseModel, Field
 from datetime import datetime
+from datasource.odata_parser import ODataFilterError
 
 rag_retrieval_router = APIRouter()
 
@@ -405,78 +406,85 @@ async def retrieve_query(
     # fall back to DEFAULT_TOP_K.
     result_limit = _result_limit(top_k, limit)
 
-    if is_image_kb:
-        image_data, error_response = await _resolve_image_data(
-            payload, cloud_storage, response_formatter
-        )
-        if error_response is not None:
-            return error_response
-        if not image_data:
-            return _bad_request(response_formatter, 'Image data should not be empty')
-        inference_url = config['model']['inference_service_url']
+    # The filters are parsed while building the query, so a malformed one
+    # surfaces here.
+    try:
+        if is_image_kb:
+            image_data, error_response = await _resolve_image_data(
+                payload, cloud_storage, response_formatter
+            )
+            if error_response is not None:
+                return error_response
+            if not image_data:
+                return _bad_request(
+                    response_formatter, 'Image data should not be empty'
+                )
+            inference_url = config['model']['inference_service_url']
 
-        if exact_match:
-            retrieved_docs = await image_rag_retrieval.exact_match_dino(
-                image_data,
-                inference_url,
-                kb_id,
-                filter1,
-                document_date_start,
-                document_date_end,
-                cast(float, threshold),
-                filter2,
-                filter3,
-                filter4,
-                filter5,
-                filter6,
-                created_at_start,
-                created_at_end,
-                max_candidates=_resolve_exact_match_candidate_cap(config),
-            )
-            match_count = len(retrieved_docs)
+            if exact_match:
+                retrieved_docs = await image_rag_retrieval.exact_match_dino(
+                    image_data,
+                    inference_url,
+                    kb_id,
+                    filter1,
+                    document_date_start,
+                    document_date_end,
+                    cast(float, threshold),
+                    filter2,
+                    filter3,
+                    filter4,
+                    filter5,
+                    filter6,
+                    created_at_start,
+                    created_at_end,
+                    max_candidates=_resolve_exact_match_candidate_cap(config),
+                )
+                match_count = len(retrieved_docs)
+            else:
+                retrieved_docs = await image_rag_retrieval.retrieve_images(
+                    image_data,
+                    inference_url,
+                    kb_id,
+                    result_limit,
+                    query_filter,
+                    filter1,
+                    filter2,
+                    filter3,
+                    filter4,
+                    filter5,
+                    filter6,
+                    document_date_start,
+                    document_date_end,
+                    created_at_start,
+                    created_at_end,
+                )
+            retrieved_docs = convert_uuids_to_str(retrieved_docs)
         else:
-            retrieved_docs = await image_rag_retrieval.retrieve_images(
-                image_data,
-                inference_url,
-                kb_id,
-                result_limit,
-                query_filter,
-                filter1,
-                filter2,
-                filter3,
-                filter4,
-                filter5,
-                filter6,
-                document_date_start,
-                document_date_end,
-                created_at_start,
-                created_at_end,
-            )
-        retrieved_docs = convert_uuids_to_str(retrieved_docs)
-    else:
-        try:
-            retrieved_docs = await rag_retrieval.retrieve_documents(
-                query,
-                kb_id,
-                threshold,
-                vector_weight,
-                keyword_weight,
-                query_filter,
-                offset,
-                result_limit,
-                filter1,
-                filter2,
-                filter3,
-                filter4,
-                filter5,
-                filter6,
-                document_date_start,
-                document_date_end,
-                created_at_start,
-                created_at_end,
-            )
-        except TextEmbeddingError as err:
-            return _embedding_error_response(err, response_formatter)
+            try:
+                retrieved_docs = await rag_retrieval.retrieve_documents(
+                    query,
+                    kb_id,
+                    threshold,
+                    vector_weight,
+                    keyword_weight,
+                    query_filter,
+                    offset,
+                    result_limit,
+                    filter1,
+                    filter2,
+                    filter3,
+                    filter4,
+                    filter5,
+                    filter6,
+                    document_date_start,
+                    document_date_end,
+                    created_at_start,
+                    created_at_end,
+                )
+            except TextEmbeddingError as err:
+                return _embedding_error_response(err, response_formatter)
+    except ODataFilterError as err:
+        return _bad_request(response_formatter, str(err))
     if not retrieved_docs:
         empty_data = {'documents': []}
         if match_count is not None:

@@ -1,10 +1,15 @@
+import re
 from datetime import datetime
-from typing import Any, Tuple, List, Dict, Optional
+from typing import Any, Collection, Tuple, List, Dict, Optional
 from enum import Enum, auto
 from abc import ABC, abstractmethod
 
 from .dialect import SqlDialect
 from .dialect import StandardSqlDialect
+
+
+class ODataFilterError(ValueError):
+    """A $filter / $expand expression the parser rejects (a client error)."""
 
 
 class TokenType(Enum):
@@ -187,7 +192,7 @@ class Lexer:
                 identifier = self.read_identifier()
 
                 # Check if it's a logical operator
-                if identifier in ['$and', '$or', 'AND', 'OR']:
+                if identifier in ['$and', '$or', 'AND', 'OR', 'and', 'or']:
                     return Token(
                         TokenType.LOGICAL_OP,
                         identifier,
@@ -210,7 +215,7 @@ class Lexer:
                 value = self.read_number_or_identifier()
                 return Token(TokenType.VALUE, value, self.position - len(value))
 
-            raise ValueError(
+            raise ODataFilterError(
                 f'Unexpected character: {self.current_char} at position {self.position}'
             )
 
@@ -226,7 +231,10 @@ class ODataParserABC(ABC):
 
     @abstractmethod
     def prepare_odata_joins(
-        self, odata_query: str, parent_table: str
+        self,
+        odata_query: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
         pass
 
@@ -255,9 +263,14 @@ class ODataQueryParser:
         return self.parser.prepare_odata_filter(odata_filter, param_prefix)
 
     def prepare_odata_joins(
-        self, odata_joins: str, parent_table: str
+        self,
+        odata_joins: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
-        return self.parser.prepare_odata_joins(odata_joins, parent_table)
+        return self.parser.prepare_odata_joins(
+            odata_joins, parent_table, reserved_params
+        )
 
 
 class SQLFilterParser:
@@ -269,6 +282,7 @@ class SQLFilterParser:
         dynamic_var_char: str = '@',
         param_prefix: str = '',
         dialect: Optional[SqlDialect] = None,
+        column_prefix: str = '',
     ):
         self.lexer = lexer
         self.current_token = self.lexer.get_next_token()
@@ -277,12 +291,16 @@ class SQLFilterParser:
         self.dynamic_var_char = dynamic_var_char
         self.param_prefix = param_prefix
         self.dialect = dialect or StandardSqlDialect()
+        # Qualifies unqualified columns, e.g. 'orders.' for a join filter.
+        self.column_prefix = column_prefix
 
     def eat(self, token_type: TokenType):
         if self.current_token.type == token_type:
             self.current_token = self.lexer.get_next_token()
         else:
-            raise ValueError(f'Expected {token_type}, got {self.current_token.type}')
+            raise ODataFilterError(
+                f'Expected {token_type}, got {self.current_token.type}'
+            )
 
     def parse_filter_expression(self) -> str:
         """Parse a complete filter expression"""
@@ -301,7 +319,7 @@ class SQLFilterParser:
             right = self.parse_comparison_expression()
 
             # Convert OData logical operators to SQL
-            sql_op = 'AND' if op in ['$and', 'AND'] else 'OR'
+            sql_op = 'AND' if op in ['$and', 'AND', 'and'] else 'OR'
             left = f'{left} {sql_op} {right}'
 
         return left
@@ -315,19 +333,21 @@ class SQLFilterParser:
             return f'({expr})'
 
         if self.current_token.type != TokenType.FIELD:
-            raise ValueError(f'Expected field name, got {self.current_token.type}')
+            raise ODataFilterError(
+                f'Expected field name, got {self.current_token.type}'
+            )
 
         field = self.current_token.value
         self.eat(TokenType.FIELD)
 
         if self.current_token.type != TokenType.OPERATOR:
-            raise ValueError(f'Expected operator, got {self.current_token.type}')
+            raise ODataFilterError(f'Expected operator, got {self.current_token.type}')
 
         operator = self.current_token.value
         self.eat(TokenType.OPERATOR)
 
         if self.current_token.type != TokenType.VALUE:
-            raise ValueError(f'Expected value, got {self.current_token.type}')
+            raise ODataFilterError(f'Expected value, got {self.current_token.type}')
 
         value = self.current_token.value
         self.eat(TokenType.VALUE)
@@ -347,7 +367,7 @@ class SQLFilterParser:
         }
 
         if operator not in ops:
-            raise ValueError(f'Unsupported operator: {operator}')
+            raise ODataFilterError(f'Unsupported operator: {operator}')
 
         # Generate parameter key - handle table aliases (e.g., "a.id" -> "a_id")
         if '.' in field:
@@ -365,6 +385,8 @@ class SQLFilterParser:
             param_key = base_param_key
 
         sql_op = ops[operator]
+        if self.column_prefix and '.' not in field:
+            field = f'{self.column_prefix}{field}'
 
         if operator == 'contains':
             parsed_value = self.parse_value(value)
@@ -382,7 +404,7 @@ class SQLFilterParser:
                 self.params[item_key] = val
                 placeholder_keys.append(f'{self.dynamic_var_char}{item_key}')
 
-            return f"{field} IN ({', '.join(placeholder_keys)})"
+            return f'{field} IN ({", ".join(placeholder_keys)})'
 
         else:
             parsed_value = self.parse_value(value)
@@ -463,7 +485,7 @@ class SQLFilterParser:
                         # Skip other parameters for now
                         pass
                 else:
-                    raise ValueError(
+                    raise ODataFilterError(
                         f"Expected '=' after parameter name, got {self.current_token.type}"
                     )
             else:
@@ -473,41 +495,50 @@ class SQLFilterParser:
         return result
 
     def parse_parameter_value(self) -> str:
-        """Parse parameter value until next parameter or end"""
-        value_parts = []
+        """Parse parameter value until next parameter or end.
+
+        Word-like tokens (fields, operators, values, logical operators) are
+        joined with a space, so a nested ``$filter`` keeps its ``$and``/``$or``
+        and stays readable by ``prepare_odata_filter``.
+        """
+        word_tokens = (
+            TokenType.VALUE,
+            TokenType.FIELD,
+            TokenType.OPERATOR,
+            TokenType.LOGICAL_OP,
+        )
+        value = ''
+        previous_type = None
         paren_depth = 0
 
         while self.current_token.type != TokenType.EOF:
-            if self.current_token.type == TokenType.AMPERSAND and paren_depth == 0:
-                # Only stop at & if we're not inside parentheses
+            token_type = self.current_token.type
+            if token_type in (TokenType.AMPERSAND, TokenType.DOLLAR) and (
+                paren_depth == 0
+            ):
+                # Only stop at & or $ if we're not inside parentheses
                 break
-            elif self.current_token.type == TokenType.DOLLAR and paren_depth == 0:
-                # Only stop at $ if we're not inside parentheses
-                break
-            elif self.current_token.type == TokenType.LPAREN:
+            if token_type == TokenType.LPAREN:
                 paren_depth += 1
-                value_parts.append(self.current_token.value)
-            elif self.current_token.type == TokenType.RPAREN:
+            elif token_type == TokenType.RPAREN:
                 paren_depth -= 1
-                value_parts.append(self.current_token.value)
-            elif self.current_token.type in [
-                TokenType.VALUE,
-                TokenType.FIELD,
+
+            if token_type in word_tokens + (
+                TokenType.LPAREN,
+                TokenType.RPAREN,
                 TokenType.COMMA,
-                TokenType.OPERATOR,
                 TokenType.EQUALS,
-            ]:
-                value_parts.append(self.current_token.value)
-            elif self.current_token.type == TokenType.DOLLAR:
-                # When inside parentheses, include $ tokens (like $filter=)
-                value_parts.append(self.current_token.value)
-            else:
-                # Skip other tokens
-                pass
+                # Inside parentheses, e.g. the $filter of $expand=t($filter=...)
+                TokenType.DOLLAR,
+            ):
+                if token_type in word_tokens and previous_type in word_tokens:
+                    value += ' '
+                value += self.current_token.value
+                previous_type = token_type
 
             self.current_token = self.lexer.get_next_token()
 
-        return ''.join(value_parts)
+        return value
 
     def parse_expand_value(self, expand_value: str) -> List[Dict[str, Any]]:
         """Parse $expand parameter to extract table names and their filters"""
@@ -549,9 +580,7 @@ class SQLFilterParser:
                             filter_end = len(nested_content)
                         filter_expr = nested_content[filter_start:filter_end].strip()
                         if filter_expr:
-                            # Fix the filter expression by adding spaces between field, operator, and value
-                            fixed_filter_expr = self._fix_filter_expression(filter_expr)
-                            table_info['filters'].append(fixed_filter_expr)
+                            table_info['filters'].append(filter_expr)
 
                     # Parse nested expand content - remove $expand= prefix
                     if '$expand=' in nested_content:
@@ -596,49 +625,14 @@ class SQLFilterParser:
                                                 filter_start:filter_end
                                             ].strip()
                                             if filter_expr:
-                                                fixed_filter_expr = (
-                                                    self._fix_filter_expression(
-                                                        filter_expr
-                                                    )
-                                                )
                                                 nested_info['filters'].append(
-                                                    fixed_filter_expr
+                                                    filter_expr
                                                 )
 
                                 # Add nested tables after the main table
                                 tables.append(nested_info)
 
         return tables
-
-    def _fix_filter_expression(self, filter_expr: str) -> str:
-        """Fix filter expression by adding spaces between field, operator, and value"""
-        # Common OData operators
-        operators = ['eq', 'gt', 'lt', 'lte', 'gte', 'contains', 'in', 'ne']
-
-        for operator in operators:
-            if operator in filter_expr:
-                # Find the operator and add spaces around it
-                op_index = filter_expr.find(operator)
-                if op_index > 0:
-                    # Check if there's already a space before the operator
-                    if not filter_expr[op_index - 1].isspace():
-                        filter_expr = (
-                            filter_expr[:op_index] + ' ' + filter_expr[op_index:]
-                        )
-                        op_index += 1  # Adjust index after adding space
-                    # Check if there's already a space after the operator
-                    if (
-                        op_index + len(operator) < len(filter_expr)
-                        and not filter_expr[op_index + len(operator)].isspace()
-                    ):
-                        filter_expr = (
-                            filter_expr[: op_index + len(operator)]
-                            + ' '
-                            + filter_expr[op_index + len(operator) :]
-                        )
-                break
-
-        return filter_expr
 
     def get_expand_table_names(self, expand_value: str) -> List[str]:
         """Get just the table names for backward compatibility"""
@@ -689,7 +683,10 @@ class SQLODataParser(ODataParserABC):
         self.dialect = dialect or StandardSqlDialect()
 
     def prepare_odata_filter(
-        self, filter_expr: Optional[str], param_prefix: str = ''
+        self,
+        filter_expr: Optional[str],
+        param_prefix: str = '',
+        column_prefix: str = '',
     ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
         """Parses an OData-like filter expression and converts it into a SQL-like query with parameters.
 
@@ -697,26 +694,45 @@ class SQLODataParser(ODataParserABC):
         restarts its own counter, so filters parsed separately but bound to the
         same statement (e.g. ``$filter`` and an RLS filter) must be given
         different prefixes or they will generate colliding names.
+        ``column_prefix`` qualifies every unqualified column (e.g. ``'orders.'``).
         """
         if not filter_expr:
             return None, None
 
         lexer = Lexer(filter_expr)
         parser = SQLFilterParser(
-            lexer, self.dynamic_var_char, param_prefix, self.dialect
+            lexer,
+            self.dynamic_var_char,
+            param_prefix,
+            self.dialect,
+            column_prefix=column_prefix,
         )
 
         sql_expr = parser.parse_filter_expression()
 
         if not sql_expr:
-            raise ValueError('Invalid filter expression')
+            raise ODataFilterError('Invalid filter expression')
+
+        # Reject leftovers instead of silently dropping part of the WHERE clause.
+        if parser.current_token.type != TokenType.EOF:
+            raise ODataFilterError(
+                f"Unexpected token '{parser.current_token.value}' at position "
+                f'{parser.current_token.position} in filter expression'
+            )
 
         return sql_expr, parser.params
 
     def prepare_odata_joins(
-        self, odata_query: str, parent_table: str
+        self,
+        odata_query: str,
+        parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
-        """Parses OData query parameters including $expand and $join and generates SQL JOIN statements."""
+        """Parses OData query parameters including $expand and $join and generates SQL JOIN statements.
+
+        ``reserved_params`` are parameter names already bound in the same
+        statement (e.g. by the main ``$filter``). Join filters never reuse them.
+        """
         if not odata_query:
             return '', [], '', {}
 
@@ -732,7 +748,7 @@ class SQLODataParser(ODataParserABC):
 
         join_builder = JoinBuilder(self.dynamic_var_char, self.dialect)
         join_sql, table_aliases, where_clause, filter_params = join_builder.build_joins(
-            expand_tables, join_columns, parent_table
+            expand_tables, join_columns, parent_table, reserved_params
         )
 
         return join_sql, table_aliases, where_clause, filter_params
@@ -752,6 +768,7 @@ class JoinBuilder:
         expand_tables: List[Dict[str, Any]],
         join_columns: List[str],
         parent_table: str,
+        reserved_params: Collection[str] = (),
     ) -> Tuple[str, List[str], str, Dict[str, Any]]:
         """
         Build SQL JOIN statements with filters
@@ -760,6 +777,7 @@ class JoinBuilder:
             expand_tables: List of table info dicts with names and filters
             join_columns: List of join columns (e.g., ['customer_id', 'order_id'])
             parent_table: The parent table name
+            reserved_params: Parameter names the join filters must not use
 
         Returns:
             Tuple of (join_sql, table_aliases, where_clause, filter_params)
@@ -771,6 +789,7 @@ class JoinBuilder:
         table_aliases = []
         where_clauses = []
         all_filter_params = {}
+        used_params = set(reserved_params)
 
         # Extract table names for backward compatibility
         table_names = [
@@ -837,21 +856,36 @@ class JoinBuilder:
                             self.dynamic_var_char, self.dialect
                         )
                         sql_filter, filter_params = filter_parser.prepare_odata_filter(
-                            filter_expr
+                            filter_expr, column_prefix=f'{table}.'
                         )
                         filter_params = filter_params or {}
                         if sql_filter:
-                            # Prefix the filter with table name to avoid ambiguity
-                            # Replace @param with @table_param_ to match the new parameter names
-                            for key in filter_params.keys():
-                                sql_filter = sql_filter.replace(
-                                    f'@{key}', f'@{table}_{key}_'
-                                )
-                            where_clauses.append(f'{table}.{sql_filter}')
-                            # Update parameter names to avoid conflicts
+                            # Rename each parameter to table_param_ so filters on
+                            # different tables (and the main $filter) don't
+                            # collide. A name can still be taken, e.g. by a
+                            # main filter on a column called 'orders_id_', and
+                            # reusing it would overwrite that filter's value.
+                            # Match whole names: 'id' must not touch 'id_1'.
+                            renames = {}
+                            for key in filter_params:
+                                name = f'{table}_{key}_'
+                                while name in used_params:
+                                    name += '_'
+                                used_params.add(name)
+                                renames[key] = name
+                            sql_filter = re.sub(
+                                re.escape(self.dynamic_var_char) + r'(\w+)',
+                                lambda m: self.dynamic_var_char
+                                + renames.get(m.group(1), m.group(1)),
+                                sql_filter,
+                            )
+                            where_clauses.append(f'({sql_filter})')
                             for key, value in filter_params.items():
-                                new_key = f'{table}_{key}_'
-                                all_filter_params[new_key] = value
+                                all_filter_params[renames[key]] = value
+                    except ODataFilterError:
+                        # A rejected filter must not be dropped: running the
+                        # join without it would return unfiltered rows.
+                        raise
                     except Exception as e:
                         # If filter parsing fails, log the error and skip it
                         print(f"Filter parsing failed for '{filter_expr}': {e}")

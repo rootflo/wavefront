@@ -148,7 +148,9 @@ class DatasourcePlugin:
         self.datasource.validate_query_clauses(projection, order_by, group_by)
         where_clause, params = self.odata_parser.prepare_odata_filter(filter)
         join_query, table_aliases, join_where_clause, join_params = (
-            self.odata_parser.prepare_odata_joins(join or '', table_name)
+            self.odata_parser.prepare_odata_joins(
+                join or '', table_name, reserved_params=params or {}
+            )
         )
         # Joined tables are interpolated into the query just like the base table.
         for alias in table_aliases:
@@ -158,7 +160,7 @@ class DatasourcePlugin:
         # (Postgres/Redshift/BigQuery and MSSQL, which has no `true` literal).
         where_clause = where_clause if where_clause else '1=1'
         if join_where_clause:
-            where_clause = f'{where_clause} AND {join_where_clause}'
+            where_clause = f'({where_clause}) AND {join_where_clause}'
         params = (params if params else {}) | join_params
 
         result = self.datasource.fetch_data(

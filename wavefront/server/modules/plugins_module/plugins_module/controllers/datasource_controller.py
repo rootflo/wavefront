@@ -20,6 +20,7 @@ from datasource.bigquery.config import BigQueryConfig
 from datasource.redshift.config import RedshiftConfig
 from datasource.postgres.config import PostgresConfig
 from datasource.mssql.config import MSSQLConfig
+from datasource.odata_parser import ODataFilterError, SQLODataParser
 from dependency_injector.wiring import inject
 import asyncio
 import json
@@ -699,7 +700,19 @@ async def query_datasource(
         return _no_data_access(response_formatter)
     if not access.unrestricted:
         rls_filter = row_filter_expression(access.filters)
-        filter = f'{query_filter} $and ({rls_filter})' if query_filter else rls_filter
+        # The client filter must be valid on its own. Something like
+        # `a) $or (b` only balances once it is wrapped below, and would then
+        # move `a` outside the RLS condition.
+        try:
+            SQLODataParser().prepare_odata_filter(query_filter)
+        except ODataFilterError as e:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=response_formatter.buildErrorResponse(str(e)),
+            )
+        # Parenthesize both sides: AND binds tighter than OR, so an unwrapped
+        # `a $or b` would leave rows from every RLS partition reachable.
+        filter = f'({query_filter}) $and ({rls_filter})' if query_filter else rls_filter
 
     datasource_type, datasource_config = await get_datasource_config(datasource_id)
     if not datasource_config:
@@ -738,7 +751,7 @@ async def query_datasource(
             order_by=order_by,
             group_by=group_by,
         )
-    except (InvalidResourceError, InvalidQueryError) as e:
+    except (InvalidResourceError, InvalidQueryError, ODataFilterError) as e:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content=response_formatter.buildErrorResponse(str(e)),
@@ -1573,14 +1586,20 @@ async def execute_dynamic_query(
                     json.loads(cached_result)
                 ),
             )
-    res = await datasource_plugin.execute_dynamic_query(
-        yaml_query,
-        rls_filter_str,
-        filter,
-        offset,
-        limit,
-        dynamic_query_params.params if dynamic_query_params else None,
-    )
+    try:
+        res = await datasource_plugin.execute_dynamic_query(
+            yaml_query,
+            rls_filter_str,
+            filter,
+            offset,
+            limit,
+            dynamic_query_params.params if dynamic_query_params else None,
+        )
+    except ODataFilterError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
     # Serialize date/datetime objects before JSON serialization
     serialized_res = serialize_values(res)
     # Cache only a fully successful result: a timed-out or busy query would
@@ -1749,6 +1768,12 @@ async def export_dynamic_query_csv(
     except DatasourceBusyError:
         release_export_slot()
         raise
+    except ODataFilterError as e:
+        release_export_slot()
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=response_formatter.buildErrorResponse(str(e)),
+        )
 
     if not res:
         release_export_slot()
