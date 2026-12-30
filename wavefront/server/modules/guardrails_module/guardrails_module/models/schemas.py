@@ -253,6 +253,7 @@ class PiiPreviewPayload(BaseModel):
 
 class GuardrailPolicyResponse(BaseModel):
     namespace: str
+    namespace_id: str
     is_enabled: bool
     mode: EnforcementMode
     adapters: List[AdapterConfigPayload]

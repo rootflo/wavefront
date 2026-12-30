@@ -5,6 +5,7 @@ from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.authenticator import Authenticator
 from db_repo_module.models.message_processors import MessageProcessors
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
+from namespaces_module.services.namespace_service import NamespaceService
 from plugins_module.services.configuration_service import ConfigurationService
 from plugins_module.services.dynamic_query_service import DynamicQueryService
 from plugins_module.services.oauth_app_service import OAuthAppService
@@ -77,10 +78,15 @@ class PluginsContainer(containers.DeclarativeContainer):
         bucket_name=config.storage.application_bucket,
     )
 
+    namespace_service = providers.Singleton(
+        NamespaceService,
+        namespace_repository=namespace_repository,
+    )
+
     configuration_service = providers.Singleton(
         ConfigurationService,
         configuration_repository=agentic_configuration_repository,
-        namespace_repository=namespace_repository,
+        namespace_service=namespace_service,
         cache_manager=cache_manager,
     )
 

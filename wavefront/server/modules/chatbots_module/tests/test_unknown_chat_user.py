@@ -24,7 +24,10 @@ from fakes import FakeDbSession, repository_with_session
 
 def _chatbot(welcome_message=None):
     return SimpleNamespace(
-        id=uuid.uuid4(), system_prompt='p', welcome_message=welcome_message
+        id=uuid.uuid4(),
+        namespace_id='ns-a',
+        system_prompt='p',
+        welcome_message=welcome_message,
     )
 
 

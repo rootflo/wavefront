@@ -1,11 +1,13 @@
 from typing import List, Optional, Tuple
 from uuid import UUID
 
+from authz_module.scope import seen_from
 from common_module.log.logger import logger
 from db_repo_module.models.agent import Agent
 from db_repo_module.models.agentic_trigger import AgenticTrigger
 from db_repo_module.models.email_connection import EmailConnection
 from db_repo_module.models.workflow import Workflow
+from db_repo_module.namespace_names import find_namespace_id
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from mailer import EmailCapability, EmailProviderABC, GmailWatchConfig
 from plugins_module.services.email_connection_service import (
@@ -61,7 +63,19 @@ class TriggerCrudService:
     async def create_trigger(
         self, request: CreateTriggerRequest
     ) -> CreateTriggerResponse:
-        await self._validate_entity(request.entity_type, request.entity_id)
+        named = (
+            await self._namespace_id(request.namespace) if request.namespace else None
+        )
+        # The copy in the named namespace, if it has one.
+        with seen_from(named):
+            namespace_id = await self._entity_namespace(
+                request.entity_type, request.entity_id
+            )
+        if named and named != namespace_id:
+            raise InvalidTriggerState(
+                f'{request.entity_type} {request.entity_id} is not in namespace '
+                f"'{request.namespace}'"
+            )
 
         try:
             connection = await self._connections.require_active(request.connection_id)
@@ -81,7 +95,7 @@ class TriggerCrudService:
             provider=request.provider,
             entity_type=request.entity_type,
             entity_id=request.entity_id,
-            namespace=request.namespace,
+            namespace_id=namespace_id,
             status='pending_auth',
             filter_config=request.filter_config.model_dump(exclude_none=True),
             provider_config=request.provider_config,
@@ -125,7 +139,7 @@ class TriggerCrudService:
         if provider:
             filters['provider'] = provider
         if namespace:
-            filters['namespace'] = namespace
+            filters['namespace_id'] = await self._namespace_id(namespace)
         if status:
             filters['status'] = status
         rows = await self._triggers.find(limit=limit, **filters)
@@ -251,7 +265,12 @@ class TriggerCrudService:
         provider = await self._connections.get_provider(connection)
         return provider, access_token, mailbox
 
-    async def _validate_entity(self, entity_type: str, entity_id: UUID) -> None:
+    async def _namespace_id(self, name: str) -> str:
+        async with self._triggers.session() as session:
+            return await find_namespace_id(session, name)
+
+    async def _entity_namespace(self, entity_type: str, entity_id: UUID) -> str:
+        """The id of the target's namespace, which is also the trigger's."""
         if entity_type == 'agent':
             row = await self._agents.find_one(id=entity_id)
         elif entity_type == 'workflow':
@@ -260,6 +279,7 @@ class TriggerCrudService:
             raise InvalidTriggerState(f'Unknown entity_type: {entity_type}')
         if not row:
             raise EntityNotFound(f'{entity_type} {entity_id} not found')
+        return row.namespace_id
 
     def _to_response(self, trigger: AgenticTrigger) -> TriggerResponse:
         return TriggerResponse(
@@ -268,7 +288,7 @@ class TriggerCrudService:
             provider=trigger.provider,
             entity_type=trigger.entity_type,
             entity_id=trigger.entity_id,
-            namespace=trigger.namespace,
+            namespace_id=trigger.namespace_id,
             status=trigger.status,
             filter_config=trigger.filter_config,
             provider_config=trigger.provider_config,

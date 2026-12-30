@@ -40,8 +40,13 @@ from common_module.feature.feature_flag import (
     ALLOW_NON_ADMIN_ALL_DATA_ACCESS_FLAG,
 )
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from common_module.security.secret_cipher import SecretCipher
 from common_module.utils.serializer import serialize_values
+from db_repo_module.copies import file_path
 from db_repo_module.models.datasource import Datasource
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from db_repo_module.cache.cache_manager import CacheManager
@@ -64,6 +69,8 @@ from datasource.file_storage.config import normalize_storage_path
 from datasource.types import DataSourceType, QueryResult, TableListResult
 from plugins_module.services.datasource_services import (
     get_datasource_config,
+    refuse_anothers_place,
+    refuse_own_bucket,
     row_filter_expression,
     validate_datasource_payload,
 )
@@ -257,6 +264,9 @@ async def add_datasource(
     ),
     cache_manager: CacheManager = Depends(Provide[PluginsContainer.cache_manager]),
     secret_cipher: SecretCipher = Depends(Provide[CommonContainer.secret_cipher]),
+    application_bucket: str = Depends(
+        Provide[PluginsContainer.config.storage.application_bucket]
+    ),
 ):
     if not validate_datasource_payload(add_datasource_payload):
         return JSONResponse(
@@ -268,11 +278,16 @@ async def add_datasource(
 
     try:
         config = _build_datasource_config(add_datasource_payload.type, config_json)
+        refuse_own_bucket(config, application_bucket)
     except (ValueError, TypeError) as e:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content=response_formatter.buildErrorResponse(str(e)),
         )
+
+    await refuse_anothers_place(
+        add_datasource_payload.type, config, datasource_repository
+    )
 
     connection_result = await _test_datasource_connection(
         add_datasource_payload.type, config
@@ -335,7 +350,9 @@ async def update_datasource(
     secret_cipher: SecretCipher = Depends(Provide[CommonContainer.secret_cipher]),
 ):
     # Check if datasource exists
-    existing_datasource = await datasource_repository.find_one(id=datasource_id)
+    existing_datasource = await datasource_repository.find_one(
+        id=datasource_id, changing=True
+    )
     if not existing_datasource:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -415,6 +432,8 @@ async def update_datasource(
                     content=response_formatter.buildErrorResponse(str(e)),
                 )
 
+            await refuse_anothers_place(datasource_type, config, datasource_repository)
+
             # Test connection with new config
             connection_result = await _test_datasource_connection(
                 datasource_type, config
@@ -445,7 +464,12 @@ async def update_datasource(
 
     # Update datasource
     updated_datasource = await datasource_repository.find_one_and_update(
-        filters={'id': datasource_id}, refresh=True, **update_data
+        filters={
+            'id': datasource_id,
+            'namespace_id': existing_datasource.namespace_id,
+        },
+        refresh=True,
+        **update_data,
     )
     invalidate_datasources_cache(cache_manager)
 
@@ -455,7 +479,9 @@ async def update_datasource(
             {
                 'message': 'Datasource updated successfully',
                 'datasource_id': str(updated_datasource.id),
-                'datasource': _datasource_response(updated_datasource),
+                'datasource': await with_namespace_name(
+                    _datasource_response(updated_datasource)
+                ),
             }
         ),
     )
@@ -487,7 +513,9 @@ async def delete_datasource(
     cache_manager: CacheManager = Depends(Provide[PluginsContainer.cache_manager]),
 ):
     # Check if datasource exists
-    existing_datasource = await datasource_repository.find_one(id=datasource_id)
+    existing_datasource = await datasource_repository.find_one(
+        id=datasource_id, changing=True
+    )
     if not existing_datasource:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -497,7 +525,9 @@ async def delete_datasource(
         )
 
     # Delete datasource
-    await datasource_repository.delete_all(id=datasource_id)
+    await datasource_repository.delete_all(
+        id=datasource_id, namespace_id=existing_datasource.namespace_id
+    )
     invalidate_datasources_cache(cache_manager)
 
     return JSONResponse(
@@ -535,7 +565,9 @@ async def get_datasources(
     ),
 ):
     datasources = await datasource_repository.find()
-    datasources = [_datasource_response(datasource) for datasource in datasources]
+    datasources = await with_namespace_names(
+        _datasource_response(datasource) for datasource in datasources
+    )
     return JSONResponse(
         content=response_formatter.buildSuccessResponse({'datasources': datasources}),
         status_code=status.HTTP_200_OK,
@@ -570,12 +602,14 @@ async def get_datasource(
 
     if not datasource:
         return JSONResponse(
-            content=response_formatter.buildSuccessResponse('Datasource not found'),
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=response_formatter.buildErrorResponse(
+                f'Datasource not found: {datasource_id}'
+            ),
         )
     return JSONResponse(
         content=response_formatter.buildSuccessResponse(
-            _datasource_response(datasource)
+            await with_namespace_name(_datasource_response(datasource))
         ),
         status_code=status.HTTP_200_OK,
     )
@@ -1501,7 +1535,10 @@ async def execute_dynamic_query(
     cache_manager: CacheManager = Depends(Provide[PluginsContainer.cache_manager]),
     force_fetch: int = Query(0),
 ):
-    datasource_type, datasource_config = await get_datasource_config(datasource_id)
+    loaded: list[Datasource] = []
+    datasource_type, datasource_config = await get_datasource_config(
+        datasource_id, on_loaded=loaded.append
+    )
     if not datasource_config:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1563,6 +1600,7 @@ async def execute_dynamic_query(
         offset,
         dynamic_query_params.params if dynamic_query_params else None,
         query_content=yaml_query,
+        namespace_id=loaded[0].namespace_id if loaded else None,
     )
     if not force_fetch:
         cached_result = cache_manager.get_str(cache_key)
@@ -1655,7 +1693,10 @@ async def export_dynamic_query_csv(
             release_export_slot()
             raise
 
-    datasource_type, datasource_config = await get_datasource_config(datasource_id)
+    loaded: list[Datasource] = []
+    datasource_type, datasource_config = await get_datasource_config(
+        datasource_id, on_loaded=loaded.append
+    )
     if not datasource_config:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1710,6 +1751,8 @@ async def export_dynamic_query_csv(
     )
     filename = f'export_{query_id}_{export_hash}.csv'
     file_key = f'dynamic_query_exports/{datasource_id}/{filename}'
+    if loaded:
+        file_key = file_path(loaded[0], file_key)
 
     # If not force_fetch, return existing file from bucket if present
     if not force_fetch:
