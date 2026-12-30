@@ -1,3 +1,4 @@
+import { rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -18,14 +19,17 @@ import { useParams } from 'react-router';
 import VoiceAgentFormDialog from './VoiceAgentFormDialog';
 import VoiceAgentOperationsDialog from './VoiceAgentOperationsDialog';
 import floConsoleService from '@app/api';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const VoiceAgentsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace, showsAll } = useNamespace();
   const [view, setView] = useListView('voice-agents');
   const deleteVoiceAgent = useDeleteVoiceAgent(app);
-  const deletion = useDeleteConfirm<VoiceAgentListItem>((item) => deleteVoiceAgent.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<VoiceAgentListItem>((item) =>
+    deleteVoiceAgent.mutateAsync({ agentId: item.id, namespace: item.namespace })
+  );
   const { notifySuccess, notifyError } = useNotifyStore();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,16 +40,18 @@ const VoiceAgentsPage: React.FC = () => {
 
   const { data: agents = [], isLoading: agentsLoading } = useGetVoiceAgents(app);
 
-  const fetchAgentDetail = async (agentId: string): Promise<VoiceAgent | null> => {
-    setEditLoadingId(agentId);
+  const fetchAgentDetail = async (agent: VoiceAgentListItem): Promise<VoiceAgent | null> => {
+    setEditLoadingId(rowKey(agent));
     try {
-      const response = await floConsoleService.voiceAgentService.getVoiceAgent(agentId);
+      const service = floConsoleService.in(agent.namespace).voiceAgentService;
+      const response = await service.getVoiceAgent(agent.id);
       const detail = response.data?.data;
       if (!detail) {
         notifyError('Failed to load voice agent details');
         return null;
       }
-      return detail;
+      // What is edited goes to the namespace of the row that was opened
+      return { ...detail, namespace: agent.namespace };
     } catch (error) {
       notifyError(extractErrorMessage(error) || 'Failed to load voice agent details');
       return null;
@@ -65,7 +71,7 @@ const VoiceAgentsPage: React.FC = () => {
 
   const handleEditClick = async (e: React.MouseEvent, agent: VoiceAgentListItem) => {
     e.stopPropagation();
-    const detail = await fetchAgentDetail(agent.id);
+    const detail = await fetchAgentDetail(agent);
     if (detail) setEditItem(detail);
   };
 
@@ -74,9 +80,9 @@ const VoiceAgentsPage: React.FC = () => {
     setOpsItem(agent);
   };
 
-  const handleCreateVoiceAgent = () => {
+  const handleCreateVoiceAgent = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
   const filteredAgents = agents.filter((agent) =>
     matchesSearch(searchQuery, agent.name, agent.description, agent.status)
@@ -111,10 +117,11 @@ const VoiceAgentsPage: React.FC = () => {
             <>
               {filteredAgents.map((agent) => (
                 <ResourceCard
-                  key={agent.id}
+                  key={rowKey(agent)}
                   icon={Mic}
                   title={agent.name}
                   description={agent.description || undefined}
+                  namespace={agent.namespace}
                   metadata={[
                     { label: 'Id', value: agent.id, isMono: true, isCopyable: true },
                     {
@@ -148,6 +155,7 @@ const VoiceAgentsPage: React.FC = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>ID</TableHead>
                   <TableHead>Description</TableHead>
                   <TableHead>Languages</TableHead>
@@ -158,8 +166,9 @@ const VoiceAgentsPage: React.FC = () => {
               </TableHeader>
               <TableBody>
                 {filteredAgents.map((agent) => (
-                  <TableRow key={agent.id}>
+                  <TableRow key={rowKey(agent)}>
                     <TableCell className="font-medium">{agent.name}</TableCell>
+                    {showsAll && <TableCell>{agent.namespace}</TableCell>}
                     <TableCell className="max-w-[260px]" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
                         <span className="truncate font-mono text-xs" title={agent.id}>
@@ -198,8 +207,8 @@ const VoiceAgentsPage: React.FC = () => {
                           size="sm"
                           onClick={(e) => void handleEditClick(e, agent)}
                           title="Edit"
-                          disabled={editLoadingId === agent.id}
-                          loading={editLoadingId === agent.id}
+                          disabled={editLoadingId === rowKey(agent)}
+                          loading={editLoadingId === rowKey(agent)}
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>

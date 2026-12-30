@@ -118,7 +118,7 @@ const VoiceProviderConfigFormDialog: React.FC<VoiceProviderConfigFormDialogProps
       if (api_key) {
         updateData.api_key = api_key;
       }
-      updateConfig.mutate({ configId: config.id, data: updateData }, { onSuccess: close });
+      updateConfig.mutate({ configId: config.id, data: updateData, namespace: config.namespace }, { onSuccess: close });
     } else {
       createConfig.mutate(
         {

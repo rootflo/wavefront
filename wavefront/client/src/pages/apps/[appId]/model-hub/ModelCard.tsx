@@ -6,7 +6,7 @@ import ResourceCard, { ResourceCardMetadata } from '@app/components/ResourceCard
 
 interface ModelCardProps {
   config: LLMInferenceConfig;
-  onClick: (configId: string) => void;
+  onClick: (config: LLMInferenceConfig) => void;
   onDeleteClick: (e: React.MouseEvent, config: LLMInferenceConfig) => void;
 }
 
@@ -43,9 +43,10 @@ const ModelCard: React.FC<ModelCardProps> = ({ config, onClick, onDeleteClick })
     <ResourceCard
       icon={Cpu}
       title={config.display_name}
+      namespace={config.namespace}
       metadata={metadata}
       chips={[{ label: LLM_PROVIDERS_CONFIG[config.type]?.name ?? config.type, className: getTypeColor(config.type) }]}
-      onClick={() => onClick(config.id)}
+      onClick={() => onClick(config)}
       onDeleteClick={(e) => onDeleteClick(e, config)}
       deleteTitle="Delete model"
     />

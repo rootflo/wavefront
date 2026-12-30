@@ -41,6 +41,7 @@ export interface ApiEndpoint {
 
 export interface ApiServiceItem {
   service_id: string;
+  namespace?: string;
   base_url: string;
   auth: ApiAuth;
   apis: ApiEndpoint[];

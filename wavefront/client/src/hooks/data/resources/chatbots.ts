@@ -31,8 +31,15 @@ export const useCreateChatbot = (appId: string | undefined) =>
 
 export const useUpdateChatbot = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ chatbotId, data }: { chatbotId: string; data: UpdateChatbotRequest }) =>
-      floConsoleService.chatbotService.updateChatbot(chatbotId, data),
+    mutationFn: ({
+      chatbotId,
+      data,
+      namespace,
+    }: {
+      chatbotId: string;
+      data: UpdateChatbotRequest;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).chatbotService.updateChatbot(chatbotId, data),
     successMessage: 'Chatbot updated successfully',
     errorMessage: 'Failed to update chatbot',
     invalidate: () => [appId && getChatbotsKey(appId)],
@@ -40,8 +47,8 @@ export const useUpdateChatbot = (appId: string | undefined) =>
 
 export const useSetChatbotEnabled = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ chatbotId, enabled }: { chatbotId: string; enabled: boolean }) =>
-      floConsoleService.chatbotService.updateChatbot(chatbotId, { enabled }),
+    mutationFn: ({ chatbotId, enabled, namespace }: { chatbotId: string; enabled: boolean; namespace?: string }) =>
+      floConsoleService.in(namespace).chatbotService.updateChatbot(chatbotId, { enabled }),
     successMessage: (_, { enabled }) => (enabled ? 'Chatbot enabled' : 'Chatbot disabled'),
     errorMessage: 'Failed to update chatbot',
     invalidate: () => [appId && getChatbotsKey(appId)],
@@ -49,7 +56,8 @@ export const useSetChatbotEnabled = (appId: string | undefined) =>
 
 export const useDeleteChatbot = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (chatbotId: string) => floConsoleService.chatbotService.deleteChatbot(chatbotId),
+    mutationFn: ({ chatbotId, namespace }: { chatbotId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).chatbotService.deleteChatbot(chatbotId),
     successMessage: 'Chatbot deleted successfully',
     errorMessage: 'Failed to delete chatbot',
     invalidate: () => [appId && getChatbotsKey(appId)],

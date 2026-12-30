@@ -17,8 +17,8 @@ const getWorkflowsQueryFn = async (namespace?: string): Promise<WorkflowListItem
   return [];
 };
 
-const getWorkflowVersionsQueryFn = async (workflowId: string): Promise<EntityVersion[]> => {
-  const response = await floConsoleService.workflowService.listWorkflowVersions(workflowId);
+const getWorkflowVersionsQueryFn = async (workflowId: string, namespace?: string): Promise<EntityVersion[]> => {
+  const response = await floConsoleService.in(namespace).workflowService.listWorkflowVersions(workflowId);
   if (response.data?.meta?.status === 'success' && response.data.data?.data) {
     return response.data.data.data.versions;
   }
@@ -26,8 +26,12 @@ const getWorkflowVersionsQueryFn = async (workflowId: string): Promise<EntityVer
 };
 
 /** One workflow at `version`, or at its current version when that's left out. */
-const getWorkflowQueryFn = async (workflowId: string, version?: number): Promise<Workflow | null> => {
-  const response = await floConsoleService.workflowService.getWorkflow(workflowId, version);
+const getWorkflowQueryFn = async (
+  workflowId: string,
+  version?: number,
+  namespace?: string
+): Promise<Workflow | null> => {
+  const response = await floConsoleService.in(namespace).workflowService.getWorkflow(workflowId, version);
   const data = response.data?.meta?.status === 'success' ? response.data.data?.data : undefined;
   if (!data) return null;
   return {
@@ -45,11 +49,12 @@ const getWorkflowQueryFn = async (workflowId: string, version?: number): Promise
 export const useGetWorkflow = (
   appId: string | undefined,
   workflowId: string | undefined,
-  version?: number
+  version?: number,
+  namespace?: string
 ): UseQueryResult<Workflow | null, Error> => {
   return useQueryInit(
-    getWorkflowKey(appId || '', workflowId || '', version),
-    () => getWorkflowQueryFn(workflowId!, version),
+    getWorkflowKey(appId || '', workflowId || '', version, namespace),
+    () => getWorkflowQueryFn(workflowId!, version, namespace),
     !!appId && !!workflowId
   );
 };
@@ -63,21 +68,26 @@ export const useGetWorkflows = (
 
 export const useGetWorkflowVersions = (
   appId: string | undefined,
-  workflowId: string | undefined
+  workflowId: string | undefined,
+  namespace?: string
 ): UseQueryResult<EntityVersion[], Error> => {
   return useQueryInit(
-    getWorkflowVersionsKey(appId || '', workflowId || ''),
-    () => getWorkflowVersionsQueryFn(workflowId!),
+    getWorkflowVersionsKey(appId || '', workflowId || '', namespace),
+    () => getWorkflowVersionsQueryFn(workflowId!, namespace),
     !!appId && !!workflowId
   );
 };
 
 // Writes
 
-export const usePromoteWorkflowVersion = (appId: string | undefined, workflowId: string | undefined) =>
+export const usePromoteWorkflowVersion = (
+  appId: string | undefined,
+  workflowId: string | undefined,
+  namespace?: string
+) =>
   useResourceMutation({
     mutationFn: ({ workflowId, version }: { workflowId: string; version: number }) =>
-      floConsoleService.workflowService.promoteWorkflowVersion(workflowId, version),
+      floConsoleService.in(namespace).workflowService.promoteWorkflowVersion(workflowId, version),
     successMessage: 'Version promoted successfully',
     errorMessage: 'Failed to promote version',
     invalidate: () =>
@@ -86,10 +96,14 @@ export const usePromoteWorkflowVersion = (appId: string | undefined, workflowId:
         : [],
   });
 
-export const useDeleteWorkflowVersion = (appId: string | undefined, workflowId: string | undefined) =>
+export const useDeleteWorkflowVersion = (
+  appId: string | undefined,
+  workflowId: string | undefined,
+  namespace?: string
+) =>
   useResourceMutation({
     mutationFn: ({ workflowId, version }: { workflowId: string; version: number }) =>
-      floConsoleService.workflowService.deleteWorkflowVersion(workflowId, version),
+      floConsoleService.in(namespace).workflowService.deleteWorkflowVersion(workflowId, version),
     successMessage: 'Version deleted successfully',
     errorMessage: 'Failed to delete version',
     invalidate: () =>
@@ -119,12 +133,17 @@ export const useUpdateWorkflow = (appId: string | undefined) =>
       yamlContent,
       version,
       createNewVersion = false,
+      namespace,
     }: {
       workflowId: string;
       yamlContent: string;
       version?: number;
       createNewVersion?: boolean;
-    }) => floConsoleService.workflowService.updateWorkflow(workflowId, yamlContent, version, createNewVersion),
+      namespace?: string;
+    }) =>
+      floConsoleService
+        .in(namespace)
+        .workflowService.updateWorkflow(workflowId, yamlContent, version, createNewVersion),
     successMessage: (_, { createNewVersion }) => savedVersionMessage('Workflow', createNewVersion),
     errorMessage: 'Failed to update workflow',
     invalidate: ({ workflowId }) =>
@@ -135,7 +154,8 @@ export const useUpdateWorkflow = (appId: string | undefined) =>
 
 export const useDeleteWorkflow = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (workflowId: string) => floConsoleService.workflowService.deleteWorkflow(workflowId),
+    mutationFn: ({ workflowId, namespace }: { workflowId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).workflowService.deleteWorkflow(workflowId),
     successMessage: 'Workflow deleted successfully',
     errorMessage: 'Failed to delete workflow',
     invalidate: () => [appId && getWorkflowsKey(appId)],

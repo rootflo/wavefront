@@ -7,6 +7,8 @@ import { Label } from '@wavefront/ui/label';
 import { Button } from '@wavefront/ui/button';
 import { useParams } from 'react-router';
 import { useGetLLMConfigs, useGetWorkflows, useGetTools } from '@app/hooks';
+import { useItemNamespace } from '@app/hooks/use-namespace';
+import { onePerId } from '@app/lib/namespace';
 import { AgentProperties } from './propertyPanel/AgentProperties';
 import { EntryAgentStatus } from './propertyPanel/EntryAgentStatus';
 import { FunctionProperties } from './propertyPanel/FunctionProperties';
@@ -49,8 +51,12 @@ export const PropertyPanel = ({
   onDeleteNode,
 }: PropertyPanelProps) => {
   const { app: appId } = useParams<{ app: string }>();
-  const { data: rootfloConfigs = [] } = useGetLLMConfigs(appId || '');
-  const { data: workflows = [] } = useGetWorkflows(appId || '');
+  const namespace = useItemNamespace();
+  const { data: allConfigs = [] } = useGetLLMConfigs(appId || '');
+  const { data: allWorkflows = [] } = useGetWorkflows(appId || '');
+  // One choice per id: a copy in another namespace has the same one
+  const rootfloConfigs = onePerId(allConfigs, namespace);
+  const workflows = onePerId(allWorkflows, namespace);
   const { data: tools = [] } = useGetTools(appId || '');
 
   const selectedId = selectedNode?.id ?? '';

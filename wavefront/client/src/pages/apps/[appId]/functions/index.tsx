@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -23,7 +24,7 @@ import { useNavigate, useParams } from 'react-router';
 import CreateFunctionDialog from './CreateFunctionDialog';
 import { parseUploadedFunction } from './function-utils';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const formatCreatedAt = (value?: string) => {
@@ -35,11 +36,14 @@ const formatCreatedAt = (value?: string) => {
 
 const FunctionsManagement: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
+  const { inNamespace, showsAll } = useNamespace();
   const navigate = useNavigate();
   const [view, setView] = useListView('functions');
   const queryClient = useQueryClient();
   const deleteMessageProcessor = useDeleteMessageProcessor(appId);
-  const deletion = useDeleteConfirm<MessageProcessorListItem>((item) => deleteMessageProcessor.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<MessageProcessorListItem>((item) =>
+    deleteMessageProcessor.mutateAsync({ processorId: item.id, namespace: item.namespace })
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
@@ -60,12 +64,12 @@ const FunctionsManagement: React.FC = () => {
     return [...filtered].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }, [processors, searchTerm]);
 
-  const handleCreateProcessor = () => {
+  const handleCreateProcessor = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
-  const handleProcessorClick = (processorId: string) => {
-    navigate(`/apps/${appId}/functions/${processorId}`);
+  const handleProcessorClick = (processor: MessageProcessorListItem) => {
+    navigate(itemPath(`/apps/${appId}/functions/${processor.id}`, processor.namespace));
   };
 
   const handleCopyId = async (id: string) => {
@@ -78,7 +82,8 @@ const FunctionsManagement: React.FC = () => {
   };
 
   const fetchFunctionYaml = async (processor: MessageProcessorListItem) => {
-    const response = await floConsoleService.messageProcessorService.getMessageProcessor(processor.id);
+    const service = floConsoleService.in(processor.namespace).messageProcessorService;
+    const response = await service.getMessageProcessor(processor.id);
     const data = response.data?.data?.processor;
     if (!data?.yaml_content) return null;
     return {
@@ -88,7 +93,7 @@ const FunctionsManagement: React.FC = () => {
   };
 
   const handleFunctionDownload = async (processor: MessageProcessorListItem) => {
-    setDownloadingId(processor.id);
+    setDownloadingId(rowKey(processor));
     try {
       const file = await fetchFunctionYaml(processor);
       if (!file) {
@@ -174,7 +179,7 @@ const FunctionsManagement: React.FC = () => {
             onClick: () => setBulkDownloadOpen(true),
             disabled: processors.length === 0,
           },
-          { label: 'Upload', icon: Upload, onClick: () => setBulkUploadOpen(true) },
+          { label: 'Upload', icon: Upload, onClick: inNamespace(() => setBulkUploadOpen(true)) },
         ]}
         primary={{ label: 'Create function', onClick: handleCreateProcessor }}
       />
@@ -199,22 +204,23 @@ const FunctionsManagement: React.FC = () => {
             <>
               {filteredProcessors.map((processor) => (
                 <ResourceCard
-                  key={processor.id}
+                  key={rowKey(processor)}
                   icon={Braces}
                   title={processor.name}
                   description={processor.description || undefined}
+                  namespace={processor.namespace}
                   metadata={[
                     { label: 'Id', value: processor.id, isMono: true, isCopyable: true },
                     { label: 'Created', value: formatCreatedAt(processor.created_at) },
                   ]}
-                  onClick={() => handleProcessorClick(processor.id)}
+                  onClick={() => handleProcessorClick(processor)}
                   onDeleteClick={() => deletion.ask(processor)}
                   deleteTitle="Delete function"
                   extraActions={[
                     {
                       label: 'Download',
                       icon: Download,
-                      disabled: downloadingId === processor.id,
+                      disabled: downloadingId === rowKey(processor),
                       onClick: () => void handleFunctionDownload(processor),
                     },
                   ]}
@@ -227,6 +233,7 @@ const FunctionsManagement: React.FC = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>ID</TableHead>
                   <TableHead>Description</TableHead>
                   <TableHead>Created</TableHead>
@@ -236,13 +243,14 @@ const FunctionsManagement: React.FC = () => {
               <TableBody>
                 {filteredProcessors.map((processor) => (
                   <TableRow
-                    key={processor.id}
+                    key={rowKey(processor)}
                     className="cursor-pointer"
-                    onClick={() => handleProcessorClick(processor.id)}
+                    onClick={() => handleProcessorClick(processor)}
                   >
                     <TableCell className="max-w-[220px] truncate font-medium" title={processor.name}>
                       {processor.name}
                     </TableCell>
+                    {showsAll && <TableCell>{processor.namespace}</TableCell>}
                     <TableCell className="max-w-[240px]" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
                         <span className="truncate font-mono text-xs" title={processor.id}>
@@ -268,7 +276,7 @@ const FunctionsManagement: React.FC = () => {
                           variant="ghost"
                           size="sm"
                           title="Download"
-                          loading={downloadingId === processor.id}
+                          loading={downloadingId === rowKey(processor)}
                           onClick={() => void handleFunctionDownload(processor)}
                         >
                           <Download className="h-4 w-4" />
@@ -301,7 +309,7 @@ const FunctionsManagement: React.FC = () => {
         description="Select functions to download. Each file is named after the function."
         emptyLabel="No functions available"
         items={processors}
-        getItemId={(processor) => processor.id}
+        getItemId={rowKey}
         getItemLabel={(processor) => getYamlFilename(processor.name)}
         onDownload={handleFunctionDownloadMany}
       />

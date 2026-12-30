@@ -11,6 +11,7 @@ import { useDeleteAgent, useGetAgents, useGetNamespaces } from '@app/hooks';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { formatAppName } from '@app/utils/string-formatting';
 import { useDashboardStore, useNotifyStore } from '@app/store';
+import { itemPath, rowKey } from '@app/lib/namespace';
 import { AgentListItem } from '@app/types/agent';
 import dayjs from 'dayjs';
 import { Copy, Trash2 } from 'lucide-react';
@@ -18,7 +19,7 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import CreateAgentDialog from './CreateAgentDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const AgentManagement: React.FC = () => {
@@ -31,8 +32,11 @@ const AgentManagement: React.FC = () => {
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
   const { selectedApp } = useDashboardStore();
+  const { enforced } = useNamespace();
   const deleteAgentMutation = useDeleteAgent(appId);
-  const deletion = useDeleteConfirm<AgentListItem>((item) => deleteAgentMutation.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<AgentListItem>((item) =>
+    deleteAgentMutation.mutateAsync({ agentId: item.id, namespace: item.namespace })
+  );
 
   // Get the namespace value for the query (undefined if 'all' or empty)
   const namespaceForQuery = namespace === 'all' || !namespace ? undefined : namespace;
@@ -46,8 +50,8 @@ const AgentManagement: React.FC = () => {
     setCreateDialogOpen(true);
   };
 
-  const handleAgentClick = (agentId: string) => {
-    navigate(`/apps/${appId}/agents/${agentId}`);
+  const handleAgentClick = (agent: AgentListItem) => {
+    navigate(itemPath(`/apps/${appId}/agents/${agent.id}`, agent.namespace));
   };
 
   const handleCopyId = async (id: string) => {
@@ -72,16 +76,18 @@ const AgentManagement: React.FC = () => {
         subtitle={<>Manage AI agents for {selectedApp?.app_name}</>}
         search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search agents' }}
         filters={
-          <FilterSelect
-            label="Namespace"
-            value={namespace}
-            onValueChange={handleNamespaceChange}
-            allValue="all"
-            options={[
-              { value: 'all', label: 'All namespaces' },
-              ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
-            ]}
-          />
+          enforced ? undefined : (
+            <FilterSelect
+              label="Namespace"
+              value={namespace}
+              onValueChange={handleNamespaceChange}
+              allValue="all"
+              options={[
+                { value: 'all', label: 'All namespaces' },
+                ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
+              ]}
+            />
+          )
         }
         extras={<ListViewToggle view={view} onChange={setView} />}
         primary={{ label: 'Create agent', onClick: handleCreateAgent }}
@@ -106,7 +112,7 @@ const AgentManagement: React.FC = () => {
           view={view}
           cards={filteredAgents.map((agent) => (
             <AgentCard
-              key={agent.id}
+              key={rowKey(agent)}
               agent={agent}
               onClick={handleAgentClick}
               onDeleteClick={(e, item) => deletion.ask(item, e)}
@@ -126,7 +132,7 @@ const AgentManagement: React.FC = () => {
               </TableHeader>
               <TableBody>
                 {filteredAgents.map((agent) => (
-                  <TableRow key={agent.id} className="cursor-pointer" onClick={() => handleAgentClick(agent.id)}>
+                  <TableRow key={rowKey(agent)} className="cursor-pointer" onClick={() => handleAgentClick(agent)}>
                     <TableCell className="max-w-[220px] truncate font-medium" title={agent.name}>
                       {formatAppName(agent.name)}
                     </TableCell>

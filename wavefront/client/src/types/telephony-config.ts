@@ -61,6 +61,7 @@ export interface SipConfig {
 // Main telephony configuration interface
 export interface TelephonyConfig {
   id: string;
+  namespace?: string;
   display_name: string;
   description?: string | null;
   provider: TelephonyProvider;

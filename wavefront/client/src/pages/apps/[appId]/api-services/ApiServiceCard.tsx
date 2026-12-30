@@ -5,7 +5,7 @@ import ResourceCard, { ResourceCardMetadata } from '@app/components/ResourceCard
 
 interface ApiServiceCardProps {
   service: ApiServiceItem;
-  onClick: (serviceId: string) => void;
+  onClick: (service: ApiServiceItem) => void;
   onDeleteClick: (e: React.MouseEvent, service: ApiServiceItem) => void;
 }
 
@@ -31,8 +31,9 @@ const ApiServiceCard: React.FC<ApiServiceCardProps> = ({ service, onClick, onDel
       icon={Plug}
       title={service.name || service.service_id}
       description={service.description}
+      namespace={service.namespace}
       metadata={metadata}
-      onClick={() => onClick(service.service_id)}
+      onClick={() => onClick(service)}
       onDeleteClick={(e) => onDeleteClick(e, service)}
       deleteTitle="Delete service"
     />

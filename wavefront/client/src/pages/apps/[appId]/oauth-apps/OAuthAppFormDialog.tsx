@@ -103,10 +103,8 @@ const OAuthAppFormDialog: React.FC<OAuthAppFormDialogProps> = ({ isOpen, onOpenC
 
     const close = () => onOpenChange(false);
     if (isEdit && oauthApp) {
-      updateOAuthApp.mutate(
-        { oauthAppId: oauthApp.id, data: { name: name.trim(), description: description.trim() || null, config } },
-        { onSuccess: close }
-      );
+      const data = { name: name.trim(), description: description.trim() || null, config };
+      updateOAuthApp.mutate({ oauthAppId: oauthApp.id, data, namespace: oauthApp.namespace }, { onSuccess: close });
     } else {
       createOAuthApp.mutate(
         { name: name.trim(), provider, description: description.trim() || null, config },

@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import { Button } from '@wavefront/ui/button';
 import { Skeleton } from '@wavefront/ui/skeleton';
@@ -89,13 +90,15 @@ const DatasourceInfo: React.FC<DatasourceInfoProps> = ({
   onCopyId,
 }) => {
   const { app: appId } = useParams<{ app: string }>();
-  const tablesQuery = useGetDatasourceResources(appId, datasource.id, !isFileStorage);
+  const namespace = useItemNamespace();
+  const tablesQuery = useGetDatasourceResources(appId, datasource.id, !isFileStorage, namespace);
 
   const lastActivityQuery = useQuery({
-    queryKey: ['datasource-last-activity', datasource.id],
-    queryFn: async () =>
-      (await floConsoleService.datasourcesService.listDatasourceAuditLogs({ datasource_id: datasource.id, limit: 1 }))
-        .data?.data ?? null,
+    queryKey: ['datasource-last-activity', appId, datasource.id, namespace],
+    queryFn: async () => {
+      const service = floConsoleService.in(namespace).datasourcesService;
+      return (await service.listDatasourceAuditLogs({ datasource_id: datasource.id, limit: 1 })).data?.data ?? null;
+    },
     retry: false,
   });
   const activityForbidden = (lastActivityQuery.error as AxiosError | null)?.response?.status === 403;

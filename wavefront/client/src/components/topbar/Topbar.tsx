@@ -1,5 +1,6 @@
 import { RootfloIcon } from '@app/assets/icons';
 import ThemeToggle from '@app/components/ThemeToggle';
+import NamespaceSwitcher from '@app/components/topbar/NamespaceSwitcher';
 import SelectAppDialog from '@app/components/topbar/SelectAppDialog';
 import {
   DropdownMenu,
@@ -12,7 +13,7 @@ import {
 import { isLiveStatus } from '@app/lib/app-status';
 import { formatAppName } from '@app/utils/string-formatting';
 import { IUser } from '@app/types/user';
-import { useAuthStore } from '@app/store';
+import { useAuthStore, useNamespaceStore } from '@app/store';
 import { useDashboardStore } from '@app/store/dashboard-store';
 import { useThemeStore } from '@app/store/theme-store';
 import { App } from '@app/types/app';
@@ -21,6 +22,7 @@ import { useExtensionNavItems } from '@app/extensions';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { getRouteAppId } from '@app/lib/current-app';
+import { cn } from '@app/lib/utils';
 
 const Topbar = ({ user, apps = [] }: { user: IUser; apps: App[] }) => {
   const { selectedApp, setSelectedApp, setMobileNavOpen } = useDashboardStore();
@@ -36,6 +38,9 @@ const Topbar = ({ user, apps = [] }: { user: IUser; apps: App[] }) => {
   // The workspace menu only exists inside an app's pages (/apps/:appId/<section>).
   const pathParts = location.pathname.split('/');
   const hasWorkspaceMenu = pathParts[1] === 'apps' && Boolean(pathParts[3]) && pathParts[2] !== 'edit';
+
+  const appId = getRouteAppId(location.pathname);
+  const hasNamespaceSwitcher = useNamespaceStore((state) => Boolean(state.apps[appId ?? '']?.enforced));
 
   const handleLogout = () => {
     navigate('/logout');
@@ -58,9 +63,8 @@ const Topbar = ({ user, apps = [] }: { user: IUser; apps: App[] }) => {
   };
 
   useEffect(() => {
-    const appId = getRouteAppId(location.pathname);
     setSelectedApp(apps.find((app) => app.id === appId) || null);
-  }, [apps, location.pathname, setSelectedApp]);
+  }, [apps, appId, setSelectedApp]);
 
   return (
     <header className="relative z-20 h-14 shrink-0">
@@ -75,7 +79,14 @@ const Topbar = ({ user, apps = [] }: { user: IUser; apps: App[] }) => {
             <Menu className="h-5 w-5" />
           </button>
         ) : null}
-        <a className="flex shrink-0 cursor-pointer items-center px-3 sm:px-4 md:w-[208px]" onClick={handleNavIconClick}>
+        <a
+          className={cn(
+            'flex shrink-0 cursor-pointer items-center px-3 sm:px-4 md:w-[208px]',
+            // A phone has no room for both.
+            hasWorkspaceMenu && hasNamespaceSwitcher && 'hidden sm:flex'
+          )}
+          onClick={handleNavIconClick}
+        >
           <span className="relative inline-flex shrink-0 items-end gap-1.5">
             <img
               src="/wavefront.png"
@@ -119,6 +130,8 @@ const Topbar = ({ user, apps = [] }: { user: IUser; apps: App[] }) => {
                   selectedAppId={selectedApp?.id}
                   onSelect={handleSelectApp}
                 />
+
+                <NamespaceSwitcher appId={appId} />
               </>
             ) : null}
           </div>

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Database,
   KeyRound,
+  Layers,
   LockKeyhole,
   Mail,
   MessageSquareText,
@@ -117,6 +118,13 @@ const navItems: NavItem[] = [
     description: 'Configure AI safety policies for your application',
   },
   {
+    id: 'namespaces',
+    name: 'Namespaces',
+    icon: Layers,
+    link: `/apps/:appId/namespaces`,
+    description: 'Keep the things of different teams or use cases apart',
+  },
+  {
     id: 'knowledge-bases',
     name: 'Knowledge Bases',
     icon: BookOpen,
@@ -172,7 +180,7 @@ const NAV_GROUPS: { title: string; ids: string[] }[] = [
   { title: 'Data', ids: ['datasources', 'knowledge-bases', 'configurations', 'api-services'] },
   { title: 'Connect', ids: ['model-hub', 'email-connections', 'oauth-apps', 'authenticators', 'secrets'] },
   { title: 'AI Governance', ids: ['guardrails'] },
-  { title: 'Others', ids: ['scheduled-jobs', 'settings'] },
+  { title: 'Others', ids: ['scheduled-jobs', 'namespaces', 'settings'] },
 ];
 // Sizes of the sidebar pieces in px, used to work out how many groups fit without measuring the DOM.
 const NAV_ITEM_HEIGHT = 34;

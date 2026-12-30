@@ -6,7 +6,7 @@ import ResourceCard, { ResourceCardMetadata } from '@app/components/ResourceCard
 
 interface DatasourceCardProps {
   datasource: Datasource;
-  onClick: (datasourceId: string) => void;
+  onClick: (datasource: Datasource) => void;
   onDeleteClick: (e: React.MouseEvent, datasource: Datasource) => void;
 }
 
@@ -77,8 +77,9 @@ const DatasourceCard: React.FC<DatasourceCardProps> = ({ datasource, onClick, on
       icon={Database}
       title={datasource.name}
       description={datasource.description || 'No description available'}
+      namespace={datasource.namespace}
       metadata={metadata}
-      onClick={() => onClick(datasource.id)}
+      onClick={() => onClick(datasource)}
       onDeleteClick={(e) => onDeleteClick(e, datasource)}
       deleteTitle="Delete datasource"
     />

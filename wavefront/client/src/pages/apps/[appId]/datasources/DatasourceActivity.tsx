@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import { FilterSelect } from '@app/components/ListHeader';
 import { ResourceListSkeleton } from '@app/components/ResourceList';
@@ -12,6 +13,7 @@ import { AxiosError } from 'axios';
 import dayjs from 'dayjs';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import React, { useState } from 'react';
+import { useParams } from 'react-router';
 
 const PAGE_SIZE = 25;
 const ALL_OPERATIONS = 'all';
@@ -57,6 +59,8 @@ const DatasourceActivity: React.FC<DatasourceActivityProps> = ({ datasourceId, t
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [offset, setOffset] = useState(0);
+  const { app: appId } = useParams<{ app: string }>();
+  const namespace = useItemNamespace();
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const filters = {
@@ -70,9 +74,9 @@ const DatasourceActivity: React.FC<DatasourceActivityProps> = ({ datasourceId, t
   };
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['datasource-audit-logs', filters, offset],
+    queryKey: ['datasource-audit-logs', appId, filters, offset, namespace],
     queryFn: async () => {
-      const response = await floConsoleService.datasourcesService.listDatasourceAuditLogs({
+      const response = await floConsoleService.in(namespace).datasourcesService.listDatasourceAuditLogs({
         ...filters,
         offset,
         limit: PAGE_SIZE,

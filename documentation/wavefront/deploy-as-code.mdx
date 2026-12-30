@@ -28,14 +28,15 @@ Every step is **idempotent**: matched by name, created if missing, updated if pr
 
 | Step | Matched by | Create | Update |
 |---|---|---|---|
+| Namespace | name | `POST /v1/namespaces` | none needed |
 | Configurations | namespace + key | `POST /v1/configurations` | **Don't overwrite** existing documents (people may have edited them); add only new settings |
 | Dynamic queries | `id` in the file | `PUT /v1/<datasource-id>/dynamic-queries` | same `PUT` |
-| Functions | name | `POST /v1/message-processors` | `PUT /v1/message-processors/<id>` (in place: functions are not versioned) |
+| Functions | namespace + name | `POST /v1/message-processors` | `PUT /v1/message-processors/<id>` (in place: functions are not versioned) |
 | Agents | namespace + name | `POST /v1/agent-management/agents/<name>?namespace=` | `PUT …/<id>?create_new_version=true`, then promote |
 | Workflows | namespace + name | `POST /v1/workflow-management/workflows/<name>?namespace=` | `PUT …/<id>?create_new_version=true`, then `PATCH …/<id>/current-version?version=<new>` |
 | Chatbots | namespace + name | `POST /v1/chatbots` | `PATCH /v1/chatbots/<id>` |
 
-Order matters: configurations, queries and functions first, because workflows refer to them; agents before the workflows that reference them; chatbots last.
+Order matters: the namespace before everything that lives in it; then configurations, queries and functions, because workflows refer to them; agents before the workflows that reference them; chatbots last.
 
 <Warning>
 A new workflow or agent version is **not used until it is promoted**. A deploy script that saves new versions without promoting them deploys nothing.
@@ -48,6 +49,8 @@ A new workflow or agent version is **not used until it is promoted**. A deploy s
 
     WF_APP=https://your-app.example.com WF_EMAIL=… WF_PASSWORD=… \
     WF_DATASOURCE=<datasource-id> WF_NAMESPACE=orders python3 deploy.py
+
+If the datasource is in another namespace, name that in WF_DATASOURCE_NAMESPACE.
 """
 import json, os, re, sys, urllib.request, urllib.error
 from pathlib import Path
@@ -58,15 +61,17 @@ HERE = Path(__file__).parent
 BASE = os.environ['WF_APP'].rstrip('/') + '/floware'
 NS = os.environ['WF_NAMESPACE']
 DATASOURCE = os.environ['WF_DATASOURCE']
+DATASOURCE_NS = os.environ.get('WF_DATASOURCE_NAMESPACE', NS)
 
 
-def call(method, path, token=None, body=None, content_type='application/json'):
+def call(method, path, token=None, body=None, content_type='application/json', namespace=NS):
     data = None if body is None else (body.encode() if isinstance(body, str) else json.dumps(body).encode())
     req = urllib.request.Request(BASE + path, data=data, method=method)
     if data is not None:
         req.add_header('Content-Type', content_type)
     if token:
         req.add_header('Authorization', f'Bearer {token}')
+        req.add_header('X-Flo-Namespace', namespace)  # '*' for the whole app
     try:
         with urllib.request.urlopen(req, timeout=120) as res:
             return json.loads(res.read() or b'{}')
@@ -86,6 +91,13 @@ def with_new_settings(stored, defaults):
     return {**defaults, **{k: with_new_settings(v, defaults.get(k)) for k, v in stored.items()}}
 
 
+def ensure_namespace(token):
+    existing = {n['name'] for n in call('GET', '/v1/namespaces', token, namespace='*')['data']['data']['namespaces']}
+    if NS not in existing:
+        call('POST', '/v1/namespaces', token, {'name': NS}, namespace='*')
+        print('namespace', NS)
+
+
 def deploy_configs(token):
     existing = {c['key'] for c in call('GET', f'/v1/configurations?namespace={NS}', token)['data']['configurations']}
     for path in sorted((HERE / 'configs').glob('*.json')):
@@ -103,12 +115,14 @@ def deploy_configs(token):
 
 def deploy_queries(token):
     for path in sorted((HERE / 'queries').glob('*.yaml')):
-        call('PUT', f'/v1/{DATASOURCE}/dynamic-queries', token, {'dynamic_query': path.read_text()})
+        call('PUT', f'/v1/{DATASOURCE}/dynamic-queries', token, {'dynamic_query': path.read_text()}, namespace=DATASOURCE_NS)
         print('query   ', path.stem)
 
 
 def deploy_functions(token):
-    existing = {p['name']: p['id'] for p in call('GET', '/v1/message-processors', token)['data']['processors']}
+    processors = call('GET', '/v1/message-processors', token)['data']['processors']
+    # Up to 1.1.20 functions have no namespace.
+    existing = {p['name']: p['id'] for p in processors if p.get('namespace', NS) == NS}
     ids = {}
     for path in sorted((HERE / 'functions').glob('*.yaml')):
         name, content = path.stem, path.read_text()
@@ -147,19 +161,21 @@ def resolve(text, function_ids):
 
 
 def deploy_chatbots(token):
-    existing = {(c['namespace'], c['name']): c['id'] for c in call('GET', '/v1/chatbots', token)['data']['chatbots']}
+    chatbots = call('GET', '/v1/chatbots', token)['data']['chatbots']
+    existing = {c['name']: c['id'] for c in chatbots if c['namespace'] == NS}
     for path in sorted((HERE / 'chatbots').glob('*.yaml')):
         spec = yaml.safe_load(path.read_text())
-        key = (spec.get('namespace', 'default'), spec['name'])
-        if key in existing:
-            call('PATCH', f'/v1/chatbots/{existing[key]}', token, {k: v for k, v in spec.items() if k != 'namespace'})
+        spec.pop('namespace', None)  # everything goes to WF_NAMESPACE
+        if spec['name'] in existing:
+            call('PATCH', f"/v1/chatbots/{existing[spec['name']]}", token, spec)
         else:
-            call('POST', '/v1/chatbots', token, spec)
+            call('POST', '/v1/chatbots', token, {'namespace': NS, **spec})
         print('chatbot ', spec['name'])
 
 
 if __name__ == '__main__':
     token = login()
+    ensure_namespace(token)
     deploy_configs(token)
     deploy_queries(token)
     function_ids = deploy_functions(token)
@@ -172,10 +188,21 @@ if __name__ == '__main__':
     deploy_chatbots(token)
 ```
 
+The script puts everything in `WF_NAMESPACE`, whether or not the deployment enforces [namespaces](/wavefront/namespaces).
+
+- **Move what earlier deploys made.** Up to 1.1.20 functions had no namespace, so they are in `default`, and so are chatbots whose file named none. The script does not change those: it makes new ones in its own namespace. [Move](/wavefront/namespaces#moving-things) the old ones there first, and they keep their ids.
+- **Say where the datasource is.** If it is not in `WF_NAMESPACE`, set `WF_DATASOURCE_NAMESPACE`, which is `default` for one from before namespaces. Otherwise saving a query answers `404`. A copy and its original have the same id, so this also decides which of them gets the queries.
+- **After a rename,** put the new name in `WF_NAMESPACE`.
+
+Where namespaces are enforced, or before you turn that on:
+
+- **Name the namespace in your application too.** Its requests need [the header](/wavefront/namespaces#working-in-one-namespace), or they are for `default` and find nothing of what the script made.
+- **Give the namespace what it uses.** Models and the datasource have to be in it: move them, or [copy](/wavefront/namespaces#copying-things) what others need too.
+
 ## Good practice
 
 - **A dedicated deploy user.** Signing in ends a user's other sessions; never deploy with a person's account. Keep its credentials in your CI secrets, never in the repository.
-- **One namespace per product area**, so a deploy only touches what it owns.
+- **One namespace per product area**, so a deploy only touches what it owns. Create it explicitly, as the script does. Agents, workflows and chatbots create a missing namespace on first use, but not where namespaces are enforced.
 - **Deploy to staging first,** run a test case end to end, then deploy the same commit to production.
 - **Roll back** by promoting the previous workflow version (`PATCH …/current-version?version=<previous>`), or by deploying the previous commit. Functions have no versions, so redeploy the previous commit for those.
 - **Keep test cases in git** next to the workflow (sample inputs and the expected outcome), and run them after each deploy.

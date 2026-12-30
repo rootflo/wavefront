@@ -20,8 +20,11 @@ const getMessageProcessorsQueryFn = async (): Promise<MessageProcessorListItem[]
   return [];
 };
 
-const getMessageProcessorQueryFn = async (processorId: string): Promise<MessageProcessor | null> => {
-  const response = await floConsoleService.messageProcessorService.getMessageProcessor(processorId);
+const getMessageProcessorQueryFn = async (
+  processorId: string,
+  namespace?: string
+): Promise<MessageProcessor | null> => {
+  const response = await floConsoleService.in(namespace).messageProcessorService.getMessageProcessor(processorId);
   if (response.data?.data?.processor) {
     return response.data.data.processor;
   }
@@ -36,11 +39,12 @@ export const useGetMessageProcessors = (
 
 export const useGetMessageProcessor = (
   appId: string | undefined,
-  processorId: string | undefined
+  processorId: string | undefined,
+  namespace?: string
 ): UseQueryResult<MessageProcessor | null, Error> => {
   return useQueryInit(
-    getMessageProcessorKey(appId || '', processorId || ''),
-    () => getMessageProcessorQueryFn(processorId!),
+    getMessageProcessorKey(appId || '', processorId || '', namespace),
+    () => getMessageProcessorQueryFn(processorId!, namespace),
     !!appId && !!processorId
   );
 };
@@ -60,8 +64,15 @@ export const useCreateMessageProcessor = (appId: string | undefined) =>
 
 export const useUpdateMessageProcessor = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ processorId, data }: { processorId: string; data: UpdateMessageProcessorRequest }) =>
-      floConsoleService.messageProcessorService.updateMessageProcessor(processorId, data),
+    mutationFn: ({
+      processorId,
+      data,
+      namespace,
+    }: {
+      processorId: string;
+      data: UpdateMessageProcessorRequest;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).messageProcessorService.updateMessageProcessor(processorId, data),
     successMessage: 'Function updated successfully',
     errorMessage: 'Failed to update function',
     invalidate: ({ processorId }) =>
@@ -70,7 +81,8 @@ export const useUpdateMessageProcessor = (appId: string | undefined) =>
 
 export const useDeleteMessageProcessor = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (processorId: string) => floConsoleService.messageProcessorService.deleteMessageProcessor(processorId),
+    mutationFn: ({ processorId, namespace }: { processorId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).messageProcessorService.deleteMessageProcessor(processorId),
     successMessage: 'Function deleted successfully',
     errorMessage: 'Failed to delete function',
     invalidate: () => [appId && getMessageProcessorsKey(appId)],

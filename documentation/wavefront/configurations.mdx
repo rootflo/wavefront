@@ -50,7 +50,8 @@ Wavefront stores the document as-is and never interprets it. Its shape is up to 
 | Replace | `PUT /floware/v1/configurations/<namespace>/<key>` |
 | Delete | `DELETE /floware/v1/configurations/<namespace>/<key>` |
 
-- The namespace must exist; keys may contain letters, digits, `-` and `_`.
+- The namespace must exist. An admin creates one with `POST /floware/v1/namespaces` and a body like `{"name": "claims", "description": "Claim approvals"}`.
+- Keys may contain letters, digits, `-` and `_`.
 - `PUT` **replaces the whole document**. To change one value, read the document, change it, and write it back.
 - A document cannot be `null`.
 

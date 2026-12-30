@@ -1,3 +1,4 @@
+import { rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -12,14 +13,17 @@ import { Pencil, Trash2, PhoneCall } from 'lucide-react';
 import React, { useState } from 'react';
 import { useParams } from 'react-router';
 import TelephonyConfigFormDialog from './TelephonyConfigFormDialog';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const TelephonyConfigsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace, showsAll } = useNamespace();
   const [view, setView] = useListView('telephony-configs');
   const deleteConfig = useDeleteTelephonyConfig(app);
-  const deletion = useDeleteConfirm<TelephonyConfig>((item) => deleteConfig.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<TelephonyConfig>((item) =>
+    deleteConfig.mutateAsync({ configId: item.id, namespace: item.namespace })
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -33,9 +37,9 @@ const TelephonyConfigsPage: React.FC = () => {
     setEditItem(config);
   };
 
-  const handleCreateTelephonyConfig = () => {
+  const handleCreateTelephonyConfig = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
   const filteredConfigs = configs.filter((config) =>
     matchesSearch(searchQuery, config.display_name, config.description, config.provider, config.connection_type)
@@ -72,10 +76,11 @@ const TelephonyConfigsPage: React.FC = () => {
             <>
               {filteredConfigs.map((config) => (
                 <ResourceCard
-                  key={config.id}
+                  key={rowKey(config)}
                   icon={PhoneCall}
                   title={config.display_name}
                   description={config.description || undefined}
+                  namespace={config.namespace}
                   metadata={[
                     { label: 'Provider', value: config.provider },
                     { label: 'Connection type', value: config.connection_type },
@@ -93,6 +98,7 @@ const TelephonyConfigsPage: React.FC = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>Display Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>Provider</TableHead>
                   <TableHead>Connection Type</TableHead>
                   <TableHead>Description</TableHead>
@@ -102,8 +108,9 @@ const TelephonyConfigsPage: React.FC = () => {
               </TableHeader>
               <TableBody>
                 {filteredConfigs.map((config) => (
-                  <TableRow key={config.id}>
+                  <TableRow key={rowKey(config)}>
                     <TableCell className="font-medium">{config.display_name}</TableCell>
+                    {showsAll && <TableCell>{config.namespace}</TableCell>}
                     <TableCell>{config.provider}</TableCell>
                     <TableCell>{config.connection_type}</TableCell>
                     <TableCell className="max-w-md truncate">{config.description || '-'}</TableCell>

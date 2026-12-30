@@ -1,3 +1,4 @@
+import { onePerId, rowKey } from '@app/lib/namespace';
 import ListHeader, { FilterSelect } from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -18,7 +19,7 @@ import { useParams } from 'react-router';
 import ChatbotFormDialog from './ChatbotFormDialog';
 import { formatTemperature } from './schemas';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const ChatbotsPage: React.FC = () => {
@@ -26,9 +27,12 @@ const ChatbotsPage: React.FC = () => {
   const [view, setView] = useListView('chatbots');
   const setChatbotEnabled = useSetChatbotEnabled(app);
   const deleteChatbot = useDeleteChatbot(app);
-  const deletion = useDeleteConfirm<Chatbot>((item) => deleteChatbot.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<Chatbot>((item) =>
+    deleteChatbot.mutateAsync({ chatbotId: item.id, namespace: item.namespace })
+  );
   const { notifySuccess, notifyError } = useNotifyStore();
   const { selectedApp } = useDashboardStore();
+  const { enforced, picked } = useNamespace();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [namespace, setNamespace] = useState('all');
@@ -52,19 +56,21 @@ const ChatbotsPage: React.FC = () => {
     }
   };
 
-  const describeModel = (llmConfigId: string) => {
-    const config = llmConfigs.find((item) => item.id === llmConfigId);
+  const describeModel = ({ llm_config_id: llmConfigId, namespace }: Chatbot) => {
+    const config = onePerId(llmConfigs, namespace).find((item) => item.id === llmConfigId);
     // A chatbot can outlive its LLM config; show the id rather than nothing.
     return config ? config.display_name : `${llmConfigId.slice(0, 8)}… (unavailable)`;
   };
 
   const handleToggleEnabled = (chatbot: Chatbot, enabled: boolean) => {
-    setChatbotEnabled.mutate({ chatbotId: chatbot.id, enabled });
+    setChatbotEnabled.mutate({ chatbotId: chatbot.id, enabled, namespace: chatbot.namespace });
   };
 
   /** Disables just the row whose enabled switch is being saved. */
-  const isToggling = (chatbotId: string) =>
-    setChatbotEnabled.isPending && setChatbotEnabled.variables?.chatbotId === chatbotId;
+  const isToggling = (chatbot: Chatbot) =>
+    setChatbotEnabled.isPending &&
+    setChatbotEnabled.variables?.chatbotId === chatbot.id &&
+    setChatbotEnabled.variables?.namespace === chatbot.namespace;
 
   const filteredChatbots = chatbots.filter((chatbot) =>
     matchesSearch(searchQuery, chatbot.name, chatbot.namespace, chatbot.description)
@@ -85,16 +91,18 @@ const ChatbotsPage: React.FC = () => {
           subtitle={<>Manage chatbots for {selectedApp?.app_name}</>}
           search={{ value: searchQuery, onChange: setSearchQuery, placeholder: 'Search chatbots' }}
           filters={
-            <FilterSelect
-              label="Namespace"
-              value={namespace}
-              onValueChange={setNamespace}
-              allValue="all"
-              options={[
-                { value: 'all', label: 'All namespaces' },
-                ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
-              ]}
-            />
+            enforced ? undefined : (
+              <FilterSelect
+                label="Namespace"
+                value={namespace}
+                onValueChange={setNamespace}
+                allValue="all"
+                options={[
+                  { value: 'all', label: 'All namespaces' },
+                  ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
+                ]}
+              />
+            )
           }
           primary={{ label: 'Create chatbot', onClick: () => setCreateDialogOpen(true) }}
         />
@@ -119,14 +127,14 @@ const ChatbotsPage: React.FC = () => {
               <>
                 {filteredChatbots.map((chatbot) => (
                   <ResourceCard
-                    key={chatbot.id}
+                    key={rowKey(chatbot)}
                     icon={MessageSquare}
                     title={chatbot.name}
                     description={chatbot.description || undefined}
                     metadata={[
                       { label: 'Id', value: chatbot.id, isMono: true, isCopyable: true },
                       { label: 'Namespace', value: chatbot.namespace },
-                      { label: 'Model', value: describeModel(chatbot.llm_config_id) },
+                      { label: 'Model', value: describeModel(chatbot) },
                       { label: 'Temperature', value: `Temp ${formatTemperature(chatbot.config)}` },
                       {
                         label: 'Status',
@@ -144,7 +152,7 @@ const ChatbotsPage: React.FC = () => {
                       {
                         label: chatbot.enabled ? 'Disable' : 'Enable',
                         icon: Power,
-                        disabled: isToggling(chatbot.id),
+                        disabled: isToggling(chatbot),
                         onClick: () => handleToggleEnabled(chatbot, !chatbot.enabled),
                       },
                     ]}
@@ -169,7 +177,7 @@ const ChatbotsPage: React.FC = () => {
                 </TableHeader>
                 <TableBody>
                   {filteredChatbots.map((chatbot) => (
-                    <TableRow key={chatbot.id}>
+                    <TableRow key={rowKey(chatbot)}>
                       <TableCell className="font-medium">{chatbot.name}</TableCell>
                       <TableCell className="max-w-[260px]" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1">
@@ -191,7 +199,7 @@ const ChatbotsPage: React.FC = () => {
                       </TableCell>
                       <TableCell className="max-w-xs truncate">{chatbot.description || '-'}</TableCell>
                       <TableCell>
-                        <span className="frost-text-muted text-sm">{describeModel(chatbot.llm_config_id)}</span>
+                        <span className="frost-text-muted text-sm">{describeModel(chatbot)}</span>
                       </TableCell>
                       <TableCell>
                         <span className="frost-text-muted text-sm">{formatTemperature(chatbot.config)}</span>
@@ -199,7 +207,7 @@ const ChatbotsPage: React.FC = () => {
                       <TableCell onClick={(e) => e.stopPropagation()}>
                         <Switch
                           checked={chatbot.enabled}
-                          disabled={isToggling(chatbot.id)}
+                          disabled={isToggling(chatbot)}
                           onCheckedChange={(checked) => handleToggleEnabled(chatbot, checked)}
                         />
                       </TableCell>
@@ -234,7 +242,7 @@ const ChatbotsPage: React.FC = () => {
             onOpenChange={setCreateDialogOpen}
             appId={app}
             namespaces={namespaces}
-            defaultNamespace={namespaceForQuery || 'default'}
+            defaultNamespace={picked || namespaceForQuery || 'default'}
           />
         )}
 

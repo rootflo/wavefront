@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import { LLM_PROVIDERS_CONFIG } from '@app/config/llm-providers';
 import ListHeader, { FilterSelect } from '@app/components/ListHeader';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -11,14 +12,17 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import CreateModelDialog from './CreateModelDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const ModelHub: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const navigate = useNavigate();
   const deleteLLMConfig = useDeleteLLMConfig(appId);
-  const deletion = useDeleteConfirm<LLMInferenceConfig>((item) => deleteLLMConfig.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<LLMInferenceConfig>((item) =>
+    deleteLLMConfig.mutateAsync({ configId: item.id, namespace: item.namespace })
+  );
   const { selectedApp } = useDashboardStore();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -38,12 +42,12 @@ const ModelHub: React.FC = () => {
     .sort()
     .map((type) => ({ value: type, label: LLM_PROVIDERS_CONFIG[type]?.name ?? type }));
 
-  const handleCreateConfig = () => {
+  const handleCreateConfig = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
-  const handleConfigClick = (modelId: string) => {
-    navigate(`/apps/${appId}/model-hub/${modelId}`);
+  const handleConfigClick = (config: LLMInferenceConfig) => {
+    navigate(itemPath(`/apps/${appId}/model-hub/${config.id}`, config.namespace));
   };
 
   return (
@@ -88,7 +92,7 @@ const ModelHub: React.FC = () => {
           <>
             {filteredConfigs.map((config) => (
               <ModelCard
-                key={config.id}
+                key={rowKey(config)}
                 config={config}
                 onClick={handleConfigClick}
                 onDeleteClick={(e, item) => deletion.ask(item, e)}

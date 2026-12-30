@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import { DynamicQueryRunOptions } from '@app/types/datasource';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -43,17 +44,20 @@ const DatasourceDetail: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { notifySuccess, notifyError } = useNotifyStore();
+  // Of the datasource that was opened: a copy in another namespace has the same id
+  const namespace = useItemNamespace();
   const deleteDatasource = useDeleteDatasource(appId);
-  const saveDynamicQuery = useSaveDynamicQuery(appId, datasourceId);
-  const deleteDynamicQuery = useDeleteDynamicQuery(appId, datasourceId);
+  const saveDynamicQuery = useSaveDynamicQuery(appId, datasourceId, namespace);
+  const deleteDynamicQuery = useDeleteDynamicQuery(appId, datasourceId, namespace);
 
   // Use hooks for GET requests
-  const { data: datasource, isLoading: datasourceLoading } = useGetDatasource(appId, datasourceId);
+  const { data: datasource, isLoading: datasourceLoading } = useGetDatasource(appId, datasourceId, namespace);
   const isFileStorage = isFileStorageType(datasource?.type);
   // File storage datasources have no SQL surface, so skip the dynamic queries fetch.
   const { data: dynamicQueries = [], isLoading: dynamicQueriesLoading } = useGetAllDynamicQueries(
     appId,
-    datasource && !isFileStorage ? datasourceId : undefined
+    datasource && !isFileStorage ? datasourceId : undefined,
+    namespace
   );
 
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -68,7 +72,7 @@ const DatasourceDetail: React.FC = () => {
     return selectedQuery.split('.')[0];
   }, [selectedQuery]);
 
-  const { data: queryData } = useReadDynamicQuery(appId, datasourceId, queryId);
+  const { data: queryData } = useReadDynamicQuery(appId, datasourceId, queryId, namespace);
 
   const [queryCrud, setQueryCrud] = useState({
     view: false,
@@ -92,7 +96,7 @@ const DatasourceDetail: React.FC = () => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const [testingConnection, setTestingConnection] = useState(false);
-  const [lastTest, recordTest] = useConnectionTest(datasourceId);
+  const [lastTest, recordTest] = useConnectionTest(datasourceId, namespace);
 
   const [queryCreation, setQueryCreation] = useState<boolean>(false);
   const [queryContent, setQueryContent] = useState<string>('');
@@ -175,7 +179,8 @@ const DatasourceDetail: React.FC = () => {
     const failed: string[] = [];
     for (const file of files) {
       try {
-        const response = await floConsoleService.datasourcesService.createDynamicQuery(datasourceId, file.content);
+        const service = floConsoleService.in(namespace).datasourcesService;
+        const response = await service.createDynamicQuery(datasourceId, file.content);
         if (response.data.meta?.code === 1) {
           created += 1;
         } else {
@@ -187,7 +192,7 @@ const DatasourceDetail: React.FC = () => {
     }
 
     queryClient.invalidateQueries({
-      queryKey: getAllDynamicQueriesKey(appId || '', datasourceId),
+      queryKey: getAllDynamicQueriesKey(appId || '', datasourceId, namespace),
     });
 
     if (created > 0) {
@@ -199,7 +204,8 @@ const DatasourceDetail: React.FC = () => {
   const fetchDynamicQueryYaml = async (query: DynamicQuery) => {
     if (!datasourceId) return null;
     const queryId = query.file.split('.')[0];
-    const response = await floConsoleService.datasourcesService.readDynamicQuery(datasourceId, queryId);
+    const service = floConsoleService.in(namespace).datasourcesService;
+    const response = await service.readDynamicQuery(datasourceId, queryId);
     const data = response.data?.data;
     if (!data) return null;
     const yamlContent = buildDynamicQueryYaml(query.file, data.yaml_name || '', data.yaml_query || []);
@@ -212,12 +218,9 @@ const DatasourceDetail: React.FC = () => {
       setExecuting(true);
       if (!datasourceId || !selectedQuery) return;
       const selectedQueryId = selectedQuery.split('.')[0];
-      const response = await floConsoleService.datasourcesService.executeDynamicQuery(
-        datasourceId,
-        selectedQueryId,
-        params,
-        options
-      );
+      const response = await floConsoleService
+        .in(namespace)
+        .datasourcesService.executeDynamicQuery(datasourceId, selectedQueryId, params, options);
       const responseCode = response?.data.meta?.code;
       if (responseCode === 1) {
         notifySuccess('Dynamic query executed successfully');
@@ -236,12 +239,9 @@ const DatasourceDetail: React.FC = () => {
     if (!datasourceId || !selectedQuery) return;
     setExporting(true);
     try {
-      const response = await floConsoleService.datasourcesService.exportDynamicQuery(
-        datasourceId,
-        selectedQuery.split('.')[0],
-        params,
-        options
-      );
+      const response = await floConsoleService
+        .in(namespace)
+        .datasourcesService.exportDynamicQuery(datasourceId, selectedQuery.split('.')[0], params, options);
       const exportUrl = response.data?.data?.export_url;
       if (!exportUrl) {
         notifyError('No export link was returned');
@@ -259,10 +259,13 @@ const DatasourceDetail: React.FC = () => {
 
   const handleDelete = () => {
     if (!datasourceId || !datasource) return;
-    deleteDatasource.mutate(datasourceId, {
-      onSuccess: () => navigate(`/apps/${appId}/datasources`),
-      onSettled: () => setShowDeleteConfirm(false),
-    });
+    deleteDatasource.mutate(
+      { datasourceId, namespace },
+      {
+        onSuccess: () => navigate(`/apps/${appId}/datasources`),
+        onSettled: () => setShowDeleteConfirm(false),
+      }
+    );
   };
 
   const handleCopyId = async (id: string) => {
@@ -279,7 +282,7 @@ const DatasourceDetail: React.FC = () => {
 
     setTestingConnection(true);
     try {
-      const result = await floConsoleService.datasourcesService.testDatasource(datasourceId);
+      const result = await floConsoleService.in(namespace).datasourcesService.testDatasource(datasourceId);
 
       // Based on updated API, test-connection now returns boolean directly
       const isConnected = (result.data as unknown) === true;

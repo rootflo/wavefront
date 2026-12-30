@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import FieldHelp from '@app/components/FieldHelp';
@@ -106,6 +107,7 @@ const RowsWorkspace: React.FC<RowsWorkspaceProps> = ({
   className,
 }) => {
   const { notifySuccess, notifyError } = useNotifyStore();
+  const namespace = useItemNamespace();
 
   const [keyColumn, setKeyColumn] = useState('');
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
@@ -186,9 +188,10 @@ const RowsWorkspace: React.FC<RowsWorkspaceProps> = ({
     const row = parseDialogJson();
     if (!row) return;
     void mutate(
-      async () =>
-        (await floConsoleService.datasourcesService.insertDatasourceResourceRows(datasourceId!, table, [row])).data
-          ?.data?.message,
+      async () => {
+        const service = floConsoleService.in(namespace).datasourcesService;
+        return (await service.insertDatasourceResourceRows(datasourceId!, table, [row])).data?.data?.message;
+      },
       'Row inserted',
       'Failed to insert the row'
     );
@@ -208,12 +211,14 @@ const RowsWorkspace: React.FC<RowsWorkspaceProps> = ({
     void mutate(
       async () =>
         (
-          await floConsoleService.datasourcesService.updateDatasourceResourceRows(
-            datasourceId!,
-            table,
-            rowKeyFilter(keyColumn, original[keyColumn]),
-            changes
-          )
+          await floConsoleService
+            .in(namespace)
+            .datasourcesService.updateDatasourceResourceRows(
+              datasourceId!,
+              table,
+              rowKeyFilter(keyColumn, original[keyColumn]),
+              changes
+            )
         ).data?.data?.message,
       'Row updated',
       'Failed to update the row'
@@ -224,11 +229,13 @@ const RowsWorkspace: React.FC<RowsWorkspaceProps> = ({
     mutate(
       async () =>
         (
-          await floConsoleService.datasourcesService.deleteDatasourceResourceRows(
-            datasourceId!,
-            table,
-            rowKeyFilter(keyColumn, row[keyColumn])
-          )
+          await floConsoleService
+            .in(namespace)
+            .datasourcesService.deleteDatasourceResourceRows(
+              datasourceId!,
+              table,
+              rowKeyFilter(keyColumn, row[keyColumn])
+            )
         ).data?.data?.message,
       'Row deleted',
       'Failed to delete the row'

@@ -4,6 +4,7 @@ export type TtsProvider = 'elevenlabs' | 'deepgram' | 'cartesia' | 'sarvam' | 'a
 
 export interface TtsConfig {
   id: string;
+  namespace?: string;
   display_name: string;
   description: string | null;
   provider: TtsProvider;

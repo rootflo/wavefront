@@ -68,6 +68,7 @@
               "wavefront/integrating-an-app",
               "wavefront/payload-encryption",
               "wavefront/users-and-access",
+              "wavefront/namespaces",
               "wavefront/chatbots",
               "wavefront/deploy-as-code"
             ]
@@ -94,6 +95,7 @@
               "operations/architecture",
               "operations/environment",
               "operations/multi-app",
+              "operations/namespaces",
               "operations/upgrades"
             ]
           }

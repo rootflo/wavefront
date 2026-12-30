@@ -15,8 +15,8 @@ const getApiServicesQueryFn = async (): Promise<ApiServiceItem[]> => {
   return [];
 };
 
-const getApiServiceQueryFn = async (serviceId: string): Promise<ApiServiceItem | null> => {
-  const response = await floConsoleService.apiServiceService.getApiService(serviceId);
+const getApiServiceQueryFn = async (serviceId: string, namespace?: string): Promise<ApiServiceItem | null> => {
+  const response = await floConsoleService.in(namespace).apiServiceService.getApiService(serviceId);
   if (response.data?.data) {
     return response.data.data;
   }
@@ -29,11 +29,12 @@ export const useGetApiServices = (appId: string | undefined): UseQueryResult<Api
 
 export const useGetApiService = (
   appId: string | undefined,
-  serviceId: string | undefined
+  serviceId: string | undefined,
+  namespace?: string
 ): UseQueryResult<ApiServiceItem | null, Error> => {
   return useQueryInit(
-    getApiServiceKey(appId || '', serviceId || ''),
-    () => getApiServiceQueryFn(serviceId!),
+    getApiServiceKey(appId || '', serviceId || '', namespace),
+    () => getApiServiceQueryFn(serviceId!, namespace),
     !!appId && !!serviceId
   );
 };
@@ -50,8 +51,15 @@ export const useCreateApiService = (appId: string | undefined) =>
 
 export const useUpdateApiService = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ serviceId, yamlContent }: { serviceId: string; yamlContent: string }) =>
-      floConsoleService.apiServiceService.updateApiService(serviceId, yamlContent),
+    mutationFn: ({
+      serviceId,
+      yamlContent,
+      namespace,
+    }: {
+      serviceId: string;
+      yamlContent: string;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).apiServiceService.updateApiService(serviceId, yamlContent),
     successMessage: 'API Service updated successfully',
     errorMessage: 'Failed to update API service',
     invalidate: ({ serviceId }) => (appId ? [getApiServiceKey(appId, serviceId), getApiServicesKey(appId)] : []),
@@ -59,7 +67,8 @@ export const useUpdateApiService = (appId: string | undefined) =>
 
 export const useDeleteApiService = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (serviceId: string) => floConsoleService.apiServiceService.deleteApiService(serviceId),
+    mutationFn: ({ serviceId, namespace }: { serviceId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).apiServiceService.deleteApiService(serviceId),
     successMessage: 'API Service deleted successfully',
     errorMessage: 'Failed to delete API service',
     invalidate: () => [appId && getApiServicesKey(appId)],

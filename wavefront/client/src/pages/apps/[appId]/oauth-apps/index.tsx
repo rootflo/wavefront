@@ -1,3 +1,4 @@
+import { rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard, { ResourceCardSkeleton } from '@app/components/ResourceCard';
 import { KeyRound, Power } from 'lucide-react';
@@ -14,15 +15,18 @@ import React, { useState } from 'react';
 import { useParams } from 'react-router';
 import OAuthAppFormDialog from './OAuthAppFormDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const OAuthAppsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const { notifyError } = useNotifyStore();
   const setOAuthAppEnabled = useSetOAuthAppEnabled(app);
   const deleteOAuthApp = useDeleteOAuthApp(app);
-  const deletion = useDeleteConfirm<OAuthApp>((item) => deleteOAuthApp.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<OAuthApp>((item) =>
+    deleteOAuthApp.mutateAsync({ oauthAppId: item.id, namespace: item.namespace })
+  );
   const { selectedApp } = useDashboardStore();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -31,15 +35,18 @@ const OAuthAppsPage: React.FC = () => {
 
   const { data: oauthApps = [], isLoading } = useGetOAuthApps(app);
 
-  const handleCreateClick = () => {
+  const handleCreateClick = inNamespace(() => {
     setEditItem(null);
     setFormOpen(true);
-  };
+  });
 
   const handleEditClick = async (oauthApp: OAuthApp) => {
     try {
-      const response = await floConsoleService.oauthAppService.getOAuthApp(oauthApp.id);
-      setEditItem(response.data?.data?.app ?? oauthApp);
+      const service = floConsoleService.in(oauthApp.namespace).oauthAppService;
+      const response = await service.getOAuthApp(oauthApp.id);
+      // What is edited goes to the namespace of the row that was opened
+      const detail = response.data?.data?.app;
+      setEditItem(detail ? { ...detail, namespace: oauthApp.namespace } : oauthApp);
       setFormOpen(true);
     } catch (error) {
       notifyError(extractErrorMessage(error) || 'Failed to load OAuth app');
@@ -47,7 +54,8 @@ const OAuthAppsPage: React.FC = () => {
   };
 
   const handleToggleEnabled = (oauthApp: OAuthApp) => {
-    setOAuthAppEnabled.mutate({ oauthAppId: oauthApp.id, name: oauthApp.name, enabled: !oauthApp.is_enabled });
+    const { id: oauthAppId, name, namespace, is_enabled } = oauthApp;
+    setOAuthAppEnabled.mutate({ oauthAppId, name, namespace, enabled: !is_enabled });
   };
   const filteredApps = oauthApps.filter((oauthApp) =>
     matchesSearch(searchQuery, oauthApp.name, oauthApp.provider, oauthApp.description)
@@ -89,10 +97,11 @@ const OAuthAppsPage: React.FC = () => {
               const providerName = EMAIL_PROVIDERS_CONFIG[oauthApp.provider]?.name || oauthApp.provider;
               return (
                 <ResourceCard
-                  key={oauthApp.id}
+                  key={rowKey(oauthApp)}
                   icon={KeyRound}
                   title={formatAppName(oauthApp.name)}
                   description={oauthApp.description || undefined}
+                  namespace={oauthApp.namespace}
                   metadata={[
                     { label: 'Provider', value: providerName },
                     {
@@ -118,7 +127,9 @@ const OAuthAppsPage: React.FC = () => {
                       label: oauthApp.is_enabled ? 'Disable' : 'Enable',
                       icon: Power,
                       disabled:
-                        setOAuthAppEnabled.isPending && setOAuthAppEnabled.variables?.oauthAppId === oauthApp.id,
+                        setOAuthAppEnabled.isPending &&
+                        setOAuthAppEnabled.variables?.oauthAppId === oauthApp.id &&
+                        setOAuthAppEnabled.variables?.namespace === oauthApp.namespace,
                       onClick: () => void handleToggleEnabled(oauthApp),
                     },
                   ]}

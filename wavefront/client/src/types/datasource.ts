@@ -2,6 +2,7 @@ import { IApiResponse } from '@app/lib/axios';
 
 export interface Datasource {
   id: string;
+  namespace?: string;
   name: string;
   type: string;
   config: Record<string, unknown>;

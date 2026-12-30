@@ -5,6 +5,7 @@ import { EmailProviderType } from '@app/types/email';
 // secret, which the API only reports as present or not.
 export interface OAuthApp {
   id: string;
+  namespace?: string;
   name: string;
   description: string | null;
   provider: EmailProviderType;

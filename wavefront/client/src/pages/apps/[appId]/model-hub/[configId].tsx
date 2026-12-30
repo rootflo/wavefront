@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import DetailActions from '@app/components/DetailActions';
 import MobileBackButton from '@app/components/MobileBackButton';
@@ -96,10 +97,12 @@ const SectionTitle: React.FC<{ title: string; description?: string; children?: R
 const ModelDetail: React.FC = () => {
   const { app: appId, modelId } = useParams<{ app: string; modelId: string }>();
   const navigate = useNavigate();
+  // Of the model that was opened: a copy in another namespace has the same id
+  const namespace = useItemNamespace();
   const updateLLMConfig = useUpdateLLMConfig(appId);
   const deleteLLMConfig = useDeleteLLMConfig(appId);
 
-  const { data: config, isLoading } = useGetLLMConfig(appId, modelId);
+  const { data: config, isLoading } = useGetLLMConfig(appId, modelId, namespace);
 
   const [editing, setEditing] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -210,7 +213,7 @@ const ModelDetail: React.FC = () => {
     }
 
     updateLLMConfig.mutate(
-      { configId: modelId, data: updateData },
+      { configId: modelId, data: updateData, namespace },
       {
         onSuccess: () => {
           setEditing(false);
@@ -222,7 +225,7 @@ const ModelDetail: React.FC = () => {
 
   const handleDelete = () => {
     if (!modelId || !config || !appId) return;
-    deleteLLMConfig.mutate(modelId, { onSuccess: () => navigate(`/apps/${appId}/model-hub`) });
+    deleteLLMConfig.mutate({ configId: modelId, namespace }, { onSuccess: () => navigate(`/apps/${appId}/model-hub`) });
   };
 
   return (

@@ -19,6 +19,7 @@ export interface UpdateKnowledgeBasePayload {
 
 export interface KbData {
   id: string;
+  namespace?: string;
   name: string;
   description: string;
   type: KnowledgeBaseType;

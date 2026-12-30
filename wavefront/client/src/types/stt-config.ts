@@ -4,6 +4,7 @@ export type SttProvider = 'deepgram' | 'sarvam' | 'elevenlabs' | 'azure';
 
 export interface SttConfig {
   id: string;
+  namespace?: string;
   display_name: string;
   description: string | null;
   provider: SttProvider;

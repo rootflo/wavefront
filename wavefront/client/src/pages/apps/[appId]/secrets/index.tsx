@@ -1,3 +1,4 @@
+import { itemPath, onePerId, rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard, { ResourceCardSkeleton } from '@app/components/ResourceCard';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -12,7 +13,7 @@ import {
   AlertDialogTitle,
 } from '@wavefront/ui/alert-dialog';
 import { Button } from '@wavefront/ui/button';
-import { useDeleteConfirm, useDeleteSecret, useGetSecrets } from '@app/hooks';
+import { useDeleteConfirm, useDeleteSecret, useGetApiServices, useGetSecrets, useNamespace } from '@app/hooks';
 import { useDashboardStore } from '@app/store';
 import { Secret, SecretInUseData, secretRef } from '@app/types/secret';
 import { matchesSearch } from '@app/utils/search';
@@ -34,6 +35,7 @@ const referencingServices = (error: unknown): string[] | null => {
 
 const SecretsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const { selectedApp } = useDashboardStore();
   const { data: secrets = [], isLoading } = useGetSecrets(app);
   const deleteSecret = useDeleteSecret(app);
@@ -43,10 +45,12 @@ const SecretsPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [formSecret, setFormSecret] = useState<Secret | null>(null);
   const [inUse, setInUse] = useState<InUse | null>(null);
+  // Only the ids come back with the refusal: the list says whose each one is, the secret's copy first
+  const { data: apiServices = [] } = useGetApiServices(inUse ? app : undefined);
 
   const deletion = useDeleteConfirm<Secret>(async (secret) => {
     try {
-      await deleteSecret.mutateAsync(secret.id);
+      await deleteSecret.mutateAsync({ secretId: secret.id, namespace: secret.namespace });
     } catch (error) {
       const serviceIds = referencingServices(error);
       if (serviceIds === null) throw error;
@@ -60,6 +64,8 @@ const SecretsPage: React.FC = () => {
     setFormSecret(secret);
     setFormOpen(true);
   };
+
+  const handleCreate = inNamespace(() => openForm('create', null));
 
   const filteredSecrets = secrets.filter((secret) => matchesSearch(searchQuery, secret.name, secret.description));
 
@@ -76,7 +82,7 @@ const SecretsPage: React.FC = () => {
           </>
         }
         search={{ value: searchQuery, onChange: setSearchQuery, placeholder: 'Search secrets' }}
-        primary={{ label: 'Create secret', onClick: () => openForm('create', null) }}
+        primary={{ label: 'Create secret', onClick: handleCreate }}
       />
 
       <div className="-mx-1 -mt-2 grid gap-3 px-1 pt-2 pb-24 sm:grid-cols-2 sm:gap-6 sm:pb-10 lg:grid-cols-3">
@@ -92,16 +98,17 @@ const SecretsPage: React.FC = () => {
                 searchQuery ? 'No secrets found matching your search.' : 'Create a secret to use it in an API service'
               }
               actionText="Create Secret"
-              onActionClick={() => openForm('create', null)}
+              onActionClick={handleCreate}
             />
           </div>
         ) : (
           filteredSecrets.map((secret) => (
             <ResourceCard
-              key={secret.id}
+              key={rowKey(secret)}
               icon={KeyRound}
               title={secret.name}
               description={secret.description || undefined}
+              namespace={secret.namespace}
               metadata={[
                 { label: 'Reference', value: secretRef(secret.name), isMono: true, isCopyable: true },
                 ...(secret.updated_at
@@ -135,7 +142,15 @@ const SecretsPage: React.FC = () => {
           <ul className="frost-text list-disc space-y-1 pl-5 text-sm">
             {inUse?.serviceIds.map((serviceId) => (
               <li key={serviceId}>
-                <Link className="text-brand hover:underline" to={`/apps/${app}/api-services/${serviceId}`}>
+                <Link
+                  className="text-brand hover:underline"
+                  to={itemPath(
+                    `/apps/${app}/api-services/${serviceId}`,
+                    onePerId(apiServices, inUse.secret.namespace, (row) => row.service_id).find(
+                      (row) => row.service_id === serviceId
+                    )?.namespace
+                  )}
+                >
                   {serviceId}
                 </Link>
               </li>

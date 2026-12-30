@@ -7,6 +7,7 @@ import {
   DropdownMenuTrigger,
 } from '@wavefront/ui/dropdown-menu';
 import { cn } from '@app/lib/utils';
+import { useNamespace } from '@app/hooks/use-namespace';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { useNotifyStore } from '@app/store';
 import { ArrowUpRight, Box, Check, Copy, MoreVertical, Pencil, Trash2 } from 'lucide-react';
@@ -38,6 +39,8 @@ interface ResourceCardProps {
   title: string;
   description?: string;
   metadata: ResourceCardMetadata[];
+  /** Whose it is. Shown only while the list holds every namespace's. */
+  namespace?: string;
   /** Optional coloured pills shown under the description. */
   chips?: ResourceCardChip[];
   /** Without it the card is not tappable and the menu has no Open item. */
@@ -78,6 +81,7 @@ const ResourceCard: React.FC<ResourceCardProps> = ({
   title,
   description,
   metadata,
+  namespace,
   chips: coloredChips,
   onClick,
   onDeleteClick,
@@ -88,6 +92,7 @@ const ResourceCard: React.FC<ResourceCardProps> = ({
   icon: Icon = Box,
 }) => {
   const { notifySuccess, notifyError } = useNotifyStore();
+  const { showsAll } = useNamespace();
   const [copied, setCopied] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -109,10 +114,10 @@ const ResourceCard: React.FC<ResourceCardProps> = ({
   // Wide screens trade the chip row for a plain "tag · tag" line under the name and a footer with the date.
   const isDateChip = (item: ResourceCardMetadata) => FOOTER_DATES.has(item.label.toLowerCase());
   const dateChip = chips.find(isDateChip);
-  const subline = chips
+  const tags = chips
     .filter((item) => !isDateChip(item))
-    .map((item) => (LABELLED_CHIPS.has(item.label.toLowerCase()) ? `${item.label} ${item.value}` : item.value))
-    .join(' · ');
+    .map((item) => (LABELLED_CHIPS.has(item.label.toLowerCase()) ? `${item.label} ${item.value}` : item.value));
+  const subline = (showsAll && namespace ? [namespace, ...tags] : tags).join(' · ');
 
   const hasMenu = Boolean(onClick || onEditClick || onDeleteClick || copyable || extraActions?.length);
 

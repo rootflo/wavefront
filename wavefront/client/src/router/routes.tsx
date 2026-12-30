@@ -1,3 +1,4 @@
+import NamespaceGate from '@app/components/NamespaceGate';
 import Dashboard from '@app/pages/apps';
 import Agents from '@app/pages/apps/[appId]/agents';
 import AgentDetail from '@app/pages/apps/[appId]/agents/[id]';
@@ -16,6 +17,8 @@ import SettingsPage from '@app/pages/apps/[appId]/settings';
 // import TriggersPage from '@app/pages/apps/[appId]/triggers';
 import ConfigurationsManagement from '@app/pages/apps/[appId]/configurations';
 import ConfigurationDetail from '@app/pages/apps/[appId]/configurations/[configKey]';
+import NamespacesPage from '@app/pages/apps/[appId]/namespaces';
+import NamespaceDetail from '@app/pages/apps/[appId]/namespaces/[name]';
 import FunctionsManagement from '@app/pages/apps/[appId]/functions';
 import FunctionDetail from '@app/pages/apps/[appId]/functions/[functionId]';
 import KnowledgeBaseDetailPage from '@app/pages/apps/[appId]/knowledge-bases/[kbId]';
@@ -78,7 +81,11 @@ const routes = {
     },
     {
       path: 'apps/:app',
-      element: <AppLayout />,
+      element: (
+        <NamespaceGate>
+          <AppLayout />
+        </NamespaceGate>
+      ),
       children: [
         {
           path: 'agents',
@@ -99,6 +106,14 @@ const routes = {
         {
           path: 'secrets',
           element: <SecretsPage />,
+        },
+        {
+          path: 'namespaces',
+          element: <NamespacesPage />,
+        },
+        {
+          path: 'namespaces/:name',
+          element: <NamespaceDetail />,
         },
         {
           path: 'settings',
@@ -232,11 +247,19 @@ const routes = {
     {
       // The workflow editor always opens in its own browser tab
       path: WORKFLOW_EDITOR_NEW_PATH,
-      element: <WorkflowEditorPage />,
+      element: (
+        <NamespaceGate>
+          <WorkflowEditorPage />
+        </NamespaceGate>
+      ),
     },
     {
       path: WORKFLOW_EDITOR_PATH,
-      element: <WorkflowEditorPage />,
+      element: (
+        <NamespaceGate>
+          <WorkflowEditorPage />
+        </NamespaceGate>
+      ),
     },
   ],
   admin: [],

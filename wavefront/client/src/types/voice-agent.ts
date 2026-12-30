@@ -6,6 +6,7 @@ import { IApiResponse } from '@app/lib/axios';
  */
 export interface VoiceAgentListItem {
   id: string;
+  namespace?: string;
   name: string;
   description: string | null;
   status: 'active' | 'inactive';

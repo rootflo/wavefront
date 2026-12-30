@@ -10,6 +10,7 @@ import {
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@wavefront/ui/form';
 import { Input } from '@wavefront/ui/input';
 import { Select, SelectContent, SelectTrigger, SelectValue } from '@wavefront/ui/select';
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import { Datasource } from '@app/types/datasource';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Lock } from 'lucide-react';
@@ -38,6 +39,7 @@ interface EditDatasourceDialogProps {
 
 const EditDatasourceDialog: React.FC<EditDatasourceDialogProps> = ({ isOpen, onOpenChange, appId, datasource }) => {
   const updateDatasource = useUpdateDatasource(appId);
+  const namespace = useItemNamespace();
   // File storage datasources only allow renaming; SQL ones can't become file storage.
   const isFileStorage = isFileStorageType(datasource.type);
   const savedType = datasource.type as DatasourceTypeValue;
@@ -105,6 +107,7 @@ const EditDatasourceDialog: React.FC<EditDatasourceDialogProps> = ({ isOpen, onO
     updateDatasource.mutate(
       {
         datasourceId: datasource.id,
+        namespace,
         name: data.name.trim(),
         type: data.type,
         config,
