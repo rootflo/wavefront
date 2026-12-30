@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 # ruff: noqa: E402
 load_dotenv()
 
+from authz_module import enforcement
 from call_processing.log.logger import logger
 from common_module.runtime_settings import RuntimeSettings
 from fastapi import FastAPI, HTTPException, Request
@@ -23,6 +24,8 @@ from call_processing.services.common import smart_turn
 config = application_container.config()
 runtime = RuntimeSettings.from_config(config)
 environment = runtime.app_env
+# A mistyped setting stops the start-up.
+enforcement.configure(config['namespaces']['enforcement'])
 
 # Wire containers
 application_container.wire(
@@ -63,6 +66,11 @@ add_middlewares(
     runtime.allowed_origins,
     runtime.app_env,
     passthrough_secret=runtime.passthrough_secret,
+    platform_services=[
+        service.strip()
+        for service in config['namespaces']['platform_services'].split(',')
+        if service.strip()
+    ],
 )
 include_routers(app)
 

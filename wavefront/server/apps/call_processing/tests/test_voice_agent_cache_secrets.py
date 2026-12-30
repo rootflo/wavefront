@@ -54,16 +54,13 @@ class FakeCache:
     def __init__(self):
         self.values = {}
 
-    async def aget_json(self, key):
-        value = self.values.get(key)
-        return copy.deepcopy(value) if value is not None else None
+    async def aget_json_field(self, key, field):
+        value = self.values.get(key, {}).get(field)
+        return copy.deepcopy(value)
 
-    def set_json(self, key, value, expiry=None):
-        self.values[key] = copy.deepcopy(value)
+    async def aset_json_field(self, key, field, value, expiry=None):
+        self.values.setdefault(key, {})[field] = copy.deepcopy(value)
         return True
-
-    async def aset_json(self, key, value, expiry=None):
-        return self.set_json(key, value, expiry)
 
     def remove(self, key):
         return self.values.pop(key, None) is not None
@@ -76,14 +73,14 @@ class FakeFloware:
         self.configs = configs
         self.fetched = []
 
-    async def fetch_voice_agent(self, agent_id):
+    async def fetch_voice_agent(self, agent_id, namespace=None):
         return copy.deepcopy(self.configs['agent'])
 
-    async def fetch_config(self, config_type, config_id):
+    async def fetch_config(self, config_type, config_id, namespace=None):
         self.fetched.append(config_type)
         return copy.deepcopy(self.configs[config_type])
 
-    async def get_agent_tools(self, agent_id):
+    async def get_agent_tools(self, agent_id, namespace=None):
         return []
 
 
@@ -137,9 +134,9 @@ def assert_secrets(result: dict, suffix: str = '') -> None:
 
 def assert_redis_has_no_secrets(cache: FakeCache) -> None:
     for key in CONFIG_KEYS.values():
-        if key in cache.values:
-            assert 'api_key' not in cache.values[key]
-            assert 'credentials' not in cache.values[key]
+        for config in cache.values.get(key, {}).values():
+            assert 'api_key' not in config
+            assert 'credentials' not in config
     assert 'sk-' not in json.dumps(cache.values)
     assert 'ex-key' not in json.dumps(cache.values)
 
@@ -155,7 +152,7 @@ async def test_api_fallback_keeps_secrets_out_of_redis(credentials_as_json):
     assert_secrets(result)
     assert_redis_has_no_secrets(cache)
     assert result['telephony_config']['provider'] == 'exotel'
-    llm_public = cache.values[CONFIG_KEYS['llm_inference_config']]
+    llm_public = cache.values[CONFIG_KEYS['llm_inference_config']]['']
     assert llm_public == {'id': str(LLM_ID), 'updated_at': UPDATED_AT}
 
 
@@ -181,7 +178,7 @@ async def test_updated_at_change_in_redis_refetches():
     # Another pod refreshed Redis after the config changed in floware
     floware.configs = floware_configs('-new', updated_at='2026-11-02T10:00:00')
     for key in CONFIG_KEYS.values():
-        cache.values[key]['updated_at'] = '2026-11-02T10:00:00'
+        cache.values[key]['']['updated_at'] = '2026-11-02T10:00:00'
     floware.fetched.clear()
 
     result = await service.get_all_agent_configs(AGENT_ID)
@@ -201,10 +198,10 @@ async def test_secrets_in_old_redis_entries_are_ignored():
         **CREDENTIALS,
         'api_key': 'enc:v1:stale',
     }
-    cache.values[get_voice_agent_cache_key(AGENT_ID)] = stale['agent']
-    cache.values[get_tools_config_cache_key(AGENT_ID)] = []
+    cache.values[get_voice_agent_cache_key(AGENT_ID)] = {'': stale['agent']}
+    cache.values[get_tools_config_cache_key(AGENT_ID)] = {'': []}
     for config_type, key in CONFIG_KEYS.items():
-        cache.values[key] = stale[config_type]
+        cache.values[key] = {'': stale[config_type]}
     floware = FakeFloware(floware_configs())
     service = VoiceAgentCacheService(cache, floware)
 
@@ -255,7 +252,7 @@ async def test_cache_invalidation_refresh_writes_public_data_only(
     cache = FakeCache()
     floware = FakeFloware(floware_configs())
     service = VoiceAgentCacheService(cache, floware)
-    cache.values[CONFIG_KEYS[config_type]] = {'id': str(config_id), 'stale': True}
+    cache.values[CONFIG_KEYS[config_type]] = {'': {'id': str(config_id), 'stale': True}}
 
     await invalidate_cache(
         InvalidateCacheRequest(config_type=config_type, config_id=str(config_id)),
@@ -265,7 +262,7 @@ async def test_cache_invalidation_refresh_writes_public_data_only(
     public = dict(floware_configs()[config_type])
     public.pop('api_key', None)
     public.pop('credentials', None)
-    assert cache.values[CONFIG_KEYS[config_type]] == public
+    assert cache.values[CONFIG_KEYS[config_type]] == {'': public}
     assert_redis_has_no_secrets(cache)
 
 

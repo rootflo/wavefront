@@ -13,6 +13,7 @@ import time
 from typing import Dict, Any, List, Tuple, Callable, Optional, Awaitable
 import flo_lib.http as httpx
 
+from authz_module.scope import NAMESPACE_HEADER, without_namespace_header
 from call_processing.log.logger import logger
 from call_processing.services.common.context.bindings import (
     hidden_schema,
@@ -163,6 +164,7 @@ class ApiToolWrapper:
         auth_type: Optional[str] = None,
         auth_credentials: Optional[Dict[str, str]] = None,
         timeout: float = _DEFAULT_API_TIMEOUT_S,
+        floware_namespace: Optional[str] = None,
     ):
         """
         Initialize API tool wrapper
@@ -174,6 +176,7 @@ class ApiToolWrapper:
             auth_type: Authentication type (none, bearer, api_key, basic)
             auth_credentials: Authentication credentials
             timeout: Request timeout in seconds
+            floware_namespace: Namespace to name, for a tool that calls floware
         """
         self.url = url
         self.method = method.upper()
@@ -181,6 +184,14 @@ class ApiToolWrapper:
         self.auth_type = auth_type or 'none'
         self.auth_credentials = auth_credentials or {}
         self.timeout = timeout
+        self.floware_namespace = floware_namespace
+
+    def _request_headers(self) -> Dict[str, str]:
+        """The tool's own headers and auth, which can't name a namespace, and ours."""
+        headers = without_namespace_header(self._apply_auth(dict(self.headers or {})))
+        if self.floware_namespace:
+            headers[NAMESPACE_HEADER] = self.floware_namespace
+        return headers
 
     def _apply_auth(self, headers: Dict[str, str]) -> Dict[str, str]:
         """
@@ -220,7 +231,7 @@ class ApiToolWrapper:
                 if _SECRET_HEADER.search(name) or name.lower() == api_key_header
                 else value
             )
-            for name, value in self._apply_auth(self.headers.copy()).items()
+            for name, value in self._request_headers().items()
         }
 
     async def execute(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -238,8 +249,7 @@ class ApiToolWrapper:
             - error (str): Error message (if failed)
         """
         try:
-            # Apply authentication
-            headers = self._apply_auth(self.headers.copy())
+            headers = self._request_headers()
             client = _shared_http_client()
             timeout = httpx.Timeout(float(self.timeout))
 
@@ -359,6 +369,7 @@ class ToolWrapperFactory:
                 auth_type=config.get('auth_type', 'none'),
                 auth_credentials=config.get('auth_credentials', {}),
                 timeout=config.get('timeout', _DEFAULT_API_TIMEOUT_S),
+                floware_namespace=tool.get('floware_namespace'),
             )
         elif tool_type == 'python':
             return PythonToolWrapper(config)

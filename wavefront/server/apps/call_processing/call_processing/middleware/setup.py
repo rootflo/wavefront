@@ -22,6 +22,7 @@ def add_middlewares(
     environment: str,
     *,
     passthrough_secret: str | None = None,
+    platform_services: Sequence[str] = (),
 ) -> None:
     # Innermost: authorization runs after CORS and the security headers.
     app.add_middleware(
@@ -29,6 +30,7 @@ def add_middlewares(
         provider=build_provider(
             app_env=environment, passthrough_secret=passthrough_secret
         ),
+        platform_services=platform_services,
     )
     # Strict default-src 'none' CSP plus the rest of the security headers; /docs
     # and /redoc get their own relaxed policy when APP_ENV=dev.

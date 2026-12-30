@@ -37,6 +37,7 @@ class CallPrepareClient:
         call_ref: str,
         customer_number: str,
         context: Optional[Dict[str, str]] = None,
+        namespace_id: Optional[str] = None,
     ) -> bool:
         """Hand the ringing call to call_processing; False (logged) on any failure."""
         # Smartflo reports 'unknown' when it has no id: every such call would
@@ -59,6 +60,8 @@ class CallPrepareClient:
             'customer_number': customer_number,
             'context': context or {},
         }
+        if namespace_id:
+            payload['namespace_id'] = namespace_id
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:

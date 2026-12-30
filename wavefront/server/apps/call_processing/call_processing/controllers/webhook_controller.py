@@ -5,6 +5,8 @@ TwiML generation for Twilio and the media stream WebSockets of every telephony
 provider (the calls themselves are handled by ``TelephonySessionService``).
 """
 
+from typing import Optional
+
 from authz_module import Legacy, requires
 from dependency_injector.wiring import inject, Provide
 from fastapi import APIRouter, WebSocket, Query, Depends, Form
@@ -47,6 +49,7 @@ def _stream_twiml(
     customer_number: str,
     agent_number: str,
     call_direction: str,
+    namespace_id: Optional[str] = None,
 ) -> Response:
     """TwiML that connects the call to our media stream WebSocket."""
     websocket_url = _media_stream_websocket_url(base_url)
@@ -58,6 +61,9 @@ def _stream_twiml(
 
     # Pass parameters to WebSocket stream
     stream.parameter(name='voice_agent_id', value=voice_agent_id)
+    if namespace_id:
+        # Copies of an agent share its id
+        stream.parameter(name='namespace_id', value=namespace_id)
     stream.parameter(name='customer_number', value=customer_number)
     stream.parameter(name='agent_number', value=agent_number)
     # The stream can't tell otherwise; the webhook prefetch used the same value
@@ -125,6 +131,7 @@ async def inbound_webhook(
         return Response(content=str(response), media_type='application/xml')
 
     agent_id = agent['id']
+    namespace_id = agent.get('namespace_id')
     logger.info(f'Agent found for inbound number {To}: {agent_id} ({agent["name"]})')
 
     # Use the time before the call is answered: warm the agent's configs and
@@ -134,7 +141,11 @@ async def inbound_webhook(
     )
     run_in_background(
         prefetch_for_agent(
-            voice_agent_cache_service, str(agent_id), subject, call_context_store
+            voice_agent_cache_service,
+            str(agent_id),
+            subject,
+            call_context_store,
+            namespace_id=namespace_id,
         ),
         name=f'call {CallSid}',
     )
@@ -145,6 +156,7 @@ async def inbound_webhook(
         customer_number=From,
         agent_number=To,
         call_direction='inbound',
+        namespace_id=namespace_id,
     )
 
 
@@ -159,6 +171,7 @@ async def twiml_endpoint(
     From: str = Form(...),
     To: str = Form(...),
     voice_agent_id: str = Query(...),
+    namespace_id: Optional[str] = Query(None),
     call_processing_base_url: str = Depends(
         Provide[ApplicationContainer.config.env_config.call_processing_base_url]
     ),
@@ -171,6 +184,7 @@ async def twiml_endpoint(
 
     Query params:
         voice_agent_id: UUID of the voice agent configuration
+        namespace_id: Which copy of the agent, when floware says
     """
     logger.info(f'TwiML requested for voice_agent_id: {voice_agent_id}')
 
@@ -180,6 +194,7 @@ async def twiml_endpoint(
         customer_number=To,
         agent_number=From,
         call_direction='outbound',
+        namespace_id=namespace_id,
     )
 
 

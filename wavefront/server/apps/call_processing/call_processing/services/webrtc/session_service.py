@@ -139,8 +139,12 @@ class WebRTCSessionService:
         room_id = str(offer.room_id)
 
         try:
+            # From the room, which floware made; never from the browser
+            namespace_id = self.room_service.get_namespace_id(room_id)
             configs = await self.voice_agent_cache_service.get_all_agent_configs(
-                UUID(voice_agent_id), require_telephony=False
+                UUID(voice_agent_id),
+                require_telephony=False,
+                namespace_id=namespace_id,
             )
 
             captured: Dict[str, SmallWebRTCConnection] = {}
@@ -296,6 +300,8 @@ class WebRTCSessionService:
         # always allowed. The browser can never widen it.
         allowed = set(self.room_service.get_allowed_agent_ids(session.room_id))
         allowed.add(session.voice_agent_id)
+        # The agents of a room are all taken as seen from the first one's namespace
+        namespace_id = self.room_service.get_namespace_id(session.room_id)
 
         # Warm configs for allowlisted swap targets so mid-call switches skip Redis/API.
         config_cache: Dict[str, Dict[str, Any]] = {}
@@ -304,7 +310,7 @@ class WebRTCSessionService:
 
         async def load_agent_configs(agent_id: UUID) -> Dict[str, Any]:
             return await self.voice_agent_cache_service.get_all_agent_configs(
-                agent_id, require_telephony=False
+                agent_id, require_telephony=False, namespace_id=namespace_id
             )
 
         def on_agent_switched(agent_id: str) -> None:
@@ -316,7 +322,7 @@ class WebRTCSessionService:
             others = [aid for aid in allowed if aid not in config_cache]
             if others:
                 session.prefetch_task = asyncio.create_task(
-                    self._prefetch_swap_targets(others, config_cache),
+                    self._prefetch_swap_targets(others, config_cache, namespace_id),
                     name=f'webrtc-prefetch-{session.room_id}',
                 )
 
@@ -334,11 +340,14 @@ class WebRTCSessionService:
         )
 
     async def _prefetch_swap_targets(
-        self, agent_ids: List[str], config_cache: Dict[str, Dict[str, Any]]
+        self,
+        agent_ids: List[str],
+        config_cache: Dict[str, Dict[str, Any]],
+        namespace_id: Optional[str] = None,
     ) -> None:
         try:
             warmed = await self.voice_agent_cache_service.prefetch_agent_configs(
-                agent_ids, require_telephony=False
+                agent_ids, require_telephony=False, namespace_id=namespace_id
             )
             config_cache.update(warmed)
             if warmed:

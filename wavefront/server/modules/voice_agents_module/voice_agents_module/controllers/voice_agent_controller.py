@@ -1,4 +1,5 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
+from authz_module.scope import narrowed_to, seen_from, use_scope
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -10,8 +11,13 @@ from fastapi.responses import JSONResponse, Response
 
 from common_module.blocking_io import BlockingPoolBusyError
 from common_module.common_container import CommonContainer
+from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from voice_agents_module.models.voice_agent_schemas import (
     CreateVoiceAgentPayload,
     CreateWebRTCRoomPayload,
@@ -50,11 +56,25 @@ def _room_agent_choices(
     """
     initial_id = str(initial_agent['id'])
     wanted = {str(a) for a in narrow_to} if narrow_to is not None else None
+    namespace_id = initial_agent.get('namespace_id')
+
+    # Of the copies of an id, the call can only reach one: the one next to the
+    # first agent, or else the original.
+    def rank(agent):
+        return (
+            agent.get('namespace_id') == namespace_id,
+            agent.get('is_original', True),
+        )
+
+    meant: Dict[str, Dict[str, Any]] = {}
+    for agent in all_agents:
+        agent_id = str(agent.get('id'))
+        if agent_id not in meant or rank(agent) > rank(meant[agent_id]):
+            meant[agent_id] = agent
 
     choices = [{'id': initial_id, 'name': initial_agent.get('name') or ''}]
     seen = {initial_id}
-    for agent in all_agents:
-        agent_id = str(agent.get('id'))
+    for agent_id, agent in meant.items():
         if agent_id in seen:
             continue
         if agent.get('status') != 'active' or agent.get('is_deleted'):
@@ -127,7 +147,7 @@ async def create_voice_agent(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Voice agent created successfully',
-                'voice_agent': agent,
+                'voice_agent': await with_namespace_name(agent),
             }
         ),
     )
@@ -161,7 +181,7 @@ async def list_voice_agents(
     ``GET /v1/voice-agents/{agent_id}`` (or ``.../details``) for the full
     agent payload needed by edit and operations flows.
     """
-    agents_data = await voice_agent_service.list_agents()
+    agents_data = await with_namespace_names(await voice_agent_service.list_agents())
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -221,7 +241,9 @@ async def get_voice_agent(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse(agent_dict),
+        content=response_formatter.buildSuccessResponse(
+            await with_namespace_name(agent_dict)
+        ),
     )
 
 
@@ -340,7 +362,7 @@ async def update_voice_agent(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Voice agent updated successfully',
-                'voice_agent': updated_agent,
+                'voice_agent': await with_namespace_name(updated_agent),
             }
         ),
     )
@@ -499,11 +521,16 @@ async def initiate_call(
 
     # Fetch telephony config with plaintext credentials
     telephony_config_id = agent_dict.get('telephony_config_id')
-    telephony_config = (
-        await voice_agent_service.telephony_config_service.get_runtime_config(
-            telephony_config_id
+    namespace_id = agent_dict.get('namespace_id')
+    # What the agent uses, as seen from it.
+    with seen_from(namespace_id):
+        telephony_config = (
+            await voice_agent_service.telephony_config_service.get_runtime_config(
+                telephony_config_id
+            )
         )
-    )
+    # Sent along with the agent's id, which its copies share.
+    agent_namespace = {'namespace_id': namespace_id} if namespace_id else {}
 
     if not telephony_config:
         return JSONResponse(
@@ -536,6 +563,7 @@ async def initiate_call(
             voice_agent_id=str(agent_id),
             account_sid=account_sid,
             auth_token=auth_token,
+            **agent_namespace,
         )
 
     elif provider == TelephonyProvider.EXOTEL.value:
@@ -560,6 +588,9 @@ async def initiate_call(
             api_token=api_token,
             account_sid=account_sid,
             subdomain=subdomain,
+            # Only for a copy: an id alone means the original, and what Exotel
+            # gets back stays as it was.
+            **(agent_namespace if agent_dict.get('is_original') is False else {}),
         )
 
     elif provider == TelephonyProvider.SMARTFLO.value:
@@ -596,6 +627,7 @@ async def initiate_call(
         call_ref=str(call_details.get('call_sid') or ''),
         customer_number=payload.to_number,
         context=payload.context,
+        **agent_namespace,
     )
 
     # Build unified response
@@ -666,7 +698,9 @@ async def get_voice_agent_by_inbound_number(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse(agent),
+        content=response_formatter.buildSuccessResponse(
+            await with_namespace_name(agent)
+        ),
     )
 
 
@@ -712,8 +746,8 @@ async def get_welcome_audio_url(
             content=response_formatter.buildSuccessResponse({'url': url}),
         )
 
-    except BlockingPoolBusyError:
-        raise  # overload: the app answers 503 with Retry-After
+    except (AccessDenied, BlockingPoolBusyError, ResourceNotFound):
+        raise  # the app answers these: 503 with Retry-After on overload, or 404
     except Exception as e:
         logger.error(f'Failed to get welcome audio URL for agent {agent_id}: {str(e)}')
         return JSONResponse(
@@ -789,7 +823,11 @@ async def create_webrtc_room(
             ),
         )
 
-    all_agents = await voice_agent_service.list_agents()
+    # What the first agent may use, whoever opens the room: a caller who sees
+    # everything must not be able to switch a call into another namespace.
+    namespace_id = agent_dict['namespace_id']
+    with use_scope(narrowed_to(namespace_id)):
+        all_agents = await voice_agent_service.list_agents()
     agents = _room_agent_choices(
         agent_dict, all_agents, payload.allowed_agent_ids if payload else None
     )
@@ -802,6 +840,7 @@ async def create_webrtc_room(
                 payload and payload.room_context_handles_language
             ),
             carry_history_on_swap=payload.carry_history_on_swap if payload else True,
+            namespace_id=namespace_id,
         )
     except WebRTCRoomClientError as e:
         return JSONResponse(
