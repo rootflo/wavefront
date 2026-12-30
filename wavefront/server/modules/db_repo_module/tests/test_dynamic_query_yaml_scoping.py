@@ -1,5 +1,5 @@
-"""dynamic_query_yaml is keyed by (name, datasource_id), and the migration that
-makes it so sits on a single, linear alembic history."""
+"""dynamic_query_yaml is keyed by its name and datasource, and the migration that
+made it so sits on a single, linear alembic history."""
 
 import importlib.util
 from pathlib import Path
@@ -20,7 +20,8 @@ def _scripts() -> ScriptDirectory:
 
 def test_primary_key_is_name_and_datasource():
     pk = {column.name for column in DynamicQueryYaml.__table__.primary_key.columns}
-    assert pk == {'name', 'datasource_id'}
+    # Whose datasource, because a copy of one has the same id.
+    assert pk == {'name', 'datasource_id', 'namespace'}
     assert DynamicQueryYaml.__table__.c.datasource_id.nullable is False
 
 

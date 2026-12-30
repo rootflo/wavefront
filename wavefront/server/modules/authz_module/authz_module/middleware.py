@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Iterable
+from typing import Awaitable, Callable, Iterable
 
 from fastapi import status
 from fastapi.responses import JSONResponse
@@ -16,8 +16,10 @@ from authz_module.principal import ANONYMOUS, Principal
 from authz_module.protocols import AuthenticationError
 from authz_module.provider import AuthzProvider
 from authz_module.routes import declarations, match_route, path_params
+from authz_module.scope import NamespaceScope, use_scope
 
 ErrorRenderer = Callable[[int, str], Response]
+FindScope = Callable[[Request, Principal], Awaitable[NamespaceScope | None]]
 
 
 def default_error_renderer(status_code: int, message: str) -> Response:
@@ -39,6 +41,9 @@ class AuthzMiddleware(BaseHTTPMiddleware):
     ``authenticate_undeclared=False`` to let them through to the router's
     404/405.
 
+    ``find_scope`` says which namespace a request is for. The authorizer is told
+    in ``RequestContext.namespace``.
+
     ``public_paths`` covers framework routes that cannot carry a declaration
     (``/docs``, ``/openapi.json``).
     """
@@ -52,6 +57,7 @@ class AuthzMiddleware(BaseHTTPMiddleware):
         public_paths: Iterable[str] = (),
         missing_credentials_message: str = MISSING_CREDENTIALS,
         authenticate_undeclared: bool = True,
+        find_scope: FindScope | None = None,
     ):
         super().__init__(app)
         self._provider = provider
@@ -59,6 +65,7 @@ class AuthzMiddleware(BaseHTTPMiddleware):
         self.public_paths = frozenset(public_paths)
         self.missing_credentials_message = missing_credentials_message
         self.authenticate_undeclared = authenticate_undeclared
+        self.find_scope = find_scope
 
     @property
     def provider(self) -> AuthzProvider:
@@ -118,7 +125,13 @@ class AuthzMiddleware(BaseHTTPMiddleware):
                 return result
             principal = result
 
-        ctx = RequestContext.from_connection(request)
+        # What the route declares, for ``find_scope`` and middlewares further in.
+        request.state.authz_actions = tuple(
+            declaration.action.name for declaration in found if declaration.action
+        )
+        scope = await self.find_scope(request, principal) if self.find_scope else None
+        with use_scope(scope):
+            ctx = RequestContext.from_connection(request)
         for declaration in found:
             if declaration.action is None:
                 continue

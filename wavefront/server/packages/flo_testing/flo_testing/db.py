@@ -9,8 +9,9 @@ cluster plus ~0.3s to create 57 tables, once, against ~0.14s per test to clone.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -57,6 +58,29 @@ def _run_admin_statements(url: URL, *statements: str) -> None:
         engine.dispose()
 
 
+async def insert_minimal_row(session, table: sa.Table, **values) -> None:
+    """Insert a row with placeholders for every required column not given.
+
+    Foreign keys go unchecked for the rest of the transaction, so the rows it
+    would refer to need not exist.
+    """
+    placeholders = {str: 'X', int: 1, bool: False, dict: {}, datetime: datetime.now()}
+    for column in table.columns:
+        if column.name in values or column.nullable or column.default is not None:
+            continue
+        if column.server_default is not None:
+            continue
+        python_type = column.type.python_type
+        if isinstance(column.type, sa.Enum):
+            values[column.name] = column.type.enums[0]
+        elif python_type is UUID:
+            values[column.name] = uuid4()
+        else:
+            values[column.name] = placeholders[python_type]
+    await session.execute(sa.text('SET LOCAL session_replication_role = replica'))
+    await session.execute(sa.insert(table).values(values))
+
+
 @pytest.fixture(scope='session')
 def postgres_cluster():
     """One throwaway PostgreSQL cluster for the whole session.
@@ -80,6 +104,8 @@ def postgres_template(postgres_cluster) -> URL:
     # create_all trips over the first unresolved cross-module foreign key.
     import db_repo_module.models  # noqa: F401
     from db_repo_module.database.base import Base
+    from db_repo_module.models.namespace import Namespace
+    from db_repo_module.ownership import DEFAULT_NAMESPACE
 
     cluster_url = make_url(postgres_cluster.url())
 
@@ -93,6 +119,11 @@ def postgres_template(postgres_cluster) -> URL:
     try:
         with engine.begin() as conn:
             Base.metadata.create_all(conn)
+            # A migration adds it: resources created without a namespace go there.
+            default = sa.insert(Namespace).values(
+                id=DEFAULT_NAMESPACE, name=DEFAULT_NAMESPACE
+            )
+            conn.execute(default)
     finally:
         engine.dispose()
 

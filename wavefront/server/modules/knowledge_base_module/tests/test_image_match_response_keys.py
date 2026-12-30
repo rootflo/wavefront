@@ -53,7 +53,7 @@ async def test_union_results_use_primary_and_secondary_scores():
     )
 
     results = await retriever.image_retrieve_clip_dino_union(
-        [0.1], [0.2], uuid.uuid4(), 10, ''
+        [0.1], [0.2], uuid.uuid4(), 10, '', namespace_id='ns-a'
     )
     by_id = {match.document_id: dataclasses.asdict(match) for match in results}
 
@@ -73,7 +73,7 @@ async def test_union_results_use_primary_and_secondary_scores():
 
 def test_exact_match_query_names_score_primary_score():
     sql_query, _ = QueryGenerator().get_image_embedding_dino_exact_match(
-        [0.1], str(uuid.uuid4()), None, None, None, 10
+        [0.1], str(uuid.uuid4()), None, None, None, 10, namespace_id='ns-a'
     )
 
     assert 'AS primary_score' in sql_query
@@ -110,7 +110,14 @@ async def test_exact_match_filters_on_primary_score(monkeypatch):
     retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=repository)
 
     rows = await retriever.exact_match_dino(
-        'base64-image', 'http://inference', uuid.uuid4(), None, None, None, 0.8
+        'base64-image',
+        'http://inference',
+        uuid.uuid4(),
+        None,
+        None,
+        None,
+        0.8,
+        namespace_id='ns-a',
     )
 
     assert [row['primary_score'] for row in rows] == [0.95]
@@ -137,7 +144,7 @@ async def test_union_scores_are_rounded_after_ranking():
     )
 
     results = await retriever.image_retrieve_clip_dino_union(
-        [0.1], [0.2], uuid.uuid4(), 10, ''
+        [0.1], [0.2], uuid.uuid4(), 10, '', namespace_id='ns-a'
     )
 
     assert [match.document_id for match in results] == [higher, lower]
@@ -177,7 +184,14 @@ async def test_exact_match_thresholds_before_rounding(monkeypatch):
     retriever = ImageRagRetrieve(knowledge_base_embeddings_repository=repository)
 
     rows = await retriever.exact_match_dino(
-        'base64-image', 'http://inference', uuid.uuid4(), None, None, None, 0.8
+        'base64-image',
+        'http://inference',
+        uuid.uuid4(),
+        None,
+        None,
+        None,
+        0.8,
+        namespace_id='ns-a',
     )
 
     assert [row['primary_score'] for row in rows] == [0.88]
@@ -193,7 +207,9 @@ async def test_dino_only_matches_score_every_field_with_dino():
         return_value=[_row(other, similarity=0.71234), _row(best, similarity=0.9)]
     )
 
-    results = await retriever.image_retrieve_dino_matches([0.2], uuid.uuid4(), None, '')
+    results = await retriever.image_retrieve_dino_matches(
+        [0.2], uuid.uuid4(), None, '', namespace_id='ns-a'
+    )
     payloads = [dataclasses.asdict(match) for match in results]
 
     assert [p['document_id'] for p in payloads] == [best, other]
@@ -256,13 +272,26 @@ def _retriever():
 
 async def _retrieve(retriever):
     return await retriever.retrieve_images(
-        'aW1hZ2U=', 'http://inference', uuid.uuid4(), 5, '', filter1='BR-1'
+        'aW1hZ2U=',
+        'http://inference',
+        uuid.uuid4(),
+        5,
+        '',
+        filter1='BR-1',
+        namespace_id='ns-a',
     )
 
 
 async def _exact_match(retriever):
     return await retriever.exact_match_dino(
-        'aW1hZ2U=', 'http://inference', uuid.uuid4(), None, None, None, 0.8
+        'aW1hZ2U=',
+        'http://inference',
+        uuid.uuid4(),
+        None,
+        None,
+        None,
+        0.8,
+        namespace_id='ns-a',
     )
 
 

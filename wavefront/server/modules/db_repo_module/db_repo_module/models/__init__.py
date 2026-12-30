@@ -37,7 +37,7 @@ from db_repo_module.models.knowledge_bases import KnowledgeBase
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 from db_repo_module.models.message_processors import MessageProcessors
 from db_repo_module.models.model_schema import ModelSchema
-from db_repo_module.models.namespace import Namespace
+from db_repo_module.models.namespace import Namespace, NamespaceOldName
 from db_repo_module.models.notification_users import NotificationUser
 from db_repo_module.models.notifications import Notification
 from db_repo_module.models.oauth_app import OAuthApp
@@ -102,6 +102,7 @@ __all__ = [
     'MessageProcessors',
     'ModelSchema',
     'Namespace',
+    'NamespaceOldName',
     'Notification',
     'NotificationUser',
     'OAuthApp',

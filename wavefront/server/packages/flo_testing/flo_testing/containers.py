@@ -19,6 +19,7 @@ from unittest.mock import Mock
 
 import pytest
 from db_repo_module.cache.cache_manager import CacheUnavailableError
+from flo_testing.db import StubDbClient
 
 DEFAULT_CONFIG: dict[str, Any] = {
     'web': {'url': 'http://test.example.com'},
@@ -40,6 +41,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 RESET_CODE = 'mock_reset_code'
 LEGACY_RESOLVER = 'user_management_module.authorization.legacy_resolver'
+NAMESPACE_NAMES = 'db_repo_module.namespace_names'
 PASSWORD_RESET_PURPOSE = 'password_reset'
 
 
@@ -256,10 +258,39 @@ def core_containers(db_client, test_user_id, test_session_id, user_config):
     # through these containers, whichever module's routes are under test.
     containers.wire(common_container, modules=[LEGACY_RESOLVER])
     containers.wire(user_container, modules=[LEGACY_RESOLVER])
+    # Every route that takes or answers with a namespace looks up its id or name.
+    containers.wire(db_repo_container, modules=[NAMESPACE_NAMES])
 
     yield containers
 
     containers.unwire_all()
+
+
+@pytest.fixture
+def made_up_namespaces(monkeypatch):
+    """For routes that are tested without a database: any `x` is the name of a
+    namespace whose id is `ns-x`, except `no-such-namespace`. The id of `default` is
+    `default`, as always."""
+    from db_repo_module import namespace_names
+    from db_repo_module.db_repo_container import DatabaseModuleContainer
+
+    async def find_ids(_session, names):
+        return {
+            name: name if name == 'default' or name.startswith('ns-') else f'ns-{name}'
+            for name in names
+        }
+
+    async def find_names(_session, ids):
+        names = {id: id.removeprefix('ns-') for id in ids}
+        return {id: names[id] for id in names if names[id] != 'no-such-namespace'}
+
+    monkeypatch.setattr(namespace_names, 'find_namespace_ids', find_ids)
+    monkeypatch.setattr(namespace_names, 'find_namespace_names', find_names)
+    container = DatabaseModuleContainer()
+    container.db_client.override(StubDbClient(None, contextlib.nullcontext))
+    container.wire(modules=[NAMESPACE_NAMES])
+    yield
+    container.unwire()
 
 
 @pytest.fixture

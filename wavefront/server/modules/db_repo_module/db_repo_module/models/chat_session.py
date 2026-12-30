@@ -7,9 +7,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 
 
-class ChatSession(Base):
+class ChatSession(KeyedChild, Base):
     """One user's conversation thread with one chatbot.
 
     Named `chat_sessions` rather than `sessions` because `Session` /
@@ -22,6 +23,8 @@ class ChatSession(Base):
 
     __tablename__ = 'chat_sessions'
     __table_args__ = (
+        # No ondelete: chatbot deletion is soft, so sessions must outlive it.
+        belongs_to('chatbots', 'chatbot_id'),
         # Leads with user_id, so this doubles as the index for that foreign key
         # as well as serving the "my sessions, newest first" listing.
         Index(
@@ -34,10 +37,7 @@ class ChatSession(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    # No ondelete: chatbot deletion is soft, so sessions must outlive it.
-    chatbot_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('chatbots.id'), nullable=False, index=True
-    )
+    chatbot_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey('user.id', ondelete='CASCADE'), nullable=False
     )

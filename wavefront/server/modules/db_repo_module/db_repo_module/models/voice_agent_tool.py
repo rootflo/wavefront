@@ -3,11 +3,12 @@ from datetime import datetime
 from typing import Optional
 import enum
 
-from sqlalchemy import Enum as SQLEnum, String, Text, func
+from sqlalchemy import Enum as SQLEnum, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
 class ToolType(str, enum.Enum):
@@ -19,15 +20,19 @@ class ToolType(str, enum.Enum):
     APP = 'app'
 
 
-class VoiceAgentTool(Base):
+class VoiceAgentTool(Copyable, Base):
     __tablename__ = 'voice_agent_tools'
+    __table_args__ = (
+        UniqueConstraint(
+            'namespace', 'name', name='uq_voice_agent_tools_namespace_name'
+        ),
+        one_original('voice_agent_tools'),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    name: Mapped[str] = mapped_column(
-        String(length=100), nullable=False, unique=True, index=True
-    )
+    name: Mapped[str] = mapped_column(String(length=100), nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(length=255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     tool_type: Mapped[ToolType] = mapped_column(
@@ -56,6 +61,10 @@ class VoiceAgentTool(Base):
         """Convert model to dictionary"""
         result = {}
         for column in self.__table__.columns:
+            # Old servers and workers rebuild the model from this dict (it is
+            # cached) and fail on a column they do not know.
+            if column.name in ('namespace', 'is_original'):
+                continue
             value = getattr(self, column.name)
 
             # Handle UUID serialization

@@ -12,6 +12,7 @@ occur, because the audit is only ever written after the mutation commits.
 
 import uuid
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -37,6 +38,13 @@ class DatasourceAuditLog(Base):
     # that row, and a FK would either cascade this trail away or block the
     # delete. An audit record has to outlive the thing it audits.
     datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+
+    # The namespace the change was made for, or the datasource's if the caller
+    # named none. No foreign key, for the same reason. Null on rows from before
+    # this was recorded, and where it could not be looked up.
+    namespace_id: Mapped[Optional[str]] = mapped_column(
+        'namespace', String(length=255), nullable=True
+    )
 
     # Denormalized for the same reason there is no FK: once the datasource is
     # gone, this row is the only surviving record of what type it was.

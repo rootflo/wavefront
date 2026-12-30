@@ -6,9 +6,10 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import NamespaceOwned
 
 
-class ScheduledJob(Base):
+class ScheduledJob(NamespaceOwned, Base):
     __tablename__ = 'scheduled_job'
 
     id: Mapped[uuid.UUID] = mapped_column(

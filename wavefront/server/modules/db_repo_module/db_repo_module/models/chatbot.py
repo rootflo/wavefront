@@ -4,12 +4,13 @@ from typing import Any, Optional
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class Chatbot(Base):
+class Chatbot(Copyable, Base):
     """A configured text chatbot: a system prompt bound to an LLM config.
 
     Distinct from `agents`, whose prompts live in versioned YAML in cloud storage
@@ -22,6 +23,7 @@ class Chatbot(Base):
 
     __tablename__ = 'chatbots'
     __table_args__ = (
+        one_original('chatbots'),
         # Partial, not a plain UniqueConstraint: deletes here are soft, so a
         # global constraint would let a deleted row keep reserving its name
         # forever. Deleting `support-bot` and creating it again is a routine
@@ -40,16 +42,17 @@ class Chatbot(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    namespace: Mapped[str] = mapped_column(
-        ForeignKey('namespaces.name'), nullable=False, index=True
+    namespace_id: Mapped[str] = mapped_column(
+        'namespace', ForeignKey('namespaces.id'), primary_key=True, index=True
     )
+    # Until the services use namespace_id.
+    namespace: Mapped[str] = synonym('namespace_id')
     name: Mapped[str] = mapped_column(String(length=255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     welcome_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    llm_config_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('llm_inference_config.id'), nullable=False, index=True
-    )
+    # The one in this namespace, or else the original: not a foreign key.
+    llm_config_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     # Per-chatbot overrides on top of the llm_inference_config row. Only
     # `temperature` is honoured today.
     #
@@ -82,7 +85,7 @@ class Chatbot(Base):
     def to_dict(self):
         return {
             'id': str(self.id),
-            'namespace': self.namespace,
+            'namespace': self.namespace_id,
             'name': self.name,
             'description': self.description,
             'system_prompt': self.system_prompt,

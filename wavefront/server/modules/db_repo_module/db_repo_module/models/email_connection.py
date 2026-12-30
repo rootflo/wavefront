@@ -1,14 +1,15 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text, func, text
+from sqlalchemy import Boolean, Index, String, Text, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import NamespaceOwned
 
 
-class EmailConnection(Base):
+class EmailConnection(NamespaceOwned, Base):
     """One mailbox a user connected through an `oauth_apps` registration.
 
     The single source of OAuth tokens for every email feature: triggers watch
@@ -31,11 +32,9 @@ class EmailConnection(Base):
         index=True,
         comment='possible values: gmail, outlook',
     )
+    # The one in this namespace, or else the original: not a foreign key.
     oauth_app_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey('oauth_apps.id', ondelete='RESTRICT'),
-        nullable=False,
-        index=True,
+        UUID(as_uuid=True), nullable=False, index=True
     )
     mailbox_email: Mapped[str] = mapped_column(
         String(length=320), nullable=False, index=True
@@ -85,6 +84,7 @@ class EmailConnection(Base):
     def to_dict(self):
         return {
             'id': str(self.id),
+            'namespace_id': self.namespace_id,
             'name': self.name,
             'provider': self.provider,
             'oauth_app_id': str(self.oauth_app_id),

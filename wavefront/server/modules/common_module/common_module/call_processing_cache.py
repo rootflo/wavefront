@@ -30,6 +30,7 @@ class CallProcessingCacheInvalidator:
         config_type: str,
         config_id: UUID | str,
         operation: str = 'update',
+        namespace_id: str | None = None,
     ) -> bool:
         """Invalidate one cached config in call_processing.
 
@@ -39,6 +40,7 @@ class CallProcessingCacheInvalidator:
             config_id: UUID of the config, or a string identifier such as the
                 phone number for ``inbound_number``
             operation: create, update or delete (used for logging only)
+            namespace_id: Whose copy changed, when the sender knows
 
         Returns:
             True on success, False otherwise. Failures are logged as warnings.
@@ -57,6 +59,8 @@ class CallProcessingCacheInvalidator:
             headers['X-Passthrough'] = self.passthrough_secret
         resource_id = str(config_id) if isinstance(config_id, UUID) else config_id
         payload = {'config_type': config_type, 'config_id': resource_id}
+        if namespace_id:
+            payload['namespace_id'] = namespace_id
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:

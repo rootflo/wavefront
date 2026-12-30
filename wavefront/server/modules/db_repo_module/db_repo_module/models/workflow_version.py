@@ -1,26 +1,29 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, UniqueConstraint, func
+from sqlalchemy import UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 
 
-class WorkflowVersion(Base):
+class WorkflowVersion(KeyedChild, Base):
     __tablename__ = 'workflow_versions'
     __table_args__ = (
         UniqueConstraint(
-            'workflow_id', 'version', name='uq_workflow_versions_workflow_id_version'
+            'workflow_id',
+            'version',
+            'namespace',
+            name='uq_workflow_versions_workflow_id_version',
         ),
+        belongs_to('workflows', 'workflow_id', ondelete='CASCADE'),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    workflow_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('workflows.id', ondelete='CASCADE'), nullable=False, index=True
-    )
+    workflow_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     version: Mapped[int] = mapped_column(nullable=False)
     is_deleted: Mapped[bool] = mapped_column(nullable=False, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(default=func.now())

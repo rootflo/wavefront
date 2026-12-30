@@ -183,6 +183,7 @@ async def test_get_documents_success(
     test_file_2.size = len(file_content_2)
     async with test_session() as session:
         new_kb_document_2 = KnowledgeBaseDocuments(
+            namespace_id='default',
             knowledge_base_id=kb_id,
             file_path='gcs_url/doc2.pdf',
             file_name='doc2.pdf',
@@ -227,6 +228,7 @@ async def test_get_documents_filter_by_type(
     # Manually add documents of different types
     async with test_session() as session:
         doc1 = KnowledgeBaseDocuments(
+            namespace_id='default',
             knowledge_base_id=kb_id,
             file_path='gcs_url/file1.txt',
             file_name='file1.txt',
@@ -234,6 +236,7 @@ async def test_get_documents_filter_by_type(
             file_size=100,
         )
         doc2 = KnowledgeBaseDocuments(
+            namespace_id='default',
             knowledge_base_id=kb_id,
             file_path='gcs_url/file2.pdf',
             file_name='file2.pdf',
@@ -241,6 +244,7 @@ async def test_get_documents_filter_by_type(
             file_size=200,
         )
         doc3 = KnowledgeBaseDocuments(
+            namespace_id='default',
             knowledge_base_id=kb_id,
             file_path='gcs_url/file3.txt',
             file_name='file3.txt',
@@ -316,6 +320,7 @@ async def test_delete_document_success(
     doc_id = uuid4()
     async with test_session() as session:
         new_kb_document = KnowledgeBaseDocuments(
+            namespace_id='default',
             id=doc_id,
             knowledge_base_id=kb_id,
             file_path='gcs_url/doc_to_delete.txt',

@@ -5,10 +5,12 @@ from typing import Dict, Optional, Tuple
 import uuid
 
 from sqlalchemy import CheckConstraint
+from sqlalchemy import UniqueConstraint
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 from .knowledge_base_embeddings import TEXT_EMBEDDING_DIM
 
 # Image knowledge bases embed with CLIP (vector_size) and DINOv3 (vector_size_1)
@@ -31,16 +33,18 @@ KB_VECTOR_SIZES: Dict[KnowledgeBaseType, Tuple[int, Optional[int]]] = {
 }
 
 
-class KnowledgeBase(Base):
+class KnowledgeBase(Copyable, Base):
     __tablename__ = 'knowledge_bases'
     __table_args__ = (
         CheckConstraint("type IN ('text', 'image')", name='ck_knowledge_bases_type'),
+        UniqueConstraint('namespace', 'name', name='uq_knowledge_bases_namespace_name'),
+        one_original('knowledge_bases'),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    name: Mapped[str] = mapped_column(nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(nullable=False)
     description: Mapped[str] = mapped_column(nullable=True)
     type: Mapped[str] = mapped_column(nullable=False)
     vector_size: Mapped[int] = mapped_column(nullable=True)
@@ -50,14 +54,14 @@ class KnowledgeBase(Base):
 
     def to_dict(self):
         result = {}
-        for column in self.__table__.columns:
-            value = getattr(self, column.name)
+        for column in self.__mapper__.column_attrs:
+            value = getattr(self, column.key)
             if isinstance(value, uuid.UUID):
-                result[column.name] = str(value)
+                result[column.key] = str(value)
             elif isinstance(value, datetime):
-                result[column.name] = value.isoformat()
-            elif column.name == 'meta':
-                result[column.name] = json.loads(value) if value else None
+                result[column.key] = value.isoformat()
+            elif column.key == 'meta':
+                result[column.key] = json.loads(value) if value else None
             else:
-                result[column.name] = value
+                result[column.key] = value
         return result

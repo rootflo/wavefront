@@ -47,6 +47,26 @@ a factory `(service: str, default: AuthzProvider) -> AuthzProvider`, so a
 provider can keep the service's default authenticator and replace only the
 authorizer. An unknown name fails at startup rather than falling back.
 
+## Namespaces
+
+Two actions say who may use which namespace. Floware asks them for each request
+once `NAMESPACE_ENFORCEMENT` is `report` or `enforce`, but not for its own services.
+
+- `namespaces:UseNamespace`, with the resource `ResourceRef('namespace', <id>)`:
+  the namespace that the request names, or `default` if it names none. The id never
+  changes, while the name can. By default everyone who is signed in may, so this is
+  the one for a provider to answer.
+  `GET /v1/namespaces` without a header is not refused. It asks this for each
+  namespace, and lists only the usable ones. Everywhere else, a caller who may not
+  use `default` has to name another one.
+- `namespaces:UseAllNamespaces`: every namespace at once. By default only admins may.
+  A service never may, unless it is one of our own.
+
+For every other action, `RequestContext.namespace` says where it would be done: the id
+of the namespace, or `*` for all of them. So a provider can let someone edit agents in
+one namespace and only see them in another. It is `None` when a request names none and
+namespaces are not enforced. The default provider does not look at it.
+
 ## CLI
 
 ```bash
