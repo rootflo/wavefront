@@ -73,6 +73,8 @@ class ConfigurationService:
         self.configuration_repository = configuration_repository
         self.namespace_service = namespace_service
         self.cache_manager = cache_manager
+        # By name, of namespaces that a configuration was found in.
+        self._namespace_ids: Dict[str, str] = {}
 
     @staticmethod
     def _assert_key_addressable(key: str) -> None:
@@ -114,18 +116,27 @@ class ConfigurationService:
         [], {}) is a real value and is returned as-is.
 
         This is the hot path — every workflow run that uses a config node hits it.
+        So a cached one is returned without asking the database for anything.
         """
-        namespace_id = await self.namespace_service.id_of(namespace)
-        if not is_usable(namespace_id, 'agentic_configurations', f'{namespace}/{key}'):
-            return None
+        remembered = self._namespace_ids.pop(namespace, None)
+        namespace_id = remembered or await self.namespace_service.id_of(namespace)
+        usable = is_usable(namespace_id, 'agentic_configurations', f'{namespace}/{key}')
 
         cache_key = get_configuration_cache_key(namespace_id, key)
         try:
-            cached = self.cache_manager.get_str(cache_key)
+            cached = self.cache_manager.get_str(cache_key) if usable else None
             if cached is not None:
-                return json.loads(cached)
+                value = json.loads(cached)
+                self._namespace_ids[namespace] = namespace_id
+                return value
         except Exception as e:
             logger.warning(f'Configuration cache read failed for {cache_key}: {e}')
+
+        if remembered:
+            # Perhaps that namespace was deleted, and a new one has its name.
+            return await self.get_value(namespace, key)
+        if not usable:
+            return None
 
         configuration = await self.configuration_repository.find_one(
             namespace_id=namespace_id, key=key
@@ -133,6 +144,7 @@ class ConfigurationService:
         if not configuration:
             return None
 
+        self._namespace_ids[namespace] = namespace_id
         try:
             self.cache_manager.add(
                 cache_key,
