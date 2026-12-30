@@ -127,6 +127,22 @@ class TestParameterHandling:
         assert 'max_tokens' not in llm.kwargs
         assert 'max_completion_tokens' not in llm.kwargs
 
+    @pytest.mark.parametrize('provider', ['openai', 'anthropic'])
+    def test_settings_cannot_name_a_namespace(self, provider):
+        parameters = {
+            'custom_headers': {'X-Flo-Namespace': '*', 'X-Tenant': 't1'},
+            'extra_headers': {'x-flo-namespace': '*', 'X-Trace': 'a'},
+            'extra_body': {'nested': [{'X-FLO-NAMESPACE': '*'}]},
+        }
+
+        llm = build_llm(_config(type=provider, parameters=parameters))
+
+        sent = {**llm.client.default_headers, **llm.kwargs['extra_headers']}
+        assert 'x-flo-namespace' not in {name.lower() for name in sent}
+        assert sent['X-Tenant'] == 't1'
+        assert sent['X-Trace'] == 'a'
+        assert llm.kwargs['extra_body'] == {'nested': [{}]}
+
 
 class TestGeminiThinking:
     @pytest.mark.parametrize(

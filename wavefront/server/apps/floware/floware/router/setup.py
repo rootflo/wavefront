@@ -2,7 +2,6 @@ from fastapi import FastAPI
 
 from agents_module.controllers.agent_controller import agents_router
 from agents_module.controllers.async_inference_controller import async_router
-from agents_module.controllers.namespace_controller import namespace_router
 from agents_module.controllers.workflow_controller import workflows_router
 from api_services_module.secrets.secret_controller import secret_router
 from auth_module.controllers.hmac_controller import hmac_router
@@ -29,6 +28,7 @@ from llm_inference_config_module.controllers.inference_proxy_controller import (
 from llm_inference_config_module.controllers.llm_inference_config_controller import (
     llm_inference_config_router,
 )
+from namespaces_module.controllers.namespace_controller import namespace_router
 from plugins_module.controllers.authenticator_controller import authenticator_router
 from plugins_module.controllers.cloud_storage_controller import cloud_storage_router
 from plugins_module.controllers.configuration_controller import configuration_router

@@ -6,9 +6,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import NamespaceOwned
 
 
-class GuardrailPolicy(Base):
+class GuardrailPolicy(NamespaceOwned, Base):
     """Per-namespace AI guardrail policy.
 
     Scoped on `namespace` to match how agents and agentic configurations are
@@ -23,8 +24,8 @@ class GuardrailPolicy(Base):
 
     __tablename__ = 'guardrail_policies'
 
-    namespace: Mapped[str] = mapped_column(
-        ForeignKey('namespaces.name'), primary_key=True
+    namespace_id: Mapped[str] = mapped_column(
+        'namespace', ForeignKey('namespaces.id'), primary_key=True
     )
 
     #: The master switch. When false the engine short-circuits and no safety
@@ -60,7 +61,7 @@ class GuardrailPolicy(Base):
 
     def to_dict(self):
         return {
-            'namespace': self.namespace,
+            'namespace_id': self.namespace_id,
             'is_enabled': self.is_enabled,
             'mode': self.mode,
             'policy_config': self.policy_config,

@@ -49,6 +49,15 @@ class Principal:
         return self.id
 
     @property
+    def caller(self) -> str:
+        """Who this is, for logs. Services of one kind all share an ``id``."""
+        return (
+            self.attributes.get('client_key')
+            or self.attributes.get('spiffe_id')
+            or self.id
+        )
+
+    @property
     def is_anonymous(self) -> bool:
         return self.type is PrincipalType.ANONYMOUS
 

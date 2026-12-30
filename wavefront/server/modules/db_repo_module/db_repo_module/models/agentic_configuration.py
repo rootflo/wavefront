@@ -7,9 +7,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class AgenticConfiguration(Base):
+class AgenticConfiguration(Copyable, Base):
     """Static reference data read at workflow execution time.
 
     Thresholds, limits, lookup tables — anything a deterministic step needs but
@@ -25,6 +26,7 @@ class AgenticConfiguration(Base):
         UniqueConstraint(
             'namespace', 'key', name='uq_agentic_configurations_namespace_key'
         ),
+        one_original('agentic_configurations'),
     )
 
     # Surrogate. Lookups address a row by (namespace, key); this exists so a
@@ -32,8 +34,8 @@ class AgenticConfiguration(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    namespace: Mapped[str] = mapped_column(
-        ForeignKey('namespaces.name'), nullable=False, index=True
+    namespace_id: Mapped[str] = mapped_column(
+        'namespace', ForeignKey('namespaces.id'), primary_key=True, index=True
     )
     key: Mapped[str] = mapped_column(String(length=255), nullable=False)
     value: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
@@ -50,7 +52,7 @@ class AgenticConfiguration(Base):
     def to_dict(self):
         return {
             'id': str(self.id),
-            'namespace': self.namespace,
+            'namespace_id': self.namespace_id,
             'key': self.key,
             'value': self.value,
             'description': self.description,

@@ -9,11 +9,12 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from authz_module.enforcement import is_usable
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.models.agentic_configuration import AgenticConfiguration
-from db_repo_module.models.namespace import Namespace
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from common_module.log.logger import logger
+from namespaces_module.services.namespace_service import NamespaceService
 
 # Configs are static and read on every workflow run, so they cache well. Writes
 # invalidate explicitly, making the TTL a backstop rather than the mechanism.
@@ -27,14 +28,6 @@ CONFIGURATION_KEY_PATTERN = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]*$')
 
 def get_configuration_cache_key(namespace: str, key: str) -> str:
     return f'configuration:{namespace}:{key}'
-
-
-class NamespaceNotFoundError(Exception):
-    """The namespace a configuration was written to does not exist.
-
-    Raised in preference to letting the foreign key fail, which would surface as
-    an opaque IntegrityError and a 500. The caller almost always mistyped.
-    """
 
 
 class ConfigurationAlreadyExistsError(Exception):
@@ -52,7 +45,7 @@ class InvalidConfigurationKeyError(Exception):
     The pattern matches validate_agent_workflow_name in agents_module, which
     restricts agent and workflow names for the same reason. It is duplicated
     rather than imported to avoid giving plugins_module a dependency on
-    agents_module (see _assert_namespace_exists).
+    agents_module.
     """
 
 
@@ -74,22 +67,12 @@ class ConfigurationService:
     def __init__(
         self,
         configuration_repository: SQLAlchemyRepository[AgenticConfiguration],
-        namespace_repository: SQLAlchemyRepository[Namespace],
+        namespace_service: NamespaceService,
         cache_manager: CacheManager,
     ) -> None:
         self.configuration_repository = configuration_repository
-        self.namespace_repository = namespace_repository
+        self.namespace_service = namespace_service
         self.cache_manager = cache_manager
-
-    async def _assert_namespace_exists(self, namespace: str) -> None:
-        # Deliberately not get-or-create, the way AgentCrudService does it:
-        # namespace_service lives in agents_module, and importing it here would
-        # give plugins_module a cross-module dependency it does not have.
-        if not await self.namespace_repository.find_one(name=namespace):
-            raise NamespaceNotFoundError(
-                f"Namespace '{namespace}' does not exist. "
-                'Create it first via POST /v1/namespaces.'
-            )
 
     @staticmethod
     def _assert_key_addressable(key: str) -> None:
@@ -112,14 +95,15 @@ class ConfigurationService:
                 'scalar; use DELETE to remove a configuration.'
             )
 
-    def _invalidate(self, namespace: str, key: str) -> None:
+    def _invalidate(self, namespace_id: str, key: str) -> None:
         try:
-            self.cache_manager.remove(get_configuration_cache_key(namespace, key))
+            self.cache_manager.remove(get_configuration_cache_key(namespace_id, key))
         except Exception as e:
             # A stale cache entry is recoverable (it expires); failing the write
             # after the row is committed is not.
             logger.warning(
-                f'Failed to invalidate configuration cache for {namespace}/{key}: {e}'
+                f'Failed to invalidate configuration cache '
+                f'for {namespace_id}/{key}: {e}'
             )
 
     async def get_value(self, namespace: str, key: str) -> Optional[Any]:
@@ -131,7 +115,11 @@ class ConfigurationService:
 
         This is the hot path — every workflow run that uses a config node hits it.
         """
-        cache_key = get_configuration_cache_key(namespace, key)
+        namespace_id = await self.namespace_service.id_of(namespace)
+        if not is_usable(namespace_id, 'agentic_configurations', f'{namespace}/{key}'):
+            return None
+
+        cache_key = get_configuration_cache_key(namespace_id, key)
         try:
             cached = self.cache_manager.get_str(cache_key)
             if cached is not None:
@@ -140,7 +128,7 @@ class ConfigurationService:
             logger.warning(f'Configuration cache read failed for {cache_key}: {e}')
 
         configuration = await self.configuration_repository.find_one(
-            namespace=namespace, key=key
+            namespace_id=namespace_id, key=key
         )
         if not configuration:
             return None
@@ -165,18 +153,20 @@ class ConfigurationService:
     ) -> Dict[str, Any]:
         self._assert_key_addressable(key)
         self._assert_value_not_null(value)
-        await self._assert_namespace_exists(namespace)
+        namespace_id = await self.namespace_service.require_namespace(namespace)
 
-        if await self.configuration_repository.find_one(namespace=namespace, key=key):
+        if await self.configuration_repository.find_one(
+            namespace_id=namespace_id, key=key
+        ):
             raise ConfigurationAlreadyExistsError(
                 f"Configuration '{key}' already exists in namespace '{namespace}'. "
                 'Use PUT to replace it.'
             )
 
         configuration = await self.configuration_repository.create(
-            namespace=namespace, key=key, value=value, description=description
+            namespace_id=namespace_id, key=key, value=value, description=description
         )
-        self._invalidate(namespace, key)
+        self._invalidate(namespace_id, key)
         return AgenticConfiguration.to_dict(configuration)
 
     async def upsert(
@@ -188,31 +178,34 @@ class ConfigurationService:
     ) -> Dict[str, Any]:
         self._assert_key_addressable(key)
         self._assert_value_not_null(value)
-        await self._assert_namespace_exists(namespace)
+        namespace_id = await self.namespace_service.require_namespace(namespace)
 
         # The repository's upsert returns None, so the row is read back to
         # report what was actually stored (including the server-set timestamps).
         await self.configuration_repository.upsert(
-            filters={'namespace': namespace, 'key': key},
+            filters={'namespace_id': namespace_id, 'key': key},
             value=value,
             description=description,
         )
-        self._invalidate(namespace, key)
+        self._invalidate(namespace_id, key)
 
         configuration = await self.configuration_repository.find_one(
-            namespace=namespace, key=key
+            namespace_id=namespace_id, key=key
         )
         return AgenticConfiguration.to_dict(configuration)
 
     async def delete(self, namespace: str, key: str) -> bool:
+        namespace_id = await self.namespace_service.id_of(namespace)
         existing = await self.configuration_repository.find_one(
-            namespace=namespace, key=key
+            namespace_id=namespace_id, key=key
         )
         if not existing:
             return False
 
-        await self.configuration_repository.delete_all(namespace=namespace, key=key)
-        self._invalidate(namespace, key)
+        await self.configuration_repository.delete_all(
+            namespace_id=namespace_id, key=key
+        )
+        self._invalidate(namespace_id, key)
         return True
 
     async def list(self, namespace: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -221,12 +214,14 @@ class ConfigurationService:
         `value` is omitted: a document can be large, and a listing is for
         discovery, not for reading the documents.
         """
-        filters = {'namespace': namespace} if namespace else {}
+        filters = {}
+        if namespace:
+            filters['namespace_id'] = await self.namespace_service.id_of(namespace)
         configurations = await self.configuration_repository.find(**filters)
         return [
             {
                 'id': str(configuration.id),
-                'namespace': configuration.namespace,
+                'namespace_id': configuration.namespace_id,
                 'key': configuration.key,
                 'description': configuration.description,
                 'created_at': configuration.created_at.isoformat(),

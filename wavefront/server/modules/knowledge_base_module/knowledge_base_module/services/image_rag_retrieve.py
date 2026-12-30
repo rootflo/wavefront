@@ -161,6 +161,8 @@ class ImageRagRetrieve:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ) -> list[ImageMatch]:
         """Nearest-neighbor (HNSW) image search with DINO. The inference
         service computes only the DINO query vector."""
@@ -182,6 +184,7 @@ class ImageRagRetrieve:
             document_date_end=document_date_end,
             created_at_start=created_at_start,
             created_at_end=created_at_end,
+            namespace_id=namespace_id,
         )
 
     async def exact_match_dino(
@@ -201,6 +204,8 @@ class ImageRagRetrieve:
         created_at_start=None,
         created_at_end=None,
         max_candidates: Optional[int] = None,
+        *,
+        namespace_id: str,
     ) -> list[dict]:
         """
         Exact (non-ANN) DINO similarity match over documents in `kb_id`,
@@ -252,11 +257,14 @@ class ImageRagRetrieve:
                     filter6,
                     created_at_start,
                     created_at_end,
+                    namespace_id=namespace_id,
                 )
             )
             raw_rows = await self.knowledge_base_embeddings_repository.execute_query(
                 sql_query,
                 query_params,
+                # The caller loaded the knowledge base it is limited to.
+                namespace_checked=True,
             )
         except SQLAlchemyError as e:
             raise RuntimeError(
@@ -295,10 +303,13 @@ class ImageRagRetrieve:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ):
         """Search for similar images using the CLIP embedding only."""
         params = {
             'kb_id': kb_id,
+            'namespace_id': namespace_id,
             'top_k': top_k,
             'filter1': filter1,
             'filter2': filter2,
@@ -320,6 +331,8 @@ class ImageRagRetrieve:
                 sql_query,
                 query_params,
                 ef_search=ef_search,
+                # The caller loaded the knowledge base it is limited to.
+                namespace_checked=True,
             )
         except SQLAlchemyError as e:
             raise RuntimeError(f'Failed to execute the query for retrieval images: {e}')
@@ -340,6 +353,8 @@ class ImageRagRetrieve:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ):
         """
         Search for similar images using the DINO embedding only, as its own
@@ -347,6 +362,7 @@ class ImageRagRetrieve:
         """
         params = {
             'kb_id': kb_id,
+            'namespace_id': namespace_id,
             'top_k': top_k,
             'filter1': filter1,
             'filter2': filter2,
@@ -368,6 +384,8 @@ class ImageRagRetrieve:
                 sql_query,
                 query_params,
                 ef_search=ef_search,
+                # The caller loaded the knowledge base it is limited to.
+                namespace_checked=True,
             )
         except SQLAlchemyError as e:
             raise RuntimeError(f'Failed to execute the query for retrieval images: {e}')
@@ -388,6 +406,8 @@ class ImageRagRetrieve:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ) -> list[ImageMatch]:
         """
         DINO-only nearest-neighbor search, in the same `ImageMatch` shape as
@@ -412,6 +432,7 @@ class ImageRagRetrieve:
             document_date_end,
             created_at_start,
             created_at_end,
+            namespace_id=namespace_id,
         )
         results = []
         for row in rows:
@@ -456,6 +477,8 @@ class ImageRagRetrieve:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ) -> list[ImageMatch]:
         """
         Search for similar images by taking the union of independent CLIP
@@ -501,6 +524,7 @@ class ImageRagRetrieve:
                 document_date_end,
                 created_at_start,
                 created_at_end,
+                namespace_id=namespace_id,
             ),
             self.image_retrieve_dino(
                 dino_embedding,
@@ -517,6 +541,7 @@ class ImageRagRetrieve:
                 document_date_end,
                 created_at_start,
                 created_at_end,
+                namespace_id=namespace_id,
             ),
         )
 

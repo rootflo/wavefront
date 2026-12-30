@@ -1,16 +1,23 @@
+from collections.abc import Iterable
 from typing import Any, Generic, Type, TypeVar
 
+from sqlalchemy import and_
 from sqlalchemy import delete
 from sqlalchemy import func
-from sqlalchemy import insert
 from sqlalchemy import select
-from sqlalchemy import update
+from sqlalchemy import true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.sql import text
 
+from ..copies import USED
+from ..copies import choose
 from ..database.base import Base
 from ..database.connection import DatabaseClient
+from ..ownership import CHILD_RULES
+from ..ownership import COPYABLE
+from ..ownership import FOUND_BY_NAME
+from ..ownership import KEYED_CHILDREN
 
 T = TypeVar('T', bound=Base)  # type: ignore
 
@@ -24,6 +31,64 @@ class SQLAlchemyRepository(Generic[T]):
         """
         self.model: Type[T] = model
         self.session: async_sessionmaker[AsyncSession] = db_client.session
+
+    def _is_ambiguous(self, filters: dict[str, Any]) -> bool:
+        """Whether these filters can match the rows of several namespaces that have
+        the same id, or the same name."""
+        table = self.model.__tablename__
+        if 'namespace_id' in filters:
+            return False
+        if table in KEYED_CHILDREN and CHILD_RULES[table].parent in filters:
+            raise TypeError(
+                f'{CHILD_RULES[table].parent} alone does not say which {table}: '
+                'also filter by the namespace_id of the parent'
+            )
+        return (table in COPYABLE and 'id' in filters) or (
+            table in FOUND_BY_NAME and 'name' in filters
+        )
+
+    async def _find_meant(
+        self,
+        session: AsyncSession,
+        filters: dict[str, Any],
+        *,
+        changing: bool = False,
+        order: Any = None,
+    ) -> list[T]:
+        """The rows that ids mean, or names, when no namespace is named."""
+        by = 'id' if 'id' in filters else 'name'
+        others = {key: value for key, value in filters.items() if key != by}
+        matches = and_(true(), *self._conditions(others))
+        query = select(self.model, matches).where(*self._conditions({by: filters[by]}))
+        if by == 'name':
+            # Rows with the same name are not copies of each other. One that is
+            # deleted, for example, must not hide the others.
+            query = query.where(matches)
+        if order is not None:
+            query = query.order_by(order)
+
+        def used(rows: Iterable[Any]) -> list[T]:
+            rows = list(rows)
+            same: dict[Any, list[T]] = {}
+            for row, _ in rows:
+                same.setdefault(getattr(row, by), []).append(row)
+            meant = {id(choose(copies, changing)) for copies in same.values()}
+            return [row for row, matching in rows if matching and id(row) in meant]
+
+        return used(await session.execute(query, execution_options={USED: used}))
+
+    def _conditions(self, filters: dict[str, Any]) -> list:
+        return [
+            getattr(self.model, key).in_(value)
+            if isinstance(value, list)
+            else getattr(self.model, key) == value
+            for key, value in filters.items()
+        ]
+
+    async def find_copies(self, id: Any) -> list[T]:
+        """Everything with this id, in any namespace, deleted or not."""
+        async with self.session() as session:
+            return (await session.scalars(select(self.model).filter_by(id=id))).all()
 
     async def create(self, *, session: AsyncSession | None = None, **kwargs) -> T:
         """
@@ -87,25 +152,33 @@ class SQLAlchemyRepository(Generic[T]):
         """
         Find all records in the database matching the given filters.
 
-        :param filters: The filters to apply to the query.
+        :param filters: The filters to apply to the query. An id that several
+            namespaces have means one of them, as ``copies`` says.
         :param order_by: Column name to sort by, or a (column, direction) tuple
             where direction is 'asc' or 'desc'. Defaults to ascending.
         :return: A list of matching model instances.
         """
 
-        def _apply_order(query):
+        def _order():
             if order_by is None:
-                return query
+                return None
             if isinstance(order_by, tuple):
                 column, direction = order_by
             else:
                 column, direction = order_by, 'asc'
             col = getattr(self.model, column)
-            return query.order_by(col.desc() if direction == 'desc' else col.asc())
+            return col.desc() if direction == 'desc' else col.asc()
+
+        def _apply_order(query):
+            order = _order()
+            return query if order is None else query.order_by(order)
 
         if 'session' in filters and isinstance(filters['session'], AsyncSession):
             session = filters['session']
             del filters['session']
+            if self._is_ambiguous(filters):
+                found = await self._find_meant(session, filters, order=_order())
+                return found[:limit]
             query = select(self.model)
             for key, value in filters.items():
                 if isinstance(value, list):
@@ -117,6 +190,9 @@ class SQLAlchemyRepository(Generic[T]):
 
         async with self.session() as session:
             session: AsyncSession
+            if self._is_ambiguous(filters):
+                found = await self._find_meant(session, filters, order=_order())
+                return found[:limit]
             query = select(self.model)
             for key, value in filters.items():
                 if isinstance(value, list):
@@ -126,15 +202,21 @@ class SQLAlchemyRepository(Generic[T]):
             query = _apply_order(query).limit(limit)
             return (await session.scalars(query)).all()
 
-    async def find_one(self, **filters) -> T | None:
+    async def find_one(self, *, changing: bool = False, **filters) -> T | None:
         """
         Find the first record in the database matching the given filters.
 
-        :param filters: The filters to apply to the query.
+        :param filters: The filters to apply to the query. An id that several
+            namespaces have means one of them, as ``copies`` says.
+        :param changing: Set it to load what will be changed or deleted. Then only
+            the namespace that is named counts, not what else can be read from it.
         :return: The first matching model instance, or None if no match is found.
         """
         async with self.session() as session:
             session: AsyncSession
+            if self._is_ambiguous(filters):
+                found = await self._find_meant(session, filters, changing=changing)
+                return found[0] if found else None
             query = select(self.model)
             for key, value in filters.items():
                 query = query.where(getattr(self.model, key) == value)
@@ -156,10 +238,12 @@ class SQLAlchemyRepository(Generic[T]):
         """
         async with self.session() as session:
             session: AsyncSession
-            query = select(self.model)
-            for key, value in filters.items():
-                query = query.where(getattr(self.model, key) == value)
-            instance = await session.scalar(query)
+            if self._is_ambiguous(filters):
+                found = await self._find_meant(session, filters, changing=True)
+                instance = found[0] if found else None
+            else:
+                query = select(self.model).where(*self._conditions(filters))
+                instance = await session.scalar(query)
             if instance:
                 for key, value in update_data.items():
                     setattr(instance, key, value)
@@ -182,20 +266,27 @@ class SQLAlchemyRepository(Generic[T]):
         """
         session_param = filters.pop('session', None)
         if isinstance(session_param, AsyncSession):
-            query = delete(self.model)
-            for key, value in filters.items():
-                query = query.where(getattr(self.model, key) == value)
-            await session_param.execute(query)
+            await self._delete(session_param, filters)
             return True
 
         async with self.session() as session:
             session: AsyncSession
-            query = delete(self.model)
-            for key, value in filters.items():
-                query = query.where(getattr(self.model, key) == value)
-            await session.execute(query)
+            await self._delete(session, filters)
             await session.commit()
         return True
+
+    async def _delete(self, session: AsyncSession, filters: dict[str, Any]) -> None:
+        each = [filters]
+        if self._is_ambiguous(filters):
+            each = [
+                {'id': row.id, 'namespace_id': row.namespace_id}
+                for row in await self._find_meant(session, filters, changing=True)
+            ]
+        for exact in each:
+            query = delete(self.model)
+            for key, value in exact.items():
+                query = query.where(getattr(self.model, key) == value)
+            await session.execute(query)
 
     async def check_empty(self) -> bool:
         """
@@ -215,6 +306,8 @@ class SQLAlchemyRepository(Generic[T]):
         """
         async with self.session() as session:
             session: AsyncSession
+            if self._is_ambiguous(filters):
+                return len(await self._find_meant(session, filters))
             query = select(func.count()).select_from(self.model)
             for key, value in filters.items():
                 query = query.where(getattr(self.model, key) == value)
@@ -226,6 +319,7 @@ class SQLAlchemyRepository(Generic[T]):
         params={},
         model_class=None,
         ef_search: int | None = None,
+        namespace_checked: bool = False,
     ) -> list:
         """
         Execute a raw SQL query or an SQLAlchemy query asynchronously and return the results.
@@ -237,13 +331,16 @@ class SQLAlchemyRepository(Generic[T]):
             return at this value (default 40, max 1000) regardless of the
             query's own `LIMIT`, so vector-search callers should pass this
             whenever their query params include a computed `ef_search`.
+        :param namespace_checked: Raw SQL is refused when namespaces are
+            enforced, unless this says that the caller checked what it reads.
         :return: A list of matching records.
         """
         async with self.session() as session:
             session: AsyncSession
             if ef_search is not None:
                 await session.execute(
-                    text(f'SET LOCAL hnsw.ef_search = {int(ef_search)}')
+                    text(f'SET LOCAL hnsw.ef_search = {int(ef_search)}'),
+                    execution_options={'namespace_checked': True},
                 )
                 # HNSW applies WHERE-clause filtering after the index scan,
                 # so a filter that eliminates most of the ef_search
@@ -252,10 +349,15 @@ class SQLAlchemyRepository(Generic[T]):
                 # enough post-filter matches are found (or hnsw.max_scan_tuples
                 # is hit), instead of a fixed one-shot candidate set.
                 await session.execute(
-                    text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+                    text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"),
+                    execution_options={'namespace_checked': True},
                 )
             statement = text(query) if isinstance(query, str) else query
-            result = await session.execute(statement, params)
+            result = await session.execute(
+                statement,
+                params,
+                execution_options={'namespace_checked': namespace_checked},
+            )
             columns = result.keys()
             rows = [dict(zip(columns, row)) for row in result.all()]
             if model_class:
@@ -270,22 +372,19 @@ class SQLAlchemyRepository(Generic[T]):
         """
         async with self.session() as session:
             session: AsyncSession
+            if self._is_ambiguous(filters):
+                raise TypeError('Say in which namespace to save it')
             query = select(self.model).filter_by(**filters)
             result = await session.execute(query)
-            existing_count = result.scalar_one_or_none()
-            if existing_count:
-                stmt = (
-                    update(self.model)
-                    .where(
-                        *(
-                            getattr(self.model, key) == val
-                            for key, val in filters.items()
-                        )
-                    )
-                    .values(**update_values)
-                )
-                await session.execute(stmt)
+            # Through the session, not insert() and update(): the namespace
+            # checks only see rows saved this way.
+            existing = result.scalar_one_or_none()
+            if existing:
+                # Saving the same values again still counts as an update.
+                if hasattr(self.model, 'updated_at'):
+                    update_values = {'updated_at': func.now(), **update_values}
+                for key, val in update_values.items():
+                    setattr(existing, key, val)
             else:
-                stmt = insert(self.model).values({**filters, **update_values})
-                await session.execute(stmt)
+                session.add(self.model(**{**filters, **update_values}))
             await session.commit()

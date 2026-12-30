@@ -7,6 +7,10 @@ from agents_module.utils.celery_backpressure import QueueBackpressure
 from common_module.common_container import CommonContainer
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -110,7 +114,11 @@ async def list_triggers(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'data': [t.model_dump(mode='json') for t in triggers]}
+            {
+                'data': await with_namespace_names(
+                    t.model_dump(mode='json') for t in triggers
+                )
+            }
         ),
     )
 
@@ -149,7 +157,7 @@ async def get_trigger(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'data': result.model_dump(mode='json')}
+            {'data': await with_namespace_name(result.model_dump(mode='json'))}
         ),
     )
 
@@ -188,7 +196,7 @@ async def pause_trigger(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'data': result.model_dump(mode='json')}
+            {'data': await with_namespace_name(result.model_dump(mode='json'))}
         ),
     )
 
@@ -227,7 +235,7 @@ async def resume_trigger(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'data': result.model_dump(mode='json')}
+            {'data': await with_namespace_name(result.model_dump(mode='json'))}
         ),
     )
 
@@ -271,7 +279,7 @@ async def retry_trigger(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'data': result.model_dump(mode='json')}
+            {'data': await with_namespace_name(result.model_dump(mode='json'))}
         ),
     )
 

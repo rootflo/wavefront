@@ -1,25 +1,24 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ForeignKey
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
 
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 
 
-class WorkflowPipeline(Base):
+class WorkflowPipeline(KeyedChild, Base):
     __tablename__ = 'workflow_pipeline'
+    __table_args__ = (belongs_to('workflows', 'workflow_id'),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
     name: Mapped[str] = mapped_column(nullable=False)
     description: Mapped[str] = mapped_column(nullable=True)
-    workflow_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('workflows.id'), nullable=False, index=True
-    )
+    workflow_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     workflow_version: Mapped[int] = mapped_column(nullable=False)
     retry_policy: Mapped[str] = mapped_column(nullable=True)
     timeout: Mapped[int] = mapped_column(nullable=True)
@@ -30,7 +29,7 @@ class WorkflowPipeline(Base):
     )
 
     # Relationship to Workflow
-    workflow = relationship('Workflow', foreign_keys=[workflow_id])
+    workflow = relationship('Workflow')
 
     # Relationship to WorkflowRuns
     runs = relationship(

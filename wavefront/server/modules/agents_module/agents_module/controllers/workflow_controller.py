@@ -30,6 +30,12 @@ from agents_module.models.workflow_schemas import (
 )
 from agents_module.models.yaml_validation_schemas import YamlValidationResult
 from agents_module.utils.yaml_validation import decode_yaml_body
+from db_repo_module.namespace_names import (
+    namespace_name_of,
+    with_namespace_name,
+    with_namespace_names,
+)
+from namespaces_module.names import namespace_for_new
 
 workflows_router = APIRouter()
 
@@ -320,7 +326,7 @@ async def workflow_inference_v2(
     workflow_data = await workflow_crud_service.get_workflow(
         workflow_id, version=version
     )
-    namespace = workflow_data['namespace']
+    namespace = await namespace_name_of(workflow_data['namespace_id'])
     workflow_name = workflow_data['name']
 
     resolved_inputs = process_inference_inputs(request_body.inputs)
@@ -492,7 +498,9 @@ async def workflow_inference_v2(
 async def create_workflow(
     request: Request,
     name: str = Path(..., description='The name of the workflow to create'),
-    namespace: str = Query('default', description='The namespace for the workflow'),
+    namespace: Optional[str] = Query(
+        None, description='The namespace for the workflow'
+    ),
     workflow_crud_service: WorkflowCrudService = Depends(
         Provide[AgentsContainer.workflow_crud_service]
     ),
@@ -505,12 +513,14 @@ async def create_workflow(
 
     Args:
         name: The workflow name (unique globally)
-        namespace: The namespace (defaults to 'default', created if doesn't exist)
+        namespace: The namespace. Defaults to the one named in the header, else to
+            'default', and is created if it doesn't exist
         request: Request containing raw YAML content as text/plain
 
     Returns:
         JSONResponse: Success or error response with workflow details
     """
+    namespace = namespace_for_new(namespace)
     logger.info(f'Creating workflow - namespace: {namespace}, name: {name}')
 
     # Extract authentication credentials
@@ -539,7 +549,7 @@ async def create_workflow(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Workflow created successfully',
-                'data': workflow,
+                'data': await with_namespace_name(workflow),
             }
         ),
     )
@@ -654,7 +664,7 @@ async def get_workflow(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Workflow retrieved successfully',
-                'data': workflow,
+                'data': await with_namespace_name(workflow),
             }
         ),
     )
@@ -756,7 +766,7 @@ async def promote_workflow_version(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Workflow version promoted successfully',
-                'data': workflow,
+                'data': await with_namespace_name(workflow),
             }
         ),
     )
@@ -889,7 +899,7 @@ async def update_workflow(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Workflow updated successfully',
-                'data': workflow,
+                'data': await with_namespace_name(workflow),
             }
         ),
     )
@@ -931,7 +941,9 @@ async def list_workflows(
     """
     logger.info(f'Listing workflows - namespace filter: {namespace}')
 
-    workflows_list = await workflow_crud_service.list_workflows(namespace=namespace)
+    workflows_list = await with_namespace_names(
+        await workflow_crud_service.list_workflows(namespace=namespace)
+    )
 
     logger.info(f'Successfully retrieved {len(workflows_list)} workflows')
     return JSONResponse(

@@ -6,9 +6,10 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import NamespaceOwned
 
 
-class AgenticTrigger(Base):
+class AgenticTrigger(NamespaceOwned, Base):
     __tablename__ = 'agentic_triggers'
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -29,7 +30,10 @@ class AgenticTrigger(Base):
     entity_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), nullable=False, index=True
     )
-    namespace: Mapped[str] = mapped_column(String(length=255), nullable=True)
+    # Its target's namespace.
+    namespace_id: Mapped[str] = mapped_column(
+        'namespace', ForeignKey('namespaces.id'), nullable=False, index=True
+    )
     status: Mapped[str] = mapped_column(
         String(length=32),
         nullable=False,
@@ -58,7 +62,7 @@ class AgenticTrigger(Base):
             'provider': self.provider,
             'entity_type': self.entity_type,
             'entity_id': str(self.entity_id),
-            'namespace': self.namespace,
+            'namespace_id': self.namespace_id,
             'status': self.status,
             'filter_config': self.filter_config,
             'provider_config': self.provider_config,

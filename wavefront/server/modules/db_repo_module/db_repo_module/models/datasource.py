@@ -8,10 +8,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.orm import relationship
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class Datasource(Base):
+class Datasource(Copyable, Base):
     __tablename__ = 'datasource'
+    __table_args__ = (one_original('datasource'),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID, primary_key=True, default=uuid.uuid4, index=True
@@ -34,18 +36,18 @@ class Datasource(Base):
 
     def to_dict(self, exclude_config: bool = False):
         result = {}
-        for column in self.__table__.columns:
+        for column in self.__mapper__.column_attrs:
             # Skip config in responses for security
-            if exclude_config and column.name == 'config':
+            if exclude_config and column.key == 'config':
                 continue
 
-            value = getattr(self, column.name)
+            value = getattr(self, column.key)
             if isinstance(value, uuid.UUID):
-                result[column.name] = str(value)
+                result[column.key] = str(value)
             elif isinstance(value, datetime):
-                result[column.name] = value.isoformat()
-            elif column.name == 'meta':
-                result[column.name] = json.loads(value) if value else None
+                result[column.key] = value.isoformat()
+            elif column.key == 'meta':
+                result[column.key] = json.loads(value) if value else None
             else:
-                result[column.name] = value
+                result[column.key] = value
         return result

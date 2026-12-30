@@ -6,10 +6,12 @@ from sqlalchemy import String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class SttConfig(Base):
+class SttConfig(Copyable, Base):
     __tablename__ = 'stt_configs'
+    __table_args__ = (one_original('stt_configs'),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
@@ -38,14 +40,14 @@ class SttConfig(Base):
     def to_stored_dict(self):
         """Every column as stored, so api_key is ciphertext when encryption is on."""
         result = {}
-        for column in self.__table__.columns:
-            value = getattr(self, column.name)
+        for column in self.__mapper__.column_attrs:
+            value = getattr(self, column.key)
             if isinstance(value, uuid.UUID):
-                result[column.name] = str(value)
+                result[column.key] = str(value)
             elif isinstance(value, datetime):
-                result[column.name] = value.isoformat()
+                result[column.key] = value.isoformat()
             else:
-                result[column.name] = value
+                result[column.key] = value
         return result
 
     @staticmethod

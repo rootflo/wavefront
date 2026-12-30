@@ -1,8 +1,9 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
 import uuid
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import with_namespace_names
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
@@ -65,6 +66,8 @@ async def create_llm_inference_config(
                 }
             ),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -96,12 +99,16 @@ async def get_llm_inference_configs(
     ),
 ):
     try:
-        configs_list = await llm_inference_config_service.list_configs()
+        configs_list = await with_namespace_names(
+            await llm_inference_config_service.list_configs()
+        )
 
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse({'configs': configs_list}),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -158,6 +165,8 @@ async def get_llm_inference_config(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(config_dict),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -285,6 +294,8 @@ async def update_llm_inference_config(
                 }
             ),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -335,6 +346,8 @@ async def delete_llm_inference_config(
                 }
             ),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

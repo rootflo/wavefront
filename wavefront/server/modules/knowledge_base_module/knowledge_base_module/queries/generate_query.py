@@ -151,7 +151,7 @@ class QueryGenerator:
             query_dense: The query's BGE-M3 dense vector
             query_sparse: The query's BGE-M3 sparse vector, {indices, values}
             params: threshold (on combined_score), vector_weight,
-                keyword_weight, top_k, kb_id
+                keyword_weight, top_k, kb_id, namespace_id
 
         Returns:
             Tuple of (SQL query string, query parameters)
@@ -187,6 +187,9 @@ class QueryGenerator:
                     lambda field: f"(d.metadata_value ->> '{field}')",
                 )
                 query_params.update(filter_params)
+        # After the filter, whose field names are bind names too: it must not
+        # choose the namespace. Nor may a field called namespace_id lose its value.
+        query_params['kb_namespace_id'] = params['namespace_id']
 
         filter_columns_clause, filter_columns_params = self.build_filter_columns_clause(
             filter1,
@@ -204,7 +207,7 @@ class QueryGenerator:
         query_params.update(filter_columns_params)
 
         scope = (
-            'd.knowledge_base_id = :kb_id'
+            'd.knowledge_base_id = :kb_id AND d.namespace = :kb_namespace_id'
             + (f' AND ({metadata_filter_clause})' if metadata_filter_clause else '')
             + f' {filter_columns_clause}'
         )
@@ -279,6 +282,7 @@ class QueryGenerator:
         self, query_embeddings: list, params: Dict[str, Any], filter: str
     ):
         kb_id = str(params.get('kb_id'))
+        namespace_id = params['namespace_id']
         top_k = int(params.get('top_k', 10))
         filter_columns_clause, filter_columns_params = self.build_filter_columns_clause(
             params.get('filter1'),
@@ -311,6 +315,7 @@ class QueryGenerator:
                     lambda field: f"(d.metadata_value ->> '{field}')",
                 )
                 params.update(filter_params)
+        params['kb_namespace_id'] = namespace_id
         # NOTE: the filter (WHERE d.knowledge_base_id = :kb_id) and the
         # distance ORDER BY/LIMIT are kept in the same query scope on
         # purpose, so Postgres's planner can choose per-query whether to
@@ -329,7 +334,7 @@ class QueryGenerator:
             1 - ((e.embedding_vector::vector(512)) <=> :query_embedding ::vector(512)) AS clip_score
         FROM {KnowledgeBaseEmbeddings.__tablename__} e
         JOIN {KnowledgeBaseDocuments.__tablename__} d ON e.document_id = d.id
-        WHERE d.knowledge_base_id = :kb_id
+        WHERE d.knowledge_base_id = :kb_id AND d.namespace = :kb_namespace_id
             {'AND (' + metadata_filter_clause + ')' if metadata_filter_clause else ''} {filter_columns_clause}
         ORDER BY (e.embedding_vector::vector(512)) <=> :query_embedding ::vector(512)
         LIMIT :top_k
@@ -341,6 +346,7 @@ class QueryGenerator:
         self, query_embeddings: list, params: Dict[str, Any], filter: str
     ):
         kb_id = str(params.get('kb_id'))
+        namespace_id = params['namespace_id']
         top_k = int(params.get('top_k', 10))
         filter_columns_clause, filter_columns_params = self.build_filter_columns_clause(
             params.get('filter1'),
@@ -373,6 +379,7 @@ class QueryGenerator:
                     lambda field: f"(d.metadata_value ->> '{field}')",
                 )
                 params.update(filter_params)
+        params['kb_namespace_id'] = namespace_id
 
         # NOTE: same reasoning as get_image_embedding_clip -- filter and
         # ORDER BY/LIMIT share the same query scope so Postgres's planner
@@ -399,7 +406,7 @@ class QueryGenerator:
             1 - ((e.embedding_vector_1::vector(1024)) <=> :query_embedding ::vector(1024)) AS similarity
         FROM {KnowledgeBaseEmbeddings.__tablename__} e
         JOIN {KnowledgeBaseDocuments.__tablename__} d ON e.document_id = d.id
-        WHERE d.knowledge_base_id = :kb_id
+        WHERE d.knowledge_base_id = :kb_id AND d.namespace = :kb_namespace_id
             {'AND (' + metadata_filter_clause + ')' if metadata_filter_clause else ''} {filter_columns_clause}
         ORDER BY (e.embedding_vector_1::vector(1024)) <=> :query_embedding ::vector(1024)
         LIMIT :top_k
@@ -422,6 +429,8 @@ class QueryGenerator:
         filter6: Optional[str] = None,
         created_at_start: Optional[Any] = None,
         created_at_end: Optional[Any] = None,
+        *,
+        namespace_id: str,
     ) -> Tuple[str, Dict[str, Any]]:
         """
         Exact (brute-force) DINO similarity search over documents in a KB,
@@ -467,6 +476,7 @@ class QueryGenerator:
         params: Dict[str, Any] = {
             'query_embedding': query_embeddings,
             'kb_id': str(kb_id),
+            'kb_namespace_id': namespace_id,
             'fetch_limit': max_candidates + 1,
             **filter_columns_params,
         }
@@ -483,7 +493,7 @@ class QueryGenerator:
             1 - ((e.embedding_vector_1::vector(1024)) <=> :query_embedding ::vector(1024)) AS primary_score
         FROM {KnowledgeBaseEmbeddings.__tablename__} e
         JOIN {KnowledgeBaseDocuments.__tablename__} d ON e.document_id = d.id
-        WHERE d.knowledge_base_id = :kb_id
+        WHERE d.knowledge_base_id = :kb_id AND d.namespace = :kb_namespace_id
             {filter_columns_clause}
         ORDER BY d.id
         LIMIT :fetch_limit
@@ -498,6 +508,8 @@ class QueryGenerator:
         filter: Optional[str] = None,
         offset: int = 0,
         limit: int = 10,
+        *,
+        namespace_id: Optional[str],
     ) -> Tuple[str, Dict[str, Any]]:
         """
         Generate SQL query to list knowledge base documents with optional
@@ -511,7 +523,7 @@ class QueryGenerator:
             'offset': offset,
             'limit': limit,
         }
-        conditions = ['knowledge_base_id = :kb_id']
+        conditions = ['knowledge_base_id = :kb_id', 'namespace = :kb_namespace_id']
         if file_type:
             params['file_type'] = file_type
             conditions.append('file_type = :file_type')
@@ -527,6 +539,7 @@ class QueryGenerator:
                 )
                 params.update(filter_params)
                 conditions.append(f'({metadata_filter_clause})')
+        params['kb_namespace_id'] = namespace_id
 
         where_sql = ' AND '.join(conditions)
         sql_query = f"""

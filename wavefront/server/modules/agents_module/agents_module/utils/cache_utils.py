@@ -1,10 +1,11 @@
-from typing import Optional
+import json
+from typing import Any, Optional
 from uuid import UUID
 
 
 def get_agent_by_id_cache_key(agent_id: UUID) -> str:
     """Get cache key for agent metadata by ID"""
-    return f'agent:id:{agent_id}'
+    return f'agent:copies:{agent_id}'
 
 
 def get_agent_yaml_cache_key(namespace: str, agent_name: str, version: int) -> str:
@@ -26,23 +27,13 @@ def get_agent_current_version_cache_key(namespace: str, agent_name: str) -> str:
 def get_agents_list_cache_key(namespace: Optional[str] = None) -> str:
     """Get cache key for agents list"""
     if namespace:
-        return f'agents_list:namespace:{namespace}'
-    return 'agents_list:all'
-
-
-def get_namespace_cache_key(namespace_name: str) -> str:
-    """Get cache key for namespace by name"""
-    return f'namespace:name:{namespace_name}'
-
-
-def get_namespaces_list_cache_key() -> str:
-    """Get cache key for namespaces list"""
-    return 'namespaces:list'
+        return f'agents_list:v2:namespace:{namespace}'
+    return 'agents_list:v2:all'
 
 
 def get_workflow_by_id_cache_key(workflow_id: UUID) -> str:
     """Get cache key for workflow metadata by ID"""
-    return f'workflow:id:{workflow_id}'
+    return f'workflow:copies:{workflow_id}'
 
 
 def get_workflow_yaml_cache_key(
@@ -66,5 +57,11 @@ def get_workflow_current_version_cache_key(namespace: str, workflow_name: str) -
 def get_workflows_list_cache_key(namespace: Optional[str] = None) -> str:
     """Get cache key for workflows list"""
     if namespace:
-        return f'workflows_list:namespace:{namespace}'
-    return 'workflows_list:all'
+        return f'workflows_list:v2:namespace:{namespace}'
+    return 'workflows_list:v2:all'
+
+
+def execution_status_cache_value(record: Any) -> str:
+    """A run's row as cached for status polls. The namespace's id says who may read
+    the copy, and is not part of any response."""
+    return json.dumps({**record.to_dict(), 'namespace_id': record.namespace_id})

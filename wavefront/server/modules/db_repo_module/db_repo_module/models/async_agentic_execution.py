@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import ForeignKey, Text
+from sqlalchemy import ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import mapped_column
@@ -18,6 +18,11 @@ class AsyncAgenticExecution(Base):
     )
     entity_type: Mapped[str] = mapped_column(nullable=False)  # 'agent' or 'workflow'
     entity_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
+    # The namespace the run works for. No foreign key: a run outlives both.
+    # Null where that was already gone when the column was filled in.
+    namespace_id: Mapped[Optional[str]] = mapped_column(
+        'namespace', String(length=255), nullable=True
+    )
     celery_task_id: Mapped[str] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(
         nullable=False, index=True

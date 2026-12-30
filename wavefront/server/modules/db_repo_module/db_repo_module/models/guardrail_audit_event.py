@@ -31,7 +31,9 @@ class GuardrailAuditEvent(Base):
     )
 
     #: Plain string, not an FK: see the class docstring.
-    namespace: Mapped[str] = mapped_column(String(length=255), nullable=False)
+    namespace_id: Mapped[str] = mapped_column(
+        'namespace', String(length=255), nullable=False
+    )
     agent_id: Mapped[Optional[str]] = mapped_column(String(length=255))
     user_id: Mapped[Optional[str]] = mapped_column(String(length=255))
 

@@ -1,8 +1,10 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
+from authz_module.enforcement import check_file
 import base64
 import dataclasses
+from functools import partial
 import math
-from typing import List, Optional, Tuple, cast
+from typing import Awaitable, Callable, List, Optional, Tuple, cast
 import uuid
 
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
@@ -14,6 +16,7 @@ from db_repo_module.models.knowledge_base_embeddings import (
     KnowledgeBaseEmbeddings,
 )
 from db_repo_module.models.knowledge_bases import KnowledgeBase, KnowledgeBaseType
+from db_repo_module.namespace_owners import find_file_owner
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from dependency_injector.wiring import inject
 from dependency_injector.wiring import Provide
@@ -63,6 +66,8 @@ class EmbeddingSchema(BaseModel):
     text_sparse_embedding: List[SparseEmbeddingSchema] = Field(default_factory=list)
     document_id: uuid.UUID
     kb_id: uuid.UUID
+    # Whose knowledge base it is. A worker from before this sends none.
+    namespace_id: Optional[str] = None
     chunk_text: List[str]
     chunk_index: List[str]
 
@@ -107,6 +112,7 @@ async def _resolve_image_data(
     payload: RetrievePayload,
     cloud_storage: CloudStorageManager,
     response_formatter: ResponseFormatter,
+    check_access: Callable[[str, str], Awaitable[None]],
 ) -> Tuple[Optional[str], Optional[JSONResponse]]:
     """Resolve to base64 image bytes. ``image_url`` wins over ``image_data``.
 
@@ -140,10 +146,11 @@ async def _resolve_image_data(
 
     try:
         bucket, key = cloud_storage.get_bucket_key(url)
+        await check_access(bucket, key)
         image_bytes = await run_in_pool(
             Pool.STORAGE, cloud_storage.read_file, bucket, key
         )
-    except BlockingPoolBusyError:
+    except (AccessDenied, BlockingPoolBusyError):
         raise  # overload: answer 503, don't swallow it
     except Exception as e:
         return (
@@ -407,7 +414,14 @@ async def retrieve_query(
 
     if is_image_kb:
         image_data, error_response = await _resolve_image_data(
-            payload, cloud_storage, response_formatter
+            payload,
+            cloud_storage,
+            response_formatter,
+            partial(
+                check_file,
+                own_bucket=config['storage']['application_bucket'],
+                find_owner=partial(find_file_owner, knowledge_base_repository.session),
+            ),
         )
         if error_response is not None:
             return error_response
@@ -432,6 +446,7 @@ async def retrieve_query(
                 created_at_start,
                 created_at_end,
                 max_candidates=_resolve_exact_match_candidate_cap(config),
+                namespace_id=existing_kb.namespace_id,
             )
             match_count = len(retrieved_docs)
         else:
@@ -451,6 +466,7 @@ async def retrieve_query(
                 document_date_end,
                 created_at_start,
                 created_at_end,
+                namespace_id=existing_kb.namespace_id,
             )
         retrieved_docs = convert_uuids_to_str(retrieved_docs)
     else:
@@ -474,6 +490,7 @@ async def retrieve_query(
                 document_date_end,
                 created_at_start,
                 created_at_end,
+                namespace_id=existing_kb.namespace_id,
             )
         except TextEmbeddingError as err:
             return _embedding_error_response(err, response_formatter)
@@ -703,11 +720,17 @@ async def store_embeddings(
     rejected = []
     knowledge_bases: dict = {}
     for embedding in payload.embeddings:
-        if embedding.kb_id not in knowledge_bases:
-            knowledge_bases[embedding.kb_id] = await knowledge_base_repository.find_one(
-                id=embedding.kb_id
+        key = (embedding.namespace_id, embedding.kb_id)
+        if key not in knowledge_bases:
+            named = (
+                {'namespace_id': embedding.namespace_id}
+                if embedding.namespace_id
+                else {}
             )
-        reason = _store_rejection_reason(embedding, knowledge_bases[embedding.kb_id])
+            knowledge_bases[key] = await knowledge_base_repository.find_one(
+                id=embedding.kb_id, **named
+            )
+        reason = _store_rejection_reason(embedding, knowledge_bases[key])
         if reason:
             rejected.append(
                 {'document_id': str(embedding.document_id), 'reason': reason}

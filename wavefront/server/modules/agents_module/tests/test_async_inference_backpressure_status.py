@@ -44,7 +44,9 @@ def saturated_service():
 @pytest.fixture
 def agent_crud():
     crud = MagicMock()
-    crud.get_agent = AsyncMock(return_value={'version': 1, 'name': 'a'})
+    crud.get_agent = AsyncMock(
+        return_value={'version': 1, 'name': 'a', 'namespace_id': 'default'}
+    )
     return crud
 
 
@@ -52,7 +54,7 @@ def agent_crud():
 def workflow_crud():
     crud = MagicMock()
     crud.get_workflow = AsyncMock(
-        return_value={'name': 'wf', 'namespace': 'default', 'version': 1}
+        return_value={'name': 'wf', 'namespace_id': 'default', 'version': 1}
     )
     return crud
 

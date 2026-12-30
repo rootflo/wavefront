@@ -58,6 +58,14 @@ class TestInvalidate:
             'config_id': str(CONFIG_ID),
         }
 
+    async def test_the_namespace_is_named_when_known(self, transport):
+        await make_invalidator().invalidate(
+            'tts_config', CONFIG_ID, 'update', namespace_id='ns-a'
+        )
+
+        (request,) = transport.requests
+        assert json.loads(request.content)['namespace_id'] == 'ns-a'
+
     async def test_string_ids_are_sent_unchanged(self, transport):
         await make_invalidator().invalidate('inbound_number', '+15551234567')
 

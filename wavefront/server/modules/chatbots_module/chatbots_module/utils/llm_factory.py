@@ -2,6 +2,7 @@
 
 from typing import Any, Optional
 
+from authz_module.scope import without_namespace_header
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 from flo_ai.helpers.generation_params import normalize_generation_params
 from flo_ai.llm import (
@@ -63,7 +64,7 @@ def build_llm(
     llm_kwargs: dict[str, Any] = normalize_generation_params(
         {
             key: value
-            for key, value in (config.parameters or {}).items()
+            for key, value in without_namespace_header(config.parameters or {}).items()
             if key not in RESERVED_PARAMETERS
         },
         config.type,

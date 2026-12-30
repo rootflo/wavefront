@@ -6,9 +6,10 @@ from typing import Optional
 
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import mapped_column
-from sqlalchemy import ForeignKey, JSON, Text
+from sqlalchemy import JSON, Text
 
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 
 
 class IndexStatus(str, Enum):
@@ -29,16 +30,16 @@ class IndexStatus(str, Enum):
 KB_INDEX_STATUS_STREAM = 'kb_document:index_status'
 
 
-class KnowledgeBaseDocuments(Base):
+class KnowledgeBaseDocuments(KeyedChild, Base):
     __tablename__ = 'knowledge_base_documents'
+    __table_args__ = (
+        belongs_to('knowledge_bases', 'knowledge_base_id', ondelete='CASCADE'),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    knowledge_base_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('knowledge_bases.id', ondelete='CASCADE'),
-        nullable=False,
-    )
+    knowledge_base_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     file_path: Mapped[str] = mapped_column(nullable=False)
     file_name: Mapped[str] = mapped_column(nullable=False)
     file_type: Mapped[str] = mapped_column(nullable=False)
@@ -80,6 +81,8 @@ class KnowledgeBaseDocuments(Base):
     def to_dict(self):
         result = {}
         for column in self.__table__.columns:
+            if column.name == 'namespace':
+                continue  # that of the knowledge base, which says it
             value = getattr(self, column.name)
             if isinstance(value, uuid.UUID):
                 result[column.name] = str(value)

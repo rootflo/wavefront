@@ -85,7 +85,9 @@ def _session_dict(session) -> dict:
 
 
 async def _require_chattable_chatbot(
-    chatbot_service: ChatbotService, chatbot_id: UUID
+    chatbot_service: ChatbotService,
+    chatbot_id: UUID,
+    namespace_id: str | None = None,
 ) -> Chatbot:
     """A disabled chatbot is treated as absent.
 
@@ -93,7 +95,7 @@ async def _require_chattable_chatbot(
     identically -- whether a chatbot merely exists is not something a caller who
     cannot use it should be able to learn.
     """
-    chatbot = await chatbot_service.get_chatbot(chatbot_id)
+    chatbot = await chatbot_service.get_chatbot(chatbot_id, namespace_id)
     if not chatbot.enabled:
         raise ChatbotNotFoundError(f'Chatbot not found: {chatbot_id}')
     return chatbot
@@ -477,7 +479,9 @@ async def send_message(
         return _not_found(response_formatter, str(exc))
 
     try:
-        chatbot = await _require_chattable_chatbot(chatbot_service, session.chatbot_id)
+        chatbot = await _require_chattable_chatbot(
+            chatbot_service, session.chatbot_id, session.namespace_id
+        )
     except ChatbotNotFoundError:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,

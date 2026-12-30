@@ -116,11 +116,11 @@ modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolSe
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.create_tool::blocking-in-async
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.delete_tool::blocking-in-async::3
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.detach_tool_from_agent::blocking-in-async
-modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.get_agent_tools::blocking-in-async::2
+modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService._load_agent_tools::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.get_tool::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.list_tools::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.update_agent_tool::blocking-in-async
-modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.update_tool::blocking-in-async::3
+modules/voice_agents_module/voice_agents_module/services/tool_service.py::ToolService.clear_cache::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tts_config_service.py::TtsConfigService.create_config::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tts_config_service.py::TtsConfigService.delete_config::blocking-in-async::2
 modules/voice_agents_module/voice_agents_module/services/tts_config_service.py::TtsConfigService.get_stored_config::blocking-in-async::2

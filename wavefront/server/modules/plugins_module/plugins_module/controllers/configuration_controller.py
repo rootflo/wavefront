@@ -17,13 +17,17 @@ from pydantic import BaseModel
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
+from namespaces_module.errors import NamespaceNotFoundError
 from plugins_module.plugins_container import PluginsContainer
 from plugins_module.services.configuration_service import (
     ConfigurationAlreadyExistsError,
     ConfigurationService,
     InvalidConfigurationKeyError,
     InvalidConfigurationValueError,
-    NamespaceNotFoundError,
 )
 
 configuration_router = APIRouter()
@@ -88,7 +92,9 @@ async def create_configuration(
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content=response_formatter.buildSuccessResponse(configuration),
+        content=response_formatter.buildSuccessResponse(
+            await with_namespace_name(configuration)
+        ),
     )
 
 
@@ -120,7 +126,7 @@ async def list_configurations(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'configurations': configurations}
+            {'configurations': await with_namespace_names(configurations)}
         ),
     )
 
@@ -219,7 +225,9 @@ async def upsert_configuration(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse(configuration),
+        content=response_formatter.buildSuccessResponse(
+            await with_namespace_name(configuration)
+        ),
     )
 
 

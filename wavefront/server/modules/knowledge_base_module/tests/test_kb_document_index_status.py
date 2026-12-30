@@ -67,6 +67,7 @@ async def create_doc(test_session, index_status=IndexStatus.QUEUED.value) -> UUI
     async with test_session() as session:
         session.add(
             KnowledgeBaseDocuments(
+                namespace_id='default',
                 id=doc_id,
                 knowledge_base_id=kb_id,
                 file_path=f'bucket/{doc_id}',
@@ -291,6 +292,7 @@ async def add_docs(test_session, kb_id, statuses, base_time=T0):
             ids.append(doc_id)
             session.add(
                 KnowledgeBaseDocuments(
+                    namespace_id='default',
                     id=doc_id,
                     knowledge_base_id=kb_id,
                     file_path=f'bucket/{doc_id}',

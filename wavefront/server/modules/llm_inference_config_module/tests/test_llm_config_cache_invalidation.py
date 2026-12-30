@@ -17,6 +17,8 @@ CONFIG_ID = uuid.uuid4()
 def make_record():
     record = Mock()
     record.id = CONFIG_ID
+    record.namespace_id = 'default'
+    record.is_original = True
     record.to_dict.return_value = {'id': str(CONFIG_ID), 'has_api_key': False}
     record.to_stored_dict.return_value = {'id': str(CONFIG_ID), 'api_key': None}
     return record
@@ -58,7 +60,7 @@ async def test_create_invalidates(service, invalidator):
     )
 
     invalidator.invalidate.assert_awaited_once_with(
-        'llm_inference_config', CONFIG_ID, 'create'
+        'llm_inference_config', CONFIG_ID, 'create', namespace_id='default'
     )
 
 
@@ -66,7 +68,7 @@ async def test_update_invalidates(service, invalidator):
     await service.update_config(CONFIG_ID, display_name='renamed')
 
     invalidator.invalidate.assert_awaited_once_with(
-        'llm_inference_config', CONFIG_ID, 'update'
+        'llm_inference_config', CONFIG_ID, 'update', namespace_id='default'
     )
 
 
@@ -74,7 +76,7 @@ async def test_delete_invalidates(service, invalidator):
     assert await service.delete_config(CONFIG_ID) is True
 
     invalidator.invalidate.assert_awaited_once_with(
-        'llm_inference_config', CONFIG_ID, 'delete'
+        'llm_inference_config', CONFIG_ID, 'delete', namespace_id='default'
     )
 
 

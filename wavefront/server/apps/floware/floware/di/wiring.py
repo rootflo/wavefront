@@ -13,6 +13,7 @@ def wire_containers() -> None:
     application_container.wire(packages=['floware.controllers'])
 
     application_container.db.wire(
+        modules=['db_repo_module.namespace_names'],
         packages=[
             'product_analysis_module.product_analysis_service',
         ],
@@ -69,6 +70,7 @@ def wire_containers() -> None:
         'agents_module.controllers',
         'agents_module.services',
         'llm_inference_config_module.controllers',
+        'namespaces_module.controllers',
         'tools_module.controllers',
         'voice_agents_module.controllers',
     ]
@@ -93,6 +95,11 @@ def wire_containers() -> None:
             'user_management_module.authorization',
             'tools_module.datasources',
         ],
+    )
+
+    application_container.namespaces.wire(
+        modules=['namespaces_module.access'],
+        packages=['namespaces_module.controllers'],
     )
 
     application_container.agents.wire(
