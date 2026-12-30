@@ -2,7 +2,6 @@
 datasources is two independent queries, and no endpoint reaches across."""
 
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,16 +36,6 @@ def inline_blocking_io():
         yield
 
 
-@pytest.fixture(autouse=True)
-def made_up_datasource():
-    """Every datasource is the original, in ``ns-a``: the repositories are mocks."""
-    row = SimpleNamespace(namespace_id='ns-a', is_original=True)
-    with patch.object(
-        DynamicQueryService, '_find_datasource', AsyncMock(return_value=row)
-    ):
-        yield
-
-
 def _service(repo=None, storage=None):
     return DynamicQueryService(
         cloud_storage_manager=storage or MagicMock(),
@@ -69,7 +58,7 @@ async def test_upload_stores_the_file_under_its_datasource():
         'dynamic_query/v2/ds-a/sales.yaml'
     )
     repo.upsert.assert_awaited_once_with(
-        filters={'name': 'sales', 'datasource_id': 'ds-a', 'namespace_id': 'ns-a'},
+        filters={'name': 'sales', 'datasource_id': 'ds-a'},
         file_path='dynamic_query/v2/ds-a/sales.yaml',
     )
 
@@ -104,8 +93,8 @@ async def test_same_query_name_on_two_datasources_does_not_overwrite():
     ]
     filters = [c.kwargs['filters'] for c in repo.upsert.await_args_list]
     assert filters == [
-        {'name': 'sales', 'datasource_id': 'ds-a', 'namespace_id': 'ns-a'},
-        {'name': 'sales', 'datasource_id': 'ds-b', 'namespace_id': 'ns-a'},
+        {'name': 'sales', 'datasource_id': 'ds-a'},
+        {'name': 'sales', 'datasource_id': 'ds-b'},
     ]
 
 
@@ -125,9 +114,7 @@ async def test_read_looks_the_query_up_within_its_datasource():
         'ds-a', 'sales'
     )
 
-    repo.find_one.assert_awaited_once_with(
-        name='sales', datasource_id='ds-a', namespace_id='ns-a'
-    )
+    repo.find_one.assert_awaited_once_with(name='sales', datasource_id='ds-a')
     storage.read_file.assert_called_once_with(
         'bucket', 'dynamic_query/v2/ds-a/sales.yaml'
     )
@@ -174,15 +161,11 @@ async def test_delete_is_scoped_to_its_datasource():
 
     await _service(repo, storage).delete_dynamic_query('ds-a', 'sales')
 
-    repo.find_one.assert_awaited_once_with(
-        name='sales', datasource_id='ds-a', namespace_id='ns-a'
-    )
+    repo.find_one.assert_awaited_once_with(name='sales', datasource_id='ds-a')
     storage.delete_file.assert_called_once_with(
         'bucket', 'dynamic_query/v2/ds-a/sales.yaml'
     )
-    repo.delete_all.assert_awaited_once_with(
-        name='sales', datasource_id='ds-a', namespace_id='ns-a'
-    )
+    repo.delete_all.assert_awaited_once_with(name='sales', datasource_id='ds-a')
 
 
 @pytest.mark.asyncio

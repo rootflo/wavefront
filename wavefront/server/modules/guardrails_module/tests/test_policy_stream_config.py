@@ -112,7 +112,7 @@ class TestRoundTrip:
         svc = service()
 
         await svc.update_policy(
-            namespace_id='acme',
+            namespace='acme',
             is_enabled=True,
             mode='ENFORCE',
             adapters=[PII_ADAPTER],
@@ -134,7 +134,7 @@ class TestRoundTrip:
         svc = service()
 
         await svc.update_policy(
-            namespace_id='acme', is_enabled=True, mode='ENFORCE', adapters=[]
+            namespace='acme', is_enabled=True, mode='ENFORCE', adapters=[]
         )
 
         assert svc.guardrail_policy_repository.upserts[-1]['policy_config'] == {
@@ -145,7 +145,7 @@ class TestRoundTrip:
     def test_to_response_reports_it(self):
         response = GuardrailsService.to_response(
             {
-                'namespace_id': 'acme',
+                'namespace': 'acme',
                 'is_enabled': True,
                 'mode': 'ENFORCE',
                 'policy_config': {'adapters': [], 'stream': 'INCREMENTAL'},
@@ -157,7 +157,7 @@ class TestRoundTrip:
     def test_to_response_defaults_a_row_that_predates_the_field(self):
         response = GuardrailsService.to_response(
             {
-                'namespace_id': 'acme',
+                'namespace': 'acme',
                 'is_enabled': True,
                 'mode': 'ENFORCE',
                 'policy_config': {'adapters': []},

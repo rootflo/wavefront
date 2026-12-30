@@ -1,39 +1,24 @@
 """Workflow create/update roll back their new rows when the YAML upload fails,
 so a busy storage pool (503) or a storage error leaves nothing half-written."""
 
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from agents_module.services import agent_crud_service
 from agents_module.services import workflow_crud_service as module
 from agents_module.services.workflow_crud_service import WorkflowCrudService
 from common_module.blocking_io import BlockingPoolBusyError
 from flo_testing import add_async_cache_methods
 
 
-@pytest.fixture(autouse=True)
-def not_moved(monkeypatch):
-    """Nothing is moved to another namespace here, and there is no database."""
-
-    @asynccontextmanager
-    async def held_in_place(*_):
-        yield
-
-    for changed in (module, agent_crud_service):
-        monkeypatch.setattr(changed, 'held_in_place', held_in_place)
-
-
 def make_service():
     service = object.__new__(WorkflowCrudService)
     service._validate_yaml_content = AsyncMock()
     service.namespace_service = Mock(
-        id_of=AsyncMock(return_value='ns-id'),
-        get_or_create_namespace=AsyncMock(return_value={'id': 'ns-id', 'name': 'ns'}),
+        get_or_create_namespace=AsyncMock(return_value={'name': 'ns'})
     )
-    workflow = SimpleNamespace(id='wf-1', namespace_id='ns-id', name='flow')
+    workflow = SimpleNamespace(id='wf-1', namespace='ns', name='flow')
     service.workflow_repository = Mock(
         find_one=AsyncMock(return_value=None),
         create=AsyncMock(return_value=workflow),
@@ -63,9 +48,7 @@ async def test_create_rolls_back_when_the_upload_is_refused():
     with pytest.raises(BlockingPoolBusyError):
         await service.create_workflow('flow', 'ns', 'arium: {}\n')
 
-    service.workflow_repository.delete_all.assert_awaited_once_with(
-        id=workflow.id, namespace_id=workflow.namespace_id
-    )
+    service.workflow_repository.delete_all.assert_awaited_once_with(id=workflow.id)
 
 
 @pytest.mark.usefixtures('busy_pool')
@@ -85,7 +68,7 @@ async def test_new_version_is_rolled_back_when_the_upload_is_refused():
         )
 
     service.workflow_version_repository.delete_all.assert_awaited_once_with(
-        id=service.workflow_version_repository.create.return_value.id
+        workflow_id=workflow.id, version=2
     )
 
 
@@ -110,7 +93,7 @@ async def test_new_workflow_version_is_rolled_back_when_redis_is_down():
         )
 
     service.workflow_version_repository.delete_all.assert_awaited_once_with(
-        id=service.workflow_version_repository.create.return_value.id
+        workflow_id=workflow.id, version=2
     )
     service.cloud_storage_manager.save_small_file.assert_not_called()
 
@@ -120,9 +103,7 @@ async def test_new_agent_version_is_rolled_back_when_redis_is_down():
     from db_repo_module.cache.cache_manager import CacheUnavailableError
 
     service = object.__new__(AgentCrudService)
-    agent = SimpleNamespace(
-        id='ag-1', namespace_id='ns-id', name='bot', current_version=1
-    )
+    agent = SimpleNamespace(id='ag-1', namespace='ns', name='bot', current_version=1)
     service.agent_repository = Mock(find_one=AsyncMock(return_value=agent))
     service.agent_version_repository = Mock(
         find=AsyncMock(return_value=[SimpleNamespace(version=1, is_deleted=False)]),
@@ -145,6 +126,6 @@ async def test_new_agent_version_is_rolled_back_when_redis_is_down():
         )
 
     service.agent_version_repository.delete_all.assert_awaited_once_with(
-        id=service.agent_version_repository.create.return_value.id
+        agent_id=agent.id, version=2
     )
     service.cloud_storage_manager.save_small_file.assert_not_called()

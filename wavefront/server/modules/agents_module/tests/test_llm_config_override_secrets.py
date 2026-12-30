@@ -58,13 +58,11 @@ def config_service(request):
         type='openai',
         api_key=cipher.protect(API_KEY),
         is_deleted=False,
-        namespace_id='default',
-        is_original=True,
     )
     assert row.api_key.startswith(ENVELOPE_PREFIX) is request.param
 
     repository = MagicMock()
-    repository.find_copies = AsyncMock(return_value=[row])
+    repository.find_one = AsyncMock(return_value=row)
     cache = MagicMock()
     cache.get_str = MagicMock(return_value=None)
     add_async_cache_methods(cache)
@@ -90,9 +88,7 @@ def _execution_mock():
 
 def _crud_mock():
     crud = MagicMock()
-    crud.get_agent = AsyncMock(
-        return_value={'version': 1, 'name': 'a', 'namespace_id': 'default'}
-    )
+    crud.get_agent = AsyncMock(return_value={'version': 1, 'name': 'a'})
     return crud
 
 
@@ -157,7 +153,6 @@ async def test_agent_payload_carries_the_config_id_and_no_key():
     with patch.object(execution_module, 'ensure_queue_capacity', AsyncMock()):
         await execution.create_and_enqueue_agent(
             agent_id=uuid.uuid4(),
-            namespace='default',
             inputs='hello',
             variables=None,
             output_json_enabled=True,
@@ -199,7 +194,7 @@ async def test_workflow_payload_has_no_llm_config():
 
 
 async def test_sync_override_builds_the_agent_with_the_plaintext_key(
-    request_obj, config_service, made_up_namespaces
+    request_obj, config_service
 ):
     service, config_id = config_service
     inference = MagicMock()

@@ -52,8 +52,7 @@ async def _run(task, payload: Dict) -> None:
             workflow_data={
                 'id': payload['entity_id'],
                 'name': payload['workflow_name'],
-                # Only `namespace` in a job queued before `namespace_id` existed.
-                'namespace_id': payload.get('namespace_id') or payload['namespace'],
+                'namespace': payload['namespace'],
                 'version': payload.get('version'),
             },
             variables=payload.get('variables') or {},

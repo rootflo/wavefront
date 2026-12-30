@@ -27,7 +27,6 @@ WORKSPACE_PACKAGES: list[str] = [
     'inference_app',
     'knowledge_base_module',
     'llm_inference_config_module',
-    'namespaces_module',
     'mailer',
     'plugins_module',
     'product_analysis_module',

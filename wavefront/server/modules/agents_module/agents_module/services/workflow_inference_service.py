@@ -1,6 +1,5 @@
 import time
 from typing import Any, Dict, List, Optional, Callable, Tuple
-from uuid import UUID
 import yaml
 
 from db_repo_module.cache.cache_manager import CacheManager
@@ -11,13 +10,10 @@ from agents_module.utils.agent_guardrails import (
     guardrail_llm_provider,
     guardrails,
 )
-from flo_ai import BaseMessage, FloUtils, Arium, Agent
+from flo_ai import AriumBuilder, BaseMessage, FloUtils, Arium, Agent
 from flo_cloud.cloud_storage import CloudStorageManager
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
-from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
-from agents_module.utils.arium_builder import arium_builder
-from agents_module.utils.reference_checks import check_model_references
 from agents_module.utils.workflow_utils import get_workflow_yaml_key
 from agents_module.utils.cache_utils import (
     get_workflow_current_version_cache_key,
@@ -31,18 +27,14 @@ from agents_module.utils.workflow_reference_utils import (
     ARIUM_ONLY_AGENT_KEYS,
     extract_agent_references,
     extract_inline_agent_definitions,
-    extract_rootflo_router_models,
     inline_subworkflow_references,
 )
 from flo_ai.arium import AriumEventType, AriumEvent, MessageMemoryItem
 from agents_module.services.agent_crud_service import AgentCrudService
 from agents_module.services.agent_inference_service import AgentInferenceService
 from agents_module.utils.tool_authorization import guard_function_nodes
-from authz_module import AccessDenied, ResourceRef
-from authz_module.enforcement import is_usable
-from authz_module.scope import run_scope, seen_from, working_namespace
+from authz_module import ResourceRef
 from agents_module.utils.trace_utils import serialize_memory_trace
-from namespaces_module.services.namespace_service import NamespaceService
 from tools_module.registry.tool_loader import ToolLoader
 
 
@@ -62,8 +54,6 @@ class WorkflowInferenceService:
         tool_loader: Optional[ToolLoader] = None,
         agent_inference_service: Optional[AgentInferenceService] = None,
         guardrails_engine: Optional[Any] = None,
-        *,
-        namespace_service: NamespaceService,
     ):
         """
         Initialize the workflow inference service
@@ -83,11 +73,9 @@ class WorkflowInferenceService:
                 resolution and tool support as standalone agents
             guardrails_engine: Guardrails engine. Agents run unguarded when absent,
                 so entry points that do not build the guardrails stack still work.
-            namespace_service: Finds the namespace that a reference names
         """
         self.cloud_storage_manager = cloud_storage_manager
         self.guardrails_engine = guardrails_engine
-        self.namespace_service = namespace_service
         self.bucket_name = bucket_name
         self.cache_manager = cache_manager
         self.workflow_repository = workflow_repository
@@ -100,35 +88,21 @@ class WorkflowInferenceService:
         )
 
     async def _resolve_workflow_current_version(
-        self, workflow_name: str, namespace: str, namespace_id: str
+        self, workflow_name: str, namespace: str
     ) -> int:
         """
-        Resolve current_version for a workflow by name+namespace_id, via a short-TTL
+        Resolve current_version for a workflow by name+namespace, via a short-TTL
         cache so name-based lookups (no explicit version) don't hit the DB on every call.
         """
         return await resolve_entity_current_version(
             cache_manager=self.cache_manager,
             repository=self.workflow_repository,
-            namespace_id=namespace_id,
+            namespace=namespace,
             name=workflow_name,
-            cache_key=get_workflow_current_version_cache_key(
-                namespace_id, workflow_name
-            ),
+            cache_key=get_workflow_current_version_cache_key(namespace, workflow_name),
             ttl=self.current_version_cache_ttl,
             not_found_message=f'Workflow not found: {namespace}/{workflow_name}',
         )
-
-    async def find_workflow(self, workflow_id: UUID) -> Workflow:
-        """Where a workflow is now. It may have moved since a run was queued, and
-        another one may have its old name.
-
-        Raises:
-            ResourceNotFound: If it is gone, or the caller can't see it
-        """
-        workflow = await self.workflow_repository.find_one(id=workflow_id)
-        if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
-        return workflow
 
     async def fetch_workflow_yaml(
         self, workflow_name: str, namespace: str, version: Optional[int] = None
@@ -138,20 +112,16 @@ class WorkflowInferenceService:
 
         Args:
             workflow_name: The name of the workflow
-            namespace: The workflow's namespace: its id, or what a reference calls it
+            namespace: The namespace of the workflow
             version: Specific version to fetch; defaults to the workflow's current_version
 
         Returns:
             str: YAML content as string
         """
-        namespace_id = await self.namespace_service.id_of(namespace)
-        if not is_usable(namespace_id, 'workflows', f'{namespace}/{workflow_name}'):
-            raise ResourceNotFound(f'Workflow not found: {namespace}/{workflow_name}')
-
         resolved_version = version
         if resolved_version is None:
             resolved_version = await self._resolve_workflow_current_version(
-                workflow_name, namespace, namespace_id
+                workflow_name, namespace
             )
         elif (
             self.workflow_version_repository is not None
@@ -161,25 +131,21 @@ class WorkflowInferenceService:
             # so a deleted version can't be run just because its YAML still lives
             # in the bucket (delete-version is a soft delete).
             workflow = await self.workflow_repository.find_one(
-                name=workflow_name, namespace_id=namespace_id
+                name=workflow_name, namespace=namespace
             )
             if not workflow:
-                raise ResourceNotFound(
-                    f'Workflow not found: {namespace}/{workflow_name}'
-                )
+                raise ValueError(f'Workflow not found: {namespace}/{workflow_name}')
             version_row = await self.workflow_version_repository.find_one(
-                workflow_id=workflow.id,
-                namespace_id=workflow.namespace_id,
-                version=resolved_version,
+                workflow_id=workflow.id, version=resolved_version
             )
             if not version_row or version_row.is_deleted:
-                raise ResourceNotFound(
+                raise ValueError(
                     f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
                 )
 
-        yaml_key = get_workflow_yaml_key(namespace_id, workflow_name, resolved_version)
+        yaml_key = get_workflow_yaml_key(namespace, workflow_name, resolved_version)
         cache_key = get_workflow_yaml_cache_key(
-            namespace_id, workflow_name, resolved_version
+            namespace, workflow_name, resolved_version
         )
 
         async def load() -> str:
@@ -232,8 +198,6 @@ class WorkflowInferenceService:
                     f'Fetching and building agent: namespace={namespace}, agent_name={agent_name}, version={version}'
                 )
 
-                namespace_id = await self.namespace_service.id_of(namespace)
-
                 # Use AgentCrudService to fetch agent YAML (handles caching automatically)
                 agent_yaml_content = (
                     await self.agent_crud_service.get_agent_yaml_from_bucket(
@@ -243,25 +207,20 @@ class WorkflowInferenceService:
 
                 # Build through the agent service so workflow agents get the same
                 # LLM config resolution and tool support as standalone agents
-                with seen_from(namespace_id):  # its links are its own
-                    agent = await self.agent_inference_service.create_agent_from_yaml(
-                        agent_yaml_content,
-                        agent_ref,
-                        access_token=access_token,
-                        app_key=app_key,
-                        namespace=namespace_id,  # the referenced agent's namespace
-                        principal_agent_id=agent_name,  # bare name, version stripped
-                    )
+                agent = await self.agent_inference_service.create_agent_from_yaml(
+                    agent_yaml_content,
+                    agent_ref,
+                    access_token=access_token,
+                    app_key=app_key,
+                    namespace=namespace,  # the referenced agent's own namespace
+                    principal_agent_id=agent_name,  # bare name, version stripped
+                )
 
                 agents_dict[agent_ref] = agent
                 logger.info(f'Successfully built agent: {agent_ref}')
 
-            except (AccessDenied, BlockingPoolBusyError):
+            except BlockingPoolBusyError:
                 raise  # retryable overload: the app answers 503, not a build error
-            except ResourceNotFound as e:
-                raise ResourceNotFound(
-                    f'Failed to build referenced agent {agent_ref}: {e}'
-                ) from e
             except Exception as e:
                 logger.error(f'Error building referenced agent {agent_ref}: {str(e)}')
                 raise ValueError(
@@ -276,7 +235,6 @@ class WorkflowInferenceService:
         namespace: Optional[str] = None,
         access_token: Optional[str] = None,
         app_key: Optional[str] = None,
-        links_of: Optional[Dict[int, str]] = None,
     ) -> Dict[str, Agent]:
         """
         Build agents defined inline in the workflow YAML.
@@ -289,8 +247,6 @@ class WorkflowInferenceService:
         Args:
             inline_definitions: (name, agent_def) pairs from extract_inline_agent_definitions
             namespace: The workflow's namespace, used as the guardrail principal
-            links_of: For the definitions that come from a subworkflow, its
-                namespace by the ``id()`` of the definition
 
         Returns:
             Dictionary mapping agent name to built Agent instance
@@ -317,15 +273,13 @@ class WorkflowInferenceService:
                         sort_keys=False,
                     )
 
-                followed = (links_of or {}).get(id(agent_def))
-                with seen_from(followed or working_namespace()):
-                    agent = await self.agent_inference_service.create_agent_from_yaml(
-                        agent_yaml_content,
-                        agent_name,
-                        access_token=access_token,
-                        app_key=app_key,
-                        namespace=namespace,
-                    )
+                agent = await self.agent_inference_service.create_agent_from_yaml(
+                    agent_yaml_content,
+                    agent_name,
+                    access_token=access_token,
+                    app_key=app_key,
+                    namespace=namespace,
+                )
 
                 # AriumBuilder applies this only on the path we are bypassing, so
                 # without it the agent would read every prior node's output.
@@ -336,7 +290,7 @@ class WorkflowInferenceService:
                 agents_dict[agent_name] = agent
                 logger.info(f'Successfully built inline agent: {agent_name}')
 
-            except (AccessDenied, BlockingPoolBusyError):
+            except BlockingPoolBusyError:
                 raise  # retryable overload: the app answers 503, not a build error
             except Exception as e:
                 logger.error(f'Error building inline agent {agent_name}: {str(e)}')
@@ -373,24 +327,13 @@ class WorkflowInferenceService:
         # rebuild the YAML string the AriumBuilder consumes.
         yaml_data = yaml.safe_load(yaml_content) or {}
         arium_config = yaml_data.get('arium', {}) or {}
-        origins: Dict[int, str] = {}
         inlined_arium = await inline_subworkflow_references(
-            arium_config, self.fetch_workflow_yaml, origins=origins
+            arium_config, self.fetch_workflow_yaml
         )
-        # A subworkflow's agents and routers follow their links from its namespace.
-        links_of = {
-            key: await self.namespace_service.id_of(name)
-            for key, name in origins.items()
-        }
         if inlined_arium is not arium_config:
             yaml_data['arium'] = inlined_arium
             yaml_content = yaml.dump(
                 yaml_data, default_flow_style=False, sort_keys=False
-            )
-
-        if namespace and self.workflow_repository is not None:
-            await check_model_references(
-                self.workflow_repository.session, namespace, yaml_data
             )
 
         # Extract and build referenced agents (at any nesting depth)
@@ -414,18 +357,9 @@ class WorkflowInferenceService:
             )
             agents_dict.update(
                 await self._build_inline_agents(
-                    inline_definitions, namespace, access_token, app_key, links_of
+                    inline_definitions, namespace, access_token, app_key
                 )
             )
-
-        # The routers' models, which the builder can't look up itself
-        router_configs = {}
-        for model in extract_rootflo_router_models(inlined_arium):
-            with seen_from(links_of.get(id(model)) or working_namespace()):
-                config = await self.agent_inference_service.get_rootflo_llm_config(
-                    model
-                )
-            router_configs[model['model_id']] = config
 
         # Build workflow with pre-built agents and inlined subworkflows.
         #
@@ -433,12 +367,7 @@ class WorkflowInferenceService:
         # what this service does not construct itself: each router's model,
         # which the builder creates. Without it a workflow was only as
         # guarded as its nodes happened to be declared.
-        # No access token: nothing the builder makes itself calls floware.
-        workflow_builder = arium_builder(
-            lambda model: self.agent_inference_service.create_router_llm(
-                router_configs[model.model_id], model
-            )
-        ).from_yaml(
+        workflow_builder = AriumBuilder.from_yaml(
             agents=agents_dict,
             yaml_str=yaml_content,
             function_registry=guard_function_nodes(
@@ -446,6 +375,8 @@ class WorkflowInferenceService:
                 self.tool_loader.function_node_registry,
                 self._function_node_kinds(),
             ),
+            access_token=access_token,
+            app_key=app_key,
             guardrail_provider=guardrail_llm_provider(
                 self.guardrails_engine, namespace
             ),
@@ -546,7 +477,7 @@ class WorkflowInferenceService:
 
         Args:
             workflow_name: The ID of the workflow
-            namespace: What the caller calls the workflow's namespace
+            namespace: The namespace of the workflow
             variables: Variables to pass to the workflow
             inputs: Inputs to use for inference
             output_json_enabled: Whether to extract JSON from the response
@@ -561,27 +492,21 @@ class WorkflowInferenceService:
         # Fetch workflow YAML
         yaml_content = await self.fetch_workflow_yaml(workflow_name, namespace, version)
 
-        namespace_id = await self.namespace_service.id_of(namespace)
-        with run_scope(namespace_id):
-            # Create workflow from YAML
-            workflow = await self.create_workflow_from_yaml(
-                yaml_content,
-                workflow_name,
-                access_token,
-                app_key,
-                namespace=namespace_id,
-            )
+        # Create workflow from YAML
+        workflow = await self.create_workflow_from_yaml(
+            yaml_content, workflow_name, access_token, app_key, namespace=namespace
+        )
 
-            # Run inference with optional event streaming
-            result, execution_time, _trace = await self.run_workflow_inference(
-                workflow,
-                inputs,
-                variables,
-                workflow_name,
-                output_json_enabled,
-                event_callback,
-                events_filter,
-            )
+        # Run inference with optional event streaming
+        result, execution_time, _trace = await self.run_workflow_inference(
+            workflow,
+            inputs,
+            variables,
+            workflow_name,
+            output_json_enabled,
+            event_callback,
+            events_filter,
+        )
 
         return result, execution_time
 
@@ -620,7 +545,7 @@ class WorkflowInferenceService:
                 inputs), serialized for history.json.
         """
         # Extract details from pre-fetched workflow data
-        namespace = workflow_data['namespace_id']
+        namespace = workflow_data['namespace']
         workflow_name = workflow_data['name']
         workflow_id = workflow_data['id']
         version = workflow_data.get('version')
@@ -636,21 +561,20 @@ class WorkflowInferenceService:
                 workflow_name, namespace, version
             )
 
-        with run_scope(namespace):
-            # Create workflow from YAML
-            workflow = await self.create_workflow_from_yaml(
-                yaml_content, workflow_name, access_token, app_key, namespace=namespace
-            )
+        # Create workflow from YAML
+        workflow = await self.create_workflow_from_yaml(
+            yaml_content, workflow_name, access_token, app_key, namespace=namespace
+        )
 
-            # Run inference with optional event streaming
-            result, execution_time, trace = await self.run_workflow_inference(
-                workflow,
-                inputs,
-                variables,
-                workflow_name,
-                output_json_enabled,
-                event_callback,
-                events_filter,
-            )
+        # Run inference with optional event streaming
+        result, execution_time, trace = await self.run_workflow_inference(
+            workflow,
+            inputs,
+            variables,
+            workflow_name,
+            output_json_enabled,
+            event_callback,
+            events_filter,
+        )
 
         return result, execution_time, trace

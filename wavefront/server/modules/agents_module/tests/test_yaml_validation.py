@@ -468,18 +468,18 @@ arium:
     - name: writer
       job: Write a draft
 {MODEL}
-    - name: default/editor@2
+    - name: shared/editor@2
   workflow:
     start: writer
     edges:
       - from: writer
-        to: [default/editor@2]
-    end: [default/editor@2]
+        to: [shared/editor@2]
+    end: [shared/editor@2]
 """
         )
         assert report.errors == []
         assert [(ref.path, ref.reference) for ref in report.agent_refs] == [
-            ('arium.agents[1].name', 'default/editor@2')
+            ('arium.agents[1].name', 'shared/editor@2')
         ]
 
     def test_bare_name_without_configuration_is_rejected(self):
@@ -559,7 +559,7 @@ def workflow_service():
         resolve_tool=AsyncMock(return_value=None),
     )
     service.get_workflow_yaml_from_bucket = AsyncMock(
-        side_effect=ValueError('Workflow not found: default/missing')
+        side_effect=ValueError('Workflow not found: shared/missing')
     )
     return service
 
@@ -715,7 +715,7 @@ class TestValidateWorkflowEndpoint:
 
     async def test_missing_stored_agent_is_reported(self, workflow_service, formatter):
         workflow_service.agent_crud_service.get_agent_yaml_from_bucket = AsyncMock(
-            side_effect=ValueError('Agent not found: default/editor')
+            side_effect=ValueError('Agent not found: shared/editor')
         )
         body = f"""
 arium:
@@ -723,20 +723,20 @@ arium:
     - name: writer
       job: Write a draft
 {MODEL}
-    - name: default/editor
+    - name: shared/editor
   workflow:
     start: writer
     edges:
       - from: writer
-        to: [default/editor]
-    end: [default/editor]
+        to: [shared/editor]
+    end: [shared/editor]
 """
         result = await self.call(body.encode(), workflow_service, formatter)
         assert result['valid'] is False
         assert result['errors'] == [
             {
                 'path': 'arium.agents[1].name',
-                'message': 'Agent not found: default/editor',
+                'message': 'Agent not found: shared/editor',
             }
         ]
 
@@ -747,18 +747,18 @@ arium:
     - name: writer
       job: Write a draft
 {MODEL}
-    - name: default/editor@3
+    - name: shared/editor@3
   workflow:
     start: writer
     edges:
       - from: writer
-        to: [default/editor@3]
-    end: [default/editor@3]
+        to: [shared/editor@3]
+    end: [shared/editor@3]
 """
         result = await self.call(body.encode(), workflow_service, formatter)
         assert result['valid'] is True
         workflow_service.agent_crud_service.get_agent_yaml_from_bucket.assert_awaited_once_with(
-            'editor', 'default', version=3
+            'editor', 'shared', version=3
         )
 
     async def test_missing_subworkflow_is_reported(self, workflow_service, formatter):
@@ -769,7 +769,7 @@ arium:
       job: Write a draft
 {MODEL}
   ariums:
-    - name: default/missing
+    - name: shared/missing
   workflow:
     start: writer
     edges:
@@ -794,7 +794,7 @@ arium:
       job: Begin
 {MODEL}
   ariums:
-    - name: default/pipeline
+    - name: shared/pipeline
   workflow:
     start: starter
     edges:

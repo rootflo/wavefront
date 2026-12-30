@@ -16,14 +16,12 @@ test fail instead of vacuously passing when nothing is evaluated.
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
-from authz_module.scope import narrowed_to, use_scope
 from flo_ai.guardrails import Principal, WorkflowStage
 from flo_ai.llm.guarded_llm import GuardedLLM, GuardrailBlocked
 
-from chatbots_module.services import chat_inference_service
 from chatbots_module.services.chat_inference_service import ChatInferenceService
 from common_module.utils.guardrails import guarded_llm
 
@@ -39,12 +37,9 @@ class _StubLlm:
     rate_limit_retries = None
 
 
-def _chatbot(namespace_id='acme', name='support-bot'):
+def _chatbot(namespace='acme', name='support-bot'):
     return SimpleNamespace(
-        namespace_id=namespace_id,
-        name=name,
-        llm_config_id=uuid.uuid4(),
-        config=None,
+        namespace=namespace, name=name, llm_config_id=uuid.uuid4(), config=None
     )
 
 
@@ -107,7 +102,7 @@ class TestGuardedLlm:
 
 
 class TestResolveLlmWrapping:
-    async def _resolve(self, engine, namespace_id='acme'):
+    async def _resolve(self, engine, namespace='acme'):
         config_service = AsyncMock()
         config_service.get_runtime_config.return_value = {
             'llm_model': 'gpt-4o',
@@ -118,7 +113,7 @@ class TestResolveLlmWrapping:
         service = ChatInferenceService(
             llm_inference_config_service=config_service, guardrails_engine=engine
         )
-        return await service.resolve_llm(_chatbot(namespace_id), 'user-1')
+        return await service.resolve_llm(_chatbot(namespace=namespace), 'user-1')
 
     async def test_engine_present_returns_a_guarded_llm(self):
         assert isinstance(await self._resolve(object()), GuardedLLM)
@@ -127,7 +122,7 @@ class TestResolveLlmWrapping:
         assert not isinstance(await self._resolve(None), GuardedLLM)
 
     async def test_namespaceless_chatbot_is_not_guarded(self):
-        assert not isinstance(await self._resolve(object(), None), GuardedLLM)
+        assert not isinstance(await self._resolve(object(), namespace=None), GuardedLLM)
 
 
 class TestCheckUserMessage:
@@ -184,32 +179,7 @@ class TestCheckUserMessage:
         engine = AsyncMock()
 
         await self._service(engine).check_user_message(
-            _chatbot(namespace_id=None), 'hello', 'user-1'
+            _chatbot(namespace=None), 'hello', 'user-1'
         )
 
         engine.evaluate.assert_not_awaited()
-
-
-async def test_a_chatbot_has_the_guardrails_of_its_own_namespace():
-    """Whoever asks, and both where the message is checked and where the model is
-    wrapped."""
-    engine = AsyncMock()
-    engine.evaluate.return_value = _decision()
-    service = ChatInferenceService(
-        llm_inference_config_service=AsyncMock(
-            get_runtime_config=AsyncMock(return_value={'type': 'openai'})
-        ),
-        guardrails_engine=engine,
-    )
-    chatbot = _chatbot(namespace_id='acme')
-    with (
-        use_scope(narrowed_to('other')),
-        patch.object(chat_inference_service, 'build_llm'),
-        patch.object(chat_inference_service, 'guarded_llm') as wrap,
-        patch.object(chat_inference_service, 'declare_retract_support'),
-    ):
-        await service.check_user_message(chatbot, 'hi')
-        await service.resolve_llm(chatbot)
-
-    assert engine.evaluate.await_args.kwargs['principal'].namespace == 'acme'
-    assert wrap.call_args.args[2] == 'acme'

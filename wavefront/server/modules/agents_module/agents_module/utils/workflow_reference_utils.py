@@ -12,7 +12,7 @@ Both WorkflowCrudService (validation) and WorkflowInferenceService (runtime) use
 these, passing their own YAML-fetch callable.
 """
 
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Awaitable, Callable, List, Tuple
 
 import yaml
 
@@ -41,7 +41,6 @@ async def inline_subworkflow_references(
     arium_config: dict,
     fetch_workflow_yaml: Callable[..., Awaitable[str]],
     _chain: tuple = (),
-    origins: Optional[Dict[int, str]] = None,
 ) -> dict:
     """
     Return a copy of ``arium_config`` with every subworkflow reference (at any
@@ -59,8 +58,6 @@ async def inline_subworkflow_references(
             returning the referenced workflow's raw YAML.
         _chain: internal - the chain of references currently being resolved, used
             to detect cycles.
-        origins: filled with the namespace that each spliced agent definition and
-            router model was written in, by its ``id()``.
 
     Raises:
         ValueError: If a cyclic subworkflow reference is detected.
@@ -85,10 +82,8 @@ async def inline_subworkflow_references(
 
             # Resolve references inside the referenced workflow before splicing.
             sub_arium = await inline_subworkflow_references(
-                sub_arium, fetch_workflow_yaml, _chain + (ref_name,), origins
+                sub_arium, fetch_workflow_yaml, _chain + (ref_name,)
             )
-            if origins is not None:
-                _note_origin(sub_arium, namespace, origins)
 
             inline_config = dict(sub_arium)
 
@@ -107,24 +102,13 @@ async def inline_subworkflow_references(
             # Inline (nested) arium definition - recurse into its own ariums.
             updated_ariums.append(
                 await inline_subworkflow_references(
-                    dict(arium_def), fetch_workflow_yaml, _chain, origins
+                    dict(arium_def), fetch_workflow_yaml, _chain
                 )
             )
 
     result = dict(arium_config)
     result['ariums'] = updated_ariums
     return result
-
-
-def _note_origin(config: dict, namespace: str, origins: Dict[int, str]) -> None:
-    """Those from a subworkflow further down are noted already, and keep theirs."""
-    for agent_def in config.get('agents', []) or []:
-        origins.setdefault(id(agent_def), namespace)
-    for router in config.get('routers', []) or []:
-        if router.get('model'):
-            origins.setdefault(id(router['model']), namespace)
-    for nested in config.get('ariums', []) or []:
-        _note_origin(nested, namespace, origins)
 
 
 def extract_agent_references(arium_config: dict) -> List[str]:
@@ -189,25 +173,3 @@ def extract_inline_agent_definitions(arium_config: dict) -> List[Tuple[str, dict
 
     _walk(arium_config)
     return definitions
-
-
-def extract_rootflo_router_models(arium_config: dict) -> List[Dict[str, Any]]:
-    """
-    Return the ``model`` block of every router, at any nesting depth, that names a
-    stored LLM config (``provider: rootflo``).
-
-    Intended to run *after* :func:`inline_subworkflow_references`, like
-    :func:`extract_agent_references`.
-    """
-    models: List[Dict[str, Any]] = []
-
-    def _walk(config: dict) -> None:
-        for router in config.get('routers', []) or []:
-            model = router.get('model') or {}
-            if model.get('provider') == 'rootflo':
-                models.append(model)
-        for nested in config.get('ariums', []) or []:
-            _walk(nested)
-
-    _walk(arium_config)
-    return models

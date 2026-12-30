@@ -72,10 +72,7 @@ class TestPromptSnapshot:
 
     async def test_session_pins_the_chatbots_current_prompt(self):
         chatbot = SimpleNamespace(
-            id=uuid.uuid4(),
-            namespace_id='ns-a',
-            system_prompt='be terse',
-            welcome_message=None,
+            id=uuid.uuid4(), system_prompt='be terse', welcome_message=None
         )
         db = FakeDbSession()
         user_id = uuid.uuid4()
@@ -93,10 +90,7 @@ class TestPromptSnapshot:
 
     async def test_welcome_message_is_stored_as_the_first_assistant_turn(self):
         chatbot = SimpleNamespace(
-            id=uuid.uuid4(),
-            namespace_id='ns-a',
-            system_prompt='p',
-            welcome_message='Hi there',
+            id=uuid.uuid4(), system_prompt='p', welcome_message='Hi there'
         )
         db = FakeDbSession()
 
@@ -112,10 +106,7 @@ class TestPromptSnapshot:
 
     async def test_both_rows_are_committed_together(self):
         chatbot = SimpleNamespace(
-            id=uuid.uuid4(),
-            namespace_id='ns-a',
-            system_prompt='p',
-            welcome_message='Hi there',
+            id=uuid.uuid4(), system_prompt='p', welcome_message='Hi there'
         )
         db = FakeDbSession()
         repository = repository_with_session(db)
@@ -129,10 +120,7 @@ class TestPromptSnapshot:
 
     async def test_blank_welcome_message_is_not_stored(self):
         chatbot = SimpleNamespace(
-            id=uuid.uuid4(),
-            namespace_id='ns-a',
-            system_prompt='p',
-            welcome_message='   ',
+            id=uuid.uuid4(), system_prompt='p', welcome_message='   '
         )
         db = FakeDbSession()
 
@@ -146,10 +134,7 @@ class TestPromptSnapshot:
         # expire_on_commit is on, so without the refresh the controller would
         # read a detached row with every attribute expired.
         chatbot = SimpleNamespace(
-            id=uuid.uuid4(),
-            namespace_id='ns-a',
-            system_prompt='p',
-            welcome_message=None,
+            id=uuid.uuid4(), system_prompt='p', welcome_message=None
         )
         db = FakeDbSession()
 

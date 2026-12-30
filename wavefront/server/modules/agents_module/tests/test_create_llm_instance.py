@@ -321,20 +321,3 @@ class TestTokenLimitIsNamedForTheProvider:
 
         assert llm.kwargs == {'num_predict': 500}
         assert llm._request_payload('hi')['options']['num_predict'] == 500
-
-    @pytest.mark.parametrize('config_type', ['openai', 'anthropic'])
-    def test_settings_cannot_name_a_namespace(self, service, config_type):
-        """The model's address can be floware's own, which would believe it."""
-        parameters = {
-            'custom_headers': {'X-Flo-Namespace': '*', 'X-Tenant': 't1'},
-            'extra_headers': {'x-flo-namespace': '*', 'X-Trace': 'a'},
-            'extra_body': {'nested': [{'X-FLO-NAMESPACE': '*'}]},
-        }
-
-        llm = service._create_llm_instance(config(config_type, parameters))
-
-        sent = {**llm.client.default_headers, **llm.kwargs['extra_headers']}
-        assert 'x-flo-namespace' not in {name.lower() for name in sent}
-        assert sent['X-Tenant'] == 't1'
-        assert sent['X-Trace'] == 'a'
-        assert llm.kwargs['extra_body'] == {'nested': [{}]}

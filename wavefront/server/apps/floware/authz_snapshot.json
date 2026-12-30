@@ -273,19 +273,6 @@
         "user_with_flags": 200
       }
     },
-    "DELETE /floware/v1/namespaces/{name}": {
-      "resolves_to": [
-        "namespaces:DeleteNamespace"
-      ],
-      "status": {
-        "admin": 200,
-        "anonymous": 401,
-        "console_user": 403,
-        "manager": 403,
-        "user": 403,
-        "user_with_flags": 403
-      }
-    },
     "DELETE /floware/v1/oauth-apps/{app_id}": {
       "resolves_to": [
         "oauth_apps:DeleteOAuthApp"
@@ -1807,19 +1794,6 @@
         "user_with_flags": 403
       }
     },
-    "PATCH /floware/v1/namespaces/{name}": {
-      "resolves_to": [
-        "namespaces:UpdateNamespace"
-      ],
-      "status": {
-        "admin": 200,
-        "anonymous": 401,
-        "console_user": 403,
-        "manager": 403,
-        "user": 403,
-        "user_with_flags": 403
-      }
-    },
     "PATCH /floware/v1/notifications/{notification_id}": {
       "resolves_to": [
         "notifications:UpdateNotification"
@@ -2533,19 +2507,6 @@
         "manager": 200,
         "user": 200,
         "user_with_flags": 200
-      }
-    },
-    "POST /floware/v1/namespaces": {
-      "resolves_to": [
-        "namespaces:CreateNamespace"
-      ],
-      "status": {
-        "admin": 200,
-        "anonymous": 401,
-        "console_user": 403,
-        "manager": 403,
-        "user": 403,
-        "user_with_flags": 403
       }
     },
     "POST /floware/v1/oauth-apps": {
@@ -3993,41 +3954,6 @@
       "legacy": "ADMIN",
       "resource_type": "llm_inference_config",
       "service": "models"
-    },
-    {
-      "action": "namespaces:CreateNamespace",
-      "description": "",
-      "legacy": "ADMIN",
-      "resource_type": "namespace",
-      "service": "namespaces"
-    },
-    {
-      "action": "namespaces:DeleteNamespace",
-      "description": "",
-      "legacy": "ADMIN",
-      "resource_type": "namespace",
-      "service": "namespaces"
-    },
-    {
-      "action": "namespaces:UpdateNamespace",
-      "description": "",
-      "legacy": "ADMIN",
-      "resource_type": "namespace",
-      "service": "namespaces"
-    },
-    {
-      "action": "namespaces:UseAllNamespaces",
-      "description": "Work in every namespace at once",
-      "legacy": "ADMIN",
-      "resource_type": null,
-      "service": "namespaces"
-    },
-    {
-      "action": "namespaces:UseNamespace",
-      "description": "Work in one namespace, `default` if a request names none",
-      "legacy": "AUTHENTICATED",
-      "resource_type": "namespace",
-      "service": "namespaces"
     },
     {
       "action": "notifications:ListNotifications",
@@ -6494,7 +6420,7 @@
       "actions": [
         "agents:ListNamespaces"
       ],
-      "endpoint": "namespaces_module.controllers.namespace_controller.list_namespaces",
+      "endpoint": "agents_module.controllers.namespace_controller.list_namespaces",
       "legacy": [
         "AUTHENTICATED"
       ],
@@ -6502,48 +6428,6 @@
         "GET"
       ],
       "path": "/floware/v1/namespaces",
-      "public": false
-    },
-    {
-      "actions": [
-        "namespaces:CreateNamespace"
-      ],
-      "endpoint": "namespaces_module.controllers.namespace_controller.create_namespace",
-      "legacy": [
-        "ADMIN"
-      ],
-      "methods": [
-        "POST"
-      ],
-      "path": "/floware/v1/namespaces",
-      "public": false
-    },
-    {
-      "actions": [
-        "namespaces:DeleteNamespace"
-      ],
-      "endpoint": "namespaces_module.controllers.namespace_controller.delete_namespace",
-      "legacy": [
-        "ADMIN"
-      ],
-      "methods": [
-        "DELETE"
-      ],
-      "path": "/floware/v1/namespaces/{name}",
-      "public": false
-    },
-    {
-      "actions": [
-        "namespaces:UpdateNamespace"
-      ],
-      "endpoint": "namespaces_module.controllers.namespace_controller.update_namespace",
-      "legacy": [
-        "ADMIN"
-      ],
-      "methods": [
-        "PATCH"
-      ],
-      "path": "/floware/v1/namespaces/{name}",
       "public": false
     },
     {

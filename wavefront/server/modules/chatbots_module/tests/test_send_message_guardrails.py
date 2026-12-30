@@ -84,15 +84,12 @@ class _FakeInference:
 def _services(inference):
     chatbot_service = AsyncMock()
     chatbot_service.get_chatbot.return_value = SimpleNamespace(
-        enabled=True, namespace_id='acme', name='support-bot'
+        enabled=True, namespace='acme', name='support-bot'
     )
 
     chat_session_service = AsyncMock()
     chat_session_service.get_owned_session.return_value = SimpleNamespace(
-        id=SESSION_ID,
-        chatbot_id=uuid.uuid4(),
-        namespace_id='acme',
-        system_prompt_snapshot='prompt',
+        id=SESSION_ID, chatbot_id=uuid.uuid4(), system_prompt_snapshot='prompt'
     )
     chat_session_service.add_message.return_value = SimpleNamespace(
         id=uuid.uuid4(), to_dict=lambda: {}
@@ -121,17 +118,6 @@ async def _call(services, stream, content='hello'):
 
 async def _frames(response):
     return [chunk async for chunk in response.body_iterator]
-
-
-async def test_the_chatbot_is_the_one_in_the_sessions_namespace():
-    services = _services(_FakeInference(deltas=['hi']))
-
-    await _frames(await _call(services, stream=True))
-
-    session = services['chat_session_service'].get_owned_session.return_value
-    services['chatbot_service'].get_chatbot.assert_awaited_once_with(
-        session.chatbot_id, 'acme'
-    )
 
 
 class TestInputBlock:

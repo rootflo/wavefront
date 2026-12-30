@@ -15,7 +15,7 @@ from agents_module.services.agent_inference_service import AgentInferenceService
 
 
 @pytest.fixture
-def inference_api(made_up_namespaces):
+def inference_api():
     """Build an isolated v2 API with real agent execution and a mocked model."""
     llm = Mock(spec=BaseLLM)
     llm.generate = AsyncMock()

@@ -12,7 +12,6 @@ dependencies = [
     "common-module",
     "db-repo-module",
     "llm-inference-config-module",
-    "namespaces-module",
     "user-management-module",
     "flo-ai==1.1.23",
 ]
@@ -22,7 +21,6 @@ authz-module = { workspace = true }
 common-module = { workspace = true }
 db-repo-module = { workspace = true }
 llm-inference-config-module = { workspace = true }
-namespaces-module = { workspace = true }
 user-management-module = { workspace = true }
 
 [tool.uv]

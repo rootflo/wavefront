@@ -7,9 +7,9 @@ from agents_module.services.agent_crud_service import AgentCrudService
 from agents_module.services.async_agentic_execution_service import (
     AsyncAgenticExecutionService,
 )
+from agents_module.services.namespace_service import NamespaceService
 from agents_module.services.workflow_crud_service import WorkflowCrudService
 from agents_module.services.workflow_inference_service import WorkflowInferenceService
-from namespaces_module.services.namespace_service import NamespaceService
 
 
 class AgentsContainer(containers.DeclarativeContainer):
@@ -51,6 +51,7 @@ class AgentsContainer(containers.DeclarativeContainer):
     namespace_service = providers.Singleton(
         NamespaceService,
         namespace_repository=namespace_repository,
+        cache_manager=cache_manager,
     )
 
     agent_crud_service = providers.Singleton(
@@ -105,7 +106,6 @@ class AgentsContainer(containers.DeclarativeContainer):
         agent_crud_service=agent_crud_service,
         tool_loader=tool_loader,
         agent_inference_service=agent_inference_service,
-        namespace_service=namespace_service,
     )
 
     celery_settings = providers.Singleton(

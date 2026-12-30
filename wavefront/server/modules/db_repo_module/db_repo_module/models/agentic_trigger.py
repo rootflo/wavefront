@@ -3,7 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import ForeignKey, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from ..database.base import Base
 from ..ownership import NamespaceOwned
@@ -34,6 +34,8 @@ class AgenticTrigger(NamespaceOwned, Base):
     namespace_id: Mapped[str] = mapped_column(
         'namespace', ForeignKey('namespaces.id'), nullable=False, index=True
     )
+    # Until the services use namespace_id.
+    namespace: Mapped[str] = synonym('namespace_id')
     status: Mapped[str] = mapped_column(
         String(length=32),
         nullable=False,
@@ -62,7 +64,7 @@ class AgenticTrigger(NamespaceOwned, Base):
             'provider': self.provider,
             'entity_type': self.entity_type,
             'entity_id': str(self.entity_id),
-            'namespace_id': self.namespace_id,
+            'namespace': self.namespace_id,
             'status': self.status,
             'filter_config': self.filter_config,
             'provider_config': self.provider_config,

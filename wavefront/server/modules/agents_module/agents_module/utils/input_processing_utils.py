@@ -4,7 +4,6 @@ Utility functions for processing inference inputs
 
 import base64
 from typing import Any, List, Union
-from authz_module.enforcement import NamespaceDenied, refuse, sees_everything
 from fastapi import HTTPException, status
 from flo_ai import (
     AssistantMessage,
@@ -20,22 +19,6 @@ from agents_module.utils.mime_type_utils import (
     ensure_supported_image_mime_type,
     split_data_url,
 )
-
-
-def _refuse_storage_address(url: Any) -> None:
-    """The model provider reads such an address with our credentials, and nothing
-    says whose file it is. Web addresses are fetched like anyone would."""
-    if sees_everything() or not isinstance(url, str):
-        return
-    if url.strip().lower().startswith(('gs://', 's3://')):
-        refuse(
-            NamespaceDenied(
-                'document_url cannot be a storage address. Send the file as '
-                'document_base64, or use a web address.',
-                400,
-            ),
-            'document_url',
-        )
 
 
 def process_inference_inputs(
@@ -120,7 +103,6 @@ def process_inference_inputs(
                         )
                     )
                 elif is_doc_message(input_content):
-                    _refuse_storage_address(input_content.get('document_url'))
                     raw_document = input_content.get('document_base64')
 
                     document_mime_type = ensure_supported_document_mime_type(
@@ -240,7 +222,6 @@ def validate_inference_inputs_media(
             )
             ensure_safe_file_name(input_content.get('file_name'), index)
         elif is_doc_message(input_content):
-            _refuse_storage_address(input_content.get('document_url'))
             ensure_supported_document_mime_type(
                 mime_type=input_content.get('mime_type'),
                 base64_value=input_content.get('document_base64'),

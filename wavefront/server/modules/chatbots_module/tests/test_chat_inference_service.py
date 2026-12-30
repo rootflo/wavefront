@@ -3,12 +3,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from authz_module.scope import (
-    current_scope,
-    narrowed_to,
-    use_scope,
-    whole_deployment,
-)
 
 from chatbots_module.services.chat_inference_service import (
     ChatInferenceError,
@@ -87,9 +81,7 @@ class TestResolveLlm:
         # chatbot was saved comes back as None. Reachable in normal operation.
         config_service = AsyncMock()
         config_service.get_runtime_config.return_value = None
-        chatbot = SimpleNamespace(
-            namespace_id='acme', llm_config_id=uuid.uuid4(), config=None
-        )
+        chatbot = SimpleNamespace(llm_config_id=uuid.uuid4(), config=None)
 
         service = ChatInferenceService(llm_inference_config_service=config_service)
 
@@ -104,31 +96,9 @@ class TestResolveLlm:
             'type': 'not-a-provider',
             'api_key': 'k',
         }
-        chatbot = SimpleNamespace(
-            namespace_id='acme', llm_config_id=uuid.uuid4(), config=None
-        )
+        chatbot = SimpleNamespace(llm_config_id=uuid.uuid4(), config=None)
 
         service = ChatInferenceService(llm_inference_config_service=config_service)
 
         with pytest.raises(ChatInferenceError):
             await service.resolve_llm(chatbot)
-
-    async def test_llm_config_is_read_for_the_chatbots_namespace(self):
-        seen = []
-
-        async def get_runtime_config(config_id):
-            seen.append(current_scope())
-
-        service = ChatInferenceService(
-            llm_inference_config_service=SimpleNamespace(
-                get_runtime_config=get_runtime_config
-            )
-        )
-        chatbot = SimpleNamespace(
-            namespace_id='acme', llm_config_id=uuid.uuid4(), config=None
-        )
-
-        with use_scope(whole_deployment()), pytest.raises(ChatInferenceError):
-            await service.resolve_llm(chatbot)
-
-        assert seen == [narrowed_to('acme')]

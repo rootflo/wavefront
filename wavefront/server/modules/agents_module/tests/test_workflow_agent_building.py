@@ -155,7 +155,6 @@ class TestBuildReferencedAgents:
         service.agent_inference_service = AsyncMock(
             create_agent_from_yaml=AsyncMock(return_value=Mock(name='built-agent'))
         )
-        service.namespace_service = Mock(id_of=AsyncMock(return_value='ns-id'))
         return service
 
     async def test_each_reference_is_built_through_the_agent_service(
@@ -173,7 +172,7 @@ class TestBuildReferencedAgents:
         assert create.await_args.kwargs == {
             'access_token': 'token',
             'app_key': 'key',
-            'namespace': 'ns-id',
+            'namespace': 'ns',
             'principal_agent_id': 'second',
         }
 
@@ -193,7 +192,7 @@ class TestBuildReferencedAgents:
             == {
                 'access_token': None,
                 'app_key': None,
-                'namespace': 'ns-id',
+                'namespace': 'ns',
                 'principal_agent_id': 'first',
             }
         )

@@ -186,7 +186,6 @@ class TriggerEventProcessor:
         if trigger.entity_type == 'agent':
             return await self._async_exec.create_and_enqueue_agent(
                 agent_id=trigger.entity_id,
-                namespace=trigger.namespace_id,
                 inputs=inputs,
                 variables=variables,
                 output_json_enabled=True,
@@ -195,15 +194,13 @@ class TriggerEventProcessor:
                 enforce_queue_limit=False,
             )
 
-        workflow = await self._workflows.find_one(
-            id=trigger.entity_id, namespace_id=trigger.namespace_id
-        )
+        workflow = await self._workflows.find_one(id=trigger.entity_id)
         if not workflow:
             raise RuntimeError(f'Workflow {trigger.entity_id} not found')
         return await self._async_exec.create_and_enqueue_workflow(
             workflow_id=workflow.id,
             workflow_name=workflow.name,
-            namespace=workflow.namespace_id,
+            namespace=workflow.namespace,
             inputs=inputs,
             variables=variables,
             output_json_enabled=False,

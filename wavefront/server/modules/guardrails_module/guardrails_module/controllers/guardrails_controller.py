@@ -1,15 +1,9 @@
-from authz_module import AccessDenied, Legacy, from_path, requires
+from authz_module import Legacy, from_path, requires
 import asyncio
 
-from authz_module.enforcement import check_usable
 from common_module.common_container import CommonContainer
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
-from db_repo_module.namespace_names import (
-    namespace_id_of,
-    with_namespace_name,
-    with_namespace_names,
-)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Path, Request, status
 from fastapi.responses import JSONResponse
@@ -30,7 +24,7 @@ from guardrails_module.services.guardrails_service import (
 guardrails_router = APIRouter()
 
 
-async def _effective_stream_mode(guardrails_engine, namespace_id: str) -> str:
+async def _effective_stream_mode(guardrails_engine, namespace: str) -> str:
     """The stream mode this namespace's saved policy actually produces.
 
     Asked of the engine rather than derived from the payload, because the
@@ -45,12 +39,12 @@ async def _effective_stream_mode(guardrails_engine, namespace_id: str) -> str:
 
     try:
         mode = await guardrails_engine.stream_mode(
-            Principal(namespace=namespace_id), WorkflowStage.AFTER_MODEL
+            Principal(namespace=namespace), WorkflowStage.AFTER_MODEL
         )
         return mode.value
     except Exception as exc:  # pragma: no cover - informational only
         logger.warning(
-            f'Could not determine effective stream mode for {namespace_id}: {exc}'
+            f'Could not determine effective stream mode for {namespace}: {exc}'
         )
         return 'UNKNOWN'
 
@@ -389,8 +383,6 @@ async def preview_guardrail_policy(
                 'Preview timed out. A configured provider is not responding.'
             ),
         )
-    except AccessDenied:
-        raise
     except Exception as e:
         # The text is admin-supplied and may contain real PII, so it is never
         # logged - only the failure.
@@ -430,14 +422,12 @@ async def list_guardrail_policies(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
                 {
-                    'policies': await with_namespace_names(
+                    'policies': [
                         guardrails_service.to_response(policy) for policy in policies
-                    )
+                    ]
                 }
             ),
         )
-    except AccessDenied:
-        raise
     except Exception as e:
         logger.error(f'Failed to list guardrail policies: {e}')
         return JSONResponse(
@@ -475,18 +465,12 @@ async def get_guardrail_policy(
     The UI needs something to render either way, and "no policy" and "policy
     that is switched off" are the same state as far as enforcement goes.
     """
-    namespace_id = await namespace_id_of(namespace)
-    check_usable(namespace_id, 'guardrail_policies', namespace)
     try:
-        policy = await with_namespace_name(
-            await guardrails_service.get_policy_response(namespace_id)
-        )
+        policy = await guardrails_service.get_policy_response(namespace)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse({'policy': policy}),
         )
-    except AccessDenied:
-        raise
     except Exception as e:
         logger.error(f'Failed to fetch guardrail policy for {namespace}: {e}')
         return JSONResponse(
@@ -522,8 +506,6 @@ async def update_guardrail_policy(
     guardrails_engine=Depends(Provide[GuardrailsContainer.guardrails_engine]),
 ):
     """Create or replace a namespace's policy, including the master switch."""
-    namespace_id = await namespace_id_of(namespace)
-    check_usable(namespace_id, 'guardrail_policies', namespace)
     # Reject adapters this deployment cannot run, rather than storing them and
     # failing closed on every subsequent request.
     #
@@ -550,7 +532,7 @@ async def update_guardrail_policy(
 
     try:
         policy = await guardrails_service.update_policy(
-            namespace_id=namespace_id,
+            namespace=namespace,
             is_enabled=payload.is_enabled,
             mode=payload.mode.value,
             adapters=[
@@ -571,22 +553,18 @@ async def update_guardrail_policy(
         # the whole stream to buffer. Reporting the effective mode is how an
         # admin learns that, instead of setting INCREMENTAL and wondering why
         # responses still arrive all at once.
-        effective = await _effective_stream_mode(guardrails_engine, namespace_id)
+        effective = await _effective_stream_mode(guardrails_engine, namespace)
 
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
                 {
                     'message': 'Guardrail policy updated successfully',
-                    'policy': await with_namespace_name(
-                        guardrails_service.to_response(policy)
-                    ),
+                    'policy': guardrails_service.to_response(policy),
                     'effective_stream_mode': effective,
                 }
             ),
         )
-    except AccessDenied:
-        raise
     except Exception as e:
         logger.error(f'Failed to update guardrail policy for {namespace}: {e}')
         return JSONResponse(
@@ -619,18 +597,14 @@ async def delete_guardrail_policy(
         Provide[GuardrailsContainer.guardrails_service]
     ),
 ):
-    namespace_id = await namespace_id_of(namespace)
-    check_usable(namespace_id, 'guardrail_policies', namespace)
     try:
-        await guardrails_service.delete_policy(namespace_id)
+        await guardrails_service.delete_policy(namespace)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
                 {'message': 'Guardrail policy deleted successfully'}
             ),
         )
-    except AccessDenied:
-        raise
     except Exception as e:
         logger.error(f'Failed to delete guardrail policy for {namespace}: {e}')
         return JSONResponse(

@@ -64,7 +64,6 @@ BINARY_INPUTS = [
 ]
 
 AGENT_KWARGS = dict(
-    namespace='default',
     inputs=BINARY_INPUTS,
     variables=None,
     output_json_enabled=False,

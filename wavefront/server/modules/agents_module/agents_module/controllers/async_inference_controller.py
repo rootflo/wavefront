@@ -1,5 +1,4 @@
 from authz_module import Legacy, define_action, from_path, is_allowed, requires
-from authz_module.scope import narrowed_to, run_scope, seen_from, use_scope
 from uuid import UUID
 from typing import Dict, Optional
 
@@ -176,11 +175,9 @@ async def async_agent_inference(
     # from floware when it runs. Checked here so a bad id is a 404, not a
     # failed execution.
     if payload.llm_inference_config_id:
-        with run_scope(agent_data['namespace_id']):
-            llm_config = await llm_inference_config_service.get_public_config(
-                payload.llm_inference_config_id
-            )
-        if not llm_config:
+        if not await llm_inference_config_service.get_public_config(
+            payload.llm_inference_config_id
+        ):
             return JSONResponse(
                 status_code=status.HTTP_404_NOT_FOUND,
                 content=response_formatter.buildErrorResponse(
@@ -191,7 +188,6 @@ async def async_agent_inference(
     try:
         result = await async_agentic_execution_service.create_and_enqueue_agent(
             agent_id=agent_id,
-            namespace=agent_data['namespace_id'],
             inputs=payload.inputs,
             variables=payload.variables,
             output_json_enabled=payload.output_json_enabled,
@@ -282,7 +278,7 @@ async def async_workflow_inference(
         result = await async_agentic_execution_service.create_and_enqueue_workflow(
             workflow_id=workflow_id,
             workflow_name=workflow_data['name'],
-            namespace=workflow_data['namespace_id'],
+            namespace=workflow_data['namespace'],
             inputs=payload.inputs,
             variables=payload.variables,
             output_json_enabled=payload.output_json_enabled,
@@ -493,15 +489,14 @@ async def retry_execution(
             content=response_formatter.buildErrorResponse(str(e)),
         )
 
-    workflow_name = None
+    workflow_name = namespace = None
     try:
-        # The one the failed run used, whoever asks for the retry.
-        with seen_from(parent.namespace_id):
-            if parent.entity_type == 'agent':
-                entity_data = await agent_crud_service.get_agent(parent.entity_id)
-            else:
-                entity_data = await workflow_crud_service.get_workflow(parent.entity_id)
-                workflow_name = entity_data['name']
+        if parent.entity_type == 'agent':
+            entity_data = await agent_crud_service.get_agent(parent.entity_id)
+        else:
+            entity_data = await workflow_crud_service.get_workflow(parent.entity_id)
+            workflow_name = entity_data['name']
+            namespace = entity_data['namespace']
     except ValueError as e:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -509,11 +504,9 @@ async def retry_execution(
         )
 
     if parent.llm_inference_config_id:
-        with use_scope(narrowed_to(entity_data['namespace_id'])):
-            llm_config = await llm_inference_config_service.get_public_config(
-                parent.llm_inference_config_id
-            )
-        if not llm_config:
+        if not await llm_inference_config_service.get_public_config(
+            parent.llm_inference_config_id
+        ):
             return JSONResponse(
                 status_code=status.HTTP_404_NOT_FOUND,
                 content=response_formatter.buildErrorResponse(
@@ -527,8 +520,8 @@ async def retry_execution(
             access_token=access_token,
             app_key=app_key,
             version=entity_data.get('version'),
-            namespace=entity_data['namespace_id'],
             workflow_name=workflow_name,
+            namespace=namespace,
         )
     except QueueBackpressure as e:
         logger.warning(f'Refusing retry at enqueue: {e}')

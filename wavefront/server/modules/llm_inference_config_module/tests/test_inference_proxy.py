@@ -222,28 +222,6 @@ def test_prepare_headers_strips_authorization_without_api_key(
     assert result['Content-Type'] == 'application/json'
 
 
-@pytest.mark.parametrize(
-    'name',
-    [
-        'X-Flo-Namespace',
-        'x-flo-namespace',
-        'X-Passthrough',
-        'x-passthrough',
-    ],
-)
-def test_prepare_headers_never_forwards_flowares_own(inference_proxy_service, name):
-    request = Mock()
-    request.headers = {'Content-Type': 'application/json', name: 'acme'}
-
-    model_config = Mock()
-    model_config.api_key = 'test-openai-key'
-    model_config.type = 'openai'
-
-    result = inference_proxy_service.prepare_headers(request, model_config)
-
-    assert name.lower() not in {k.lower() for k in result}
-
-
 def test_detect_streaming_openai_true(inference_proxy_service):
     """Test OpenAI streaming detection with stream=true."""
     parsed_data = {'stream': True, 'model': 'gpt-4'}

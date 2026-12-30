@@ -323,7 +323,7 @@ class TestUpdate:
 
         assert response.status_code == 200
         assert repository.find_one_and_update.call_args.kwargs == {
-            'filters': {'id': DATASOURCE_ID, 'namespace_id': None},
+            'filters': {'id': DATASOURCE_ID},
             'refresh': True,
             'name': 'n',
         }

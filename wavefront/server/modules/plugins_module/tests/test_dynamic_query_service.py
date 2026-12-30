@@ -2,7 +2,6 @@
 request does not split a YAML file from its metadata."""
 
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,16 +9,6 @@ from datasource.executor import DatasourceBusyError
 
 from plugins_module.services import dynamic_query_service
 from plugins_module.services.dynamic_query_service import DynamicQueryService
-
-
-@pytest.fixture(autouse=True)
-def made_up_datasource():
-    """The repository is a mock, so there is no datasource to look up."""
-    row = SimpleNamespace(namespace_id='ns-a', is_original=True)
-    with patch.object(
-        DynamicQueryService, '_find_datasource', AsyncMock(return_value=row)
-    ):
-        yield
 
 
 def _service():
@@ -104,5 +93,5 @@ async def test_cancelled_delete_still_removes_the_record():
             await asyncio.sleep(0.01)
 
     service.dynamic_query_repo.delete_all.assert_awaited_once_with(
-        name='q', datasource_id='ds', namespace_id='ns-a'
+        name='q', datasource_id='ds'
     )

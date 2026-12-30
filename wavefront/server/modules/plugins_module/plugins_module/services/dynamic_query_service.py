@@ -1,13 +1,9 @@
 import asyncio
-from db_repo_module.copies import choose, file_path, to_choose_from
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 import yaml
-from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
-from common_module.utils.validators import is_valid_uuid
 from datasource.executor import DatasourceBusyError, run_blocking
 from flo_cloud.cloud_storage import CloudStorageManager
-from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
 from sqlalchemy import func, select
 from typing import Optional
@@ -29,27 +25,8 @@ class DynamicQueryService:
         # on a legacy one, and anything left under v1/ is legacy.
         self.prefix = 'dynamic_query/v2'
 
-    async def _find_datasource(self, datasource_id: str, changing: bool = False):
-        """The datasource that ``datasource_id`` means, or None. Its queries are the
-        rows and files of that one copy."""
-        if not is_valid_uuid(datasource_id):
-            return None
-        async with self.dynamic_query_repo.session() as session:
-            copies = await session.execute(
-                select(Datasource.namespace_id, Datasource.is_original).where(
-                    Datasource.id == datasource_id
-                ),
-                execution_options=to_choose_from(changing),
-            )
-            return choose(copies.all(), changing)
-
     async def _save_file_and_record(
-        self,
-        file_content: bytes,
-        file_key: str,
-        yaml_id: str,
-        datasource_id: str,
-        namespace_id: str,
+        self, file_content: bytes, file_key: str, yaml_id: str, datasource_id: str
     ) -> None:
         await run_blocking(
             self.cloud_storage_manager.save_small_file,
@@ -58,27 +35,23 @@ class DynamicQueryService:
             key=file_key,
             disable_cache=True,
         )
-        # Scoped by the composite (name, datasource_id, namespace) key so the same
-        # query name is independent per datasource and per copy of it.
+        # Scoped by the composite (name, datasource_id) key so the same query
+        # name is independent per datasource.
         await self.dynamic_query_repo.upsert(
-            filters={
-                'name': yaml_id,
-                'datasource_id': datasource_id,
-                'namespace_id': namespace_id,
-            },
+            filters={'name': yaml_id, 'datasource_id': datasource_id},
             file_path=file_key,
         )
 
     async def _delete_file_and_record(
-        self, stored_path: str, query_id: str, datasource_id: str, namespace_id: str
+        self, file_path: str, query_id: str, datasource_id: str
     ) -> None:
         await run_blocking(
-            self.cloud_storage_manager.delete_file, self.bucket_name, stored_path
+            self.cloud_storage_manager.delete_file, self.bucket_name, file_path
         )
         # Scoped to this datasource so another datasource's query with the same
         # name is untouched.
         await self.dynamic_query_repo.delete_all(
-            name=query_id, datasource_id=datasource_id, namespace_id=namespace_id
+            name=query_id, datasource_id=datasource_id
         )
 
     async def store_yaml_to_bucket(self, yaml_content: dict, datasource_id: str):
@@ -91,9 +64,6 @@ class DynamicQueryService:
         Raises:
             ValueError: If YAML file is invalid or missing required 'id' field
         """
-        datasource = await self._find_datasource(datasource_id, changing=True)
-        if not datasource:
-            raise ResourceNotFound(f'Datasource not found: {datasource_id}')
         try:
             yaml_id = yaml_content.get('id', '')
             if not yaml_id:
@@ -101,9 +71,7 @@ class DynamicQueryService:
 
             # generating file key, partitioned per datasource so the same
             # query name can exist independently across datasources
-            file_key = file_path(
-                datasource, f'{self.prefix}/{datasource_id}/{yaml_id}.yaml'
-            )
+            file_key = f'{self.prefix}/{datasource_id}/{yaml_id}.yaml'
 
             # Convert the dictionary to YAML string and then to bytes
             yaml_string = yaml.dump(yaml_content, default_flow_style=False)
@@ -113,11 +81,7 @@ class DynamicQueryService:
             # metadata row are still written together.
             await asyncio.shield(
                 self._save_file_and_record(
-                    file_content,
-                    file_key,
-                    yaml_id,
-                    datasource_id,
-                    datasource.namespace_id,
+                    file_content, file_key, yaml_id, datasource_id
                 )
             )
 
@@ -146,26 +110,15 @@ class DynamicQueryService:
         Returns:
             dict: Contains yamls list, pagination info, and total count
         """
-        datasource = await self._find_datasource(datasource_id)
-        if not datasource:
-            return {
-                'yamls': [],
-                'has_more': False,
-                'limit': limit,
-                'offset': offset,
-                'total_count': 0,
-            }
-        of_datasource = (
-            DynamicQueryYaml.datasource_id == datasource_id,
-            DynamicQueryYaml.namespace_id == datasource.namespace_id,
-        )
         async with self.dynamic_query_repo.session() as session:
             total_count = await session.scalar(
-                select(func.count()).select_from(DynamicQueryYaml).where(*of_datasource)
+                select(func.count())
+                .select_from(DynamicQueryYaml)
+                .where(DynamicQueryYaml.datasource_id == datasource_id)
             )
             query = (
                 select(DynamicQueryYaml)
-                .where(*of_datasource)
+                .where(DynamicQueryYaml.datasource_id == datasource_id)
                 .order_by(DynamicQueryYaml.created_at.desc())
                 .offset(offset)
                 .limit(limit)
@@ -176,10 +129,7 @@ class DynamicQueryService:
         # offset by the number of entries, which must match the rows read.
         yamls = []
         for record in records:
-            # A copy's files are under its namespace's folder, which is no version.
-            splitter = record.file_path.removeprefix(
-                f'namespaces/{datasource.namespace_id}/'
-            ).split('/')
+            splitter = record.file_path.split('/')
             yamls.append(
                 {
                     'version': splitter[1] if len(splitter) >= 3 else None,
@@ -206,13 +156,8 @@ class DynamicQueryService:
         Returns:
             dict: Contains yaml query and their parameters
         """
-        datasource = await self._find_datasource(datasource_id)
-        if not datasource:
-            return None, None
         query_record = await self.dynamic_query_repo.find_one(
-            name=query_id,
-            datasource_id=datasource_id,
-            namespace_id=datasource.namespace_id,
+            name=query_id, datasource_id=datasource_id
         )
         if not query_record:
             return None, None
@@ -253,23 +198,18 @@ class DynamicQueryService:
             datasource_id: The ID of the datasource
             query_id: The ID of the query
         """
-        datasource = await self._find_datasource(datasource_id, changing=True)
         try:
             # cheking whether the given query id is present in the database
-            query = datasource and await self.dynamic_query_repo.find_one(
-                name=query_id,
-                datasource_id=datasource_id,
-                namespace_id=datasource.namespace_id,
+            query = await self.dynamic_query_repo.find_one(
+                name=query_id, datasource_id=datasource_id
             )
             if not query:
-                raise ResourceNotFound(f'Query {query_id} not found')
+                raise ValueError(f'Query {query_id} not found')
 
             # Shielded: if the request is cancelled mid-delete, the metadata row
             # does not outlive the file it points to.
             await asyncio.shield(
-                self._delete_file_and_record(
-                    query.file_path, query_id, datasource_id, datasource.namespace_id
-                )
+                self._delete_file_and_record(query.file_path, query_id, datasource_id)
             )
 
         except Exception as e:

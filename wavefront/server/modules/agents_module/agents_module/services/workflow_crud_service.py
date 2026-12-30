@@ -6,24 +6,15 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
-from authz_module import AccessDenied
-from authz_module.enforcement import is_usable, sees_everything
-from authz_module.scope import seen_from, system_scope
 from db_repo_module.cache.cache_manager import CacheManager
-from db_repo_module.copies import from_cache, to_cache
 from db_repo_module.models.workflow import Workflow
 from db_repo_module.models.workflow_version import WorkflowVersion
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_cloud.exceptions import CloudStorageFileNotFoundError
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
-from common_module.errors import MovedMeanwhile, ResourceNotFound
 from common_module.log.logger import logger
-from namespaces_module.services.namespace_service import NamespaceService
-from agents_module.utils.entity_model import WORKFLOW
-from agents_module.utils.entity_references import WORKFLOW_YAML
-from agents_module.utils.reference_checks import check_yaml_references
-from agents_module.utils.save_lock import held_in_place, is_gone
+from agents_module.services.namespace_service import NamespaceService
 from agents_module.utils.workflow_utils import get_workflow_yaml_key
 from agents_module.utils.cache_utils import (
     get_workflow_by_id_cache_key,
@@ -146,13 +137,12 @@ class WorkflowCrudService:
 
                 # Build through the agent service so validation exercises the same
                 # LLM config resolution and tool loading the workflow will use at run time
-                with seen_from(await self.namespace_service.id_of(namespace)):
-                    agent = await self.agent_inference_service.create_agent_from_yaml(
-                        agent_yaml_content,
-                        agent_ref,
-                        access_token=access_token,
-                        app_key=app_key,
-                    )
+                agent = await self.agent_inference_service.create_agent_from_yaml(
+                    agent_yaml_content,
+                    agent_ref,
+                    access_token=access_token,
+                    app_key=app_key,
+                )
 
                 agents_dict[agent_ref] = agent
                 logger.info(f'Successfully built agent for validation: {agent_ref}')
@@ -231,20 +221,18 @@ class WorkflowCrudService:
         return agents_dict
 
     async def _resolve_workflow_current_version(
-        self, workflow_name: str, namespace: str, namespace_id: str
+        self, workflow_name: str, namespace: str
     ) -> int:
         """
-        Resolve current_version for a workflow by name+namespace_id, via a short-TTL
+        Resolve current_version for a workflow by name+namespace, via a short-TTL
         cache so name-based lookups (no explicit version) don't hit the DB on every call.
         """
         return await resolve_entity_current_version(
             cache_manager=self.cache_manager,
             repository=self.workflow_repository,
-            namespace_id=namespace_id,
+            namespace=namespace,
             name=workflow_name,
-            cache_key=get_workflow_current_version_cache_key(
-                namespace_id, workflow_name
-            ),
+            cache_key=get_workflow_current_version_cache_key(namespace, workflow_name),
             ttl=self.current_version_cache_ttl,
             not_found_message=f'Workflow not found: {namespace}/{workflow_name}',
         )
@@ -260,7 +248,7 @@ class WorkflowCrudService:
 
         Args:
             workflow_name: The workflow name
-            namespace: What the reference calls the namespace
+            namespace: The namespace name
             version: Specific version to fetch; defaults to the workflow's current_version
 
         Returns:
@@ -269,34 +257,26 @@ class WorkflowCrudService:
         Raises:
             ValueError: If workflow not found
         """
-        namespace_id = await self.namespace_service.id_of(namespace)
-        if not is_usable(namespace_id, 'workflows', f'{namespace}/{workflow_name}'):
-            raise ResourceNotFound(f'Workflow not found: {namespace}/{workflow_name}')
-
         resolved_version = version
         if resolved_version is None:
             resolved_version = await self._resolve_workflow_current_version(
-                workflow_name, namespace, namespace_id
+                workflow_name, namespace
             )
         else:
             workflow = await self.workflow_repository.find_one(
-                name=workflow_name, namespace_id=namespace_id
+                name=workflow_name, namespace=namespace
             )
             if not workflow:
-                raise ResourceNotFound(
-                    f'Workflow not found: {namespace}/{workflow_name}'
-                )
+                raise ValueError(f'Workflow not found: {namespace}/{workflow_name}')
             version_row = await self.workflow_version_repository.find_one(
-                workflow_id=workflow.id,
-                namespace_id=workflow.namespace_id,
-                version=resolved_version,
+                workflow_id=workflow.id, version=resolved_version
             )
             if not version_row or version_row.is_deleted:
-                raise ResourceNotFound(
+                raise ValueError(
                     f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
                 )
 
-        yaml_key = get_workflow_yaml_key(namespace_id, workflow_name, resolved_version)
+        yaml_key = get_workflow_yaml_key(namespace, workflow_name, resolved_version)
 
         async def load_yaml() -> str:
             try:
@@ -310,13 +290,13 @@ class WorkflowCrudService:
                 logger.error(
                     f'YAML not found in cloud storage for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
                 )
-                raise ResourceNotFound(
+                raise ValueError(
                     f'Workflow YAML not found for workflow: {namespace}/{workflow_name}, version: {resolved_version}'
                 )
             return yaml_bytes.decode('utf-8')
 
         yaml_content = await self.cache_manager.read_through(
-            get_workflow_yaml_cache_key(namespace_id, workflow_name, resolved_version),
+            get_workflow_yaml_cache_key(namespace, workflow_name, resolved_version),
             load_yaml,
             ttl=self.cache_ttl,
         )
@@ -528,7 +508,7 @@ class WorkflowCrudService:
             raise InvalidDefinitionError(
                 f'Invalid workflow YAML configuration: {str(e)}'
             ) from e
-        except (AccessDenied, BlockingPoolBusyError):
+        except BlockingPoolBusyError:
             raise  # retryable overload: the app answers 503, not a 400
         except Exception as e:
             # Not a validation error: keep the details in the log, out of the response
@@ -566,28 +546,17 @@ class WorkflowCrudService:
         # Validate workflow name
         validate_agent_workflow_name(name, type='workflow')
 
-        named_id = await self.namespace_service.id_of(namespace)
-        await check_yaml_references(
-            self.workflow_repository.session,
-            named_id,
-            'workflows',
-            yaml_content,
-            WORKFLOW_YAML,
-        )
-
         # Validate YAML content before proceeding
-        with seen_from(named_id):
-            await self._validate_yaml_content(
-                yaml_content, namespace, name, access_token, app_key
-            )
+        await self._validate_yaml_content(
+            yaml_content, namespace, name, access_token, app_key
+        )
 
         # Get or create namespace first
         namespace_dict = await self.namespace_service.get_or_create_namespace(namespace)
-        namespace_id = namespace_dict['id']
 
         # Check if workflow with this name already exists in this namespace
         existing_workflow = await self.workflow_repository.find_one(
-            name=name, namespace_id=namespace_id
+            name=name, namespace=namespace_dict['name']
         )
         if existing_workflow:
             logger.warning(
@@ -601,38 +570,33 @@ class WorkflowCrudService:
         # name); the new workflow is cached by its first read, never written here.
         async with self.cache_manager.invalidating(
             get_workflows_list_cache_key(None),
-            get_workflows_list_cache_key(namespace_id),
-            get_workflow_current_version_cache_key(namespace_id, name),
-            get_workflow_yaml_cache_key(namespace_id, name, 1),
+            get_workflows_list_cache_key(namespace),
+            get_workflow_current_version_cache_key(namespace, name),
+            get_workflow_yaml_cache_key(namespace, name, 1),
         ):
             # Create workflow identity row, then its first version row. These are two
             # separate, non-atomic calls; if the second one fails, compensate by
             # removing the identity row rather than leaving an orphaned workflow with
             # zero versions that would permanently block this (name, namespace) pair.
             workflow = await self.workflow_repository.create(
-                name=name, namespace_id=namespace_id, current_version=1
+                name=name, namespace=namespace_dict['name'], current_version=1
             )
             try:
                 await self.workflow_version_repository.create(
-                    workflow_id=workflow.id,
-                    namespace_id=workflow.namespace_id,
-                    version=1,
-                    is_deleted=False,
+                    workflow_id=workflow.id, version=1, is_deleted=False
                 )
             except Exception:
                 logger.error(
                     f'Failed to create first version for workflow {workflow.id} - rolling back identity row'
                 )
-                await self.workflow_repository.delete_all(
-                    id=workflow.id, namespace_id=workflow.namespace_id
-                )
+                await self.workflow_repository.delete_all(id=workflow.id)
                 raise
 
             # Upload YAML to cloud storage. If this fails (storage error, busy pool,
             # cancelled request), roll back the identity and version rows (the FK
             # cascade removes the version row), as agent create does, so a failed
             # upload doesn't leave a YAML-less workflow blocking this name.
-            yaml_key = get_workflow_yaml_key(namespace_id, name, 1)
+            yaml_key = get_workflow_yaml_key(namespace, name, 1)
             yaml_bytes = yaml_content.encode('utf-8')
             try:
                 await run_in_pool(
@@ -648,9 +612,7 @@ class WorkflowCrudService:
                 logger.error(
                     f'Failed to upload YAML for new workflow {workflow.id} - rolling back identity and version rows'
                 )
-                await self.workflow_repository.delete_all(
-                    id=workflow.id, namespace_id=workflow.namespace_id
-                )
+                await self.workflow_repository.delete_all(id=workflow.id)
                 raise
 
         # Build response with YAML content
@@ -682,18 +644,15 @@ class WorkflowCrudService:
         """
 
         async def load_workflow() -> Optional[str]:
-            with system_scope('filling a cache that everyone reads'):
-                copies = await self.workflow_repository.find_copies(workflow_id)
-            return to_cache(copies, Workflow.to_dict) if copies else None
+            workflow = await self.workflow_repository.find_one(id=workflow_id)
+            return json.dumps(workflow.to_dict()) if workflow else None
 
         cached_workflow = await self.cache_manager.read_through(
             get_workflow_by_id_cache_key(workflow_id), load_workflow, ttl=self.cache_ttl
         )
-        workflow_dict = from_cache(cached_workflow) if cached_workflow else None
-        if workflow_dict is None:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
-        if not is_usable(workflow_dict['namespace_id'], 'workflows', workflow_id):
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+        if cached_workflow is None:
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
+        workflow_dict = json.loads(cached_workflow)
 
         resolved_version = (
             version if version is not None else workflow_dict['current_version']
@@ -701,18 +660,16 @@ class WorkflowCrudService:
 
         if version is not None:
             version_row = await self.workflow_version_repository.find_one(
-                workflow_id=workflow_id,
-                namespace_id=workflow_dict['namespace_id'],
-                version=version,
+                workflow_id=workflow_id, version=version
             )
             if not version_row or version_row.is_deleted:
-                raise ResourceNotFound(
+                raise ValueError(
                     f'Workflow YAML not found for workflow ID: {workflow_id}, version: {version}'
                 )
 
         # Fetch YAML from cloud storage (with caching)
         yaml_key = get_workflow_yaml_key(
-            workflow_dict['namespace_id'], workflow_dict['name'], resolved_version
+            workflow_dict['namespace'], workflow_dict['name'], resolved_version
         )
 
         async def load_yaml() -> str:
@@ -727,14 +684,14 @@ class WorkflowCrudService:
                 logger.error(
                     f'YAML not found in cloud storage for workflow ID: {workflow_id}, version: {resolved_version}'
                 )
-                raise ResourceNotFound(
+                raise ValueError(
                     f'Workflow YAML not found for workflow ID: {workflow_id}, version: {resolved_version}'
                 )
             return yaml_bytes.decode('utf-8')
 
         yaml_content = await self.cache_manager.read_through(
             get_workflow_yaml_cache_key(
-                workflow_dict['namespace_id'], workflow_dict['name'], resolved_version
+                workflow_dict['namespace'], workflow_dict['name'], resolved_version
             ),
             load_yaml,
             ttl=self.cache_ttl,
@@ -782,37 +739,20 @@ class WorkflowCrudService:
         )
 
         # Fetch workflow from DB
-        workflow = await self.workflow_repository.find_one(
-            id=workflow_id, changing=True
-        )
+        workflow = await self.workflow_repository.find_one(id=workflow_id)
         if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
 
         target_version = version if version is not None else workflow.current_version
 
-        await check_yaml_references(
-            self.workflow_repository.session,
-            workflow.namespace_id,
-            'workflows',
-            yaml_content,
-            WORKFLOW_YAML,
+        # Validate YAML content
+        await self._validate_yaml_content(
+            yaml_content, workflow.namespace, workflow.name, access_token, app_key
         )
-
-        # Validate YAML content. What it names is looked up from its own namespace.
-        with seen_from(workflow.namespace_id):
-            await self._validate_yaml_content(
-                yaml_content,
-                workflow.namespace_id,
-                workflow.name,
-                access_token,
-                app_key,
-            )
 
         if create_new_version:
             existing_versions = await self.workflow_version_repository.find(
-                workflow_id=workflow.id,
-                namespace_id=workflow.namespace_id,
-                limit=100000,
+                workflow_id=workflow.id, limit=100000
             )
             source_version = next(
                 (v for v in existing_versions if v.version == target_version), None
@@ -823,24 +763,17 @@ class WorkflowCrudService:
                 )
             write_version = max(v.version for v in existing_versions) + 1
             try:
-                new_version = await self.workflow_version_repository.create(
-                    workflow_id=workflow.id,
-                    namespace_id=workflow.namespace_id,
-                    version=write_version,
-                    is_deleted=False,
+                await self.workflow_version_repository.create(
+                    workflow_id=workflow.id, version=write_version, is_deleted=False
                 )
-            except IntegrityError as error:
-                if is_gone(error):
-                    raise MovedMeanwhile() from error
+            except IntegrityError:
                 # Another concurrent create_new_version call already took write_version.
                 raise ValueError(
                     f'Concurrent version creation conflict for workflow {workflow_id} - please retry'
                 )
         else:
             existing_version = await self.workflow_version_repository.find_one(
-                workflow_id=workflow.id,
-                namespace_id=workflow.namespace_id,
-                version=target_version,
+                workflow_id=workflow.id, version=target_version
             )
             if not existing_version or existing_version.is_deleted:
                 raise ValueError(
@@ -856,25 +789,15 @@ class WorkflowCrudService:
         # cancelled request. An in-place edit has no new row to remove.
         uploaded = False
         try:
-            async with (
-                self.cache_manager.invalidating(
-                    get_workflow_yaml_cache_key(
-                        workflow.namespace_id, workflow.name, write_version
-                    ),
-                    get_workflows_list_cache_key(None),
-                    get_workflows_list_cache_key(workflow.namespace_id),
+            async with self.cache_manager.invalidating(
+                get_workflow_yaml_cache_key(
+                    workflow.namespace, workflow.name, write_version
                 ),
-                # Last, so that a move waits for the file and nothing else.
-                held_in_place(
-                    self.workflow_repository.session,
-                    WORKFLOW,
-                    workflow.id,
-                    workflow.namespace_id,
-                    yaml_content,
-                ),
+                get_workflows_list_cache_key(None),
+                get_workflows_list_cache_key(workflow.namespace),
             ):
                 yaml_key = get_workflow_yaml_key(
-                    workflow.namespace_id, workflow.name, write_version
+                    workflow.namespace, workflow.name, write_version
                 )
                 await run_in_pool(
                     Pool.STORAGE,
@@ -891,10 +814,9 @@ class WorkflowCrudService:
                 logger.error(
                     f'Failed to write YAML for new version {write_version} of workflow {workflow_id} - rolling back the new version row'
                 )
-                # The caller may no longer see it: it may just have been moved.
-                with system_scope('undoing a version without a file'):
-                    # By its own id: a move takes it to another namespace.
-                    await self.workflow_version_repository.delete_all(id=new_version.id)
+                await self.workflow_version_repository.delete_all(
+                    workflow_id=workflow.id, version=write_version
+                )
             raise
 
         # Build response
@@ -923,47 +845,32 @@ class WorkflowCrudService:
         logger.info(f'Deleting workflow - ID: {workflow_id}')
 
         # Fetch workflow from DB
-        workflow = await self.workflow_repository.find_one(
-            id=workflow_id, changing=True
-        )
+        workflow = await self.workflow_repository.find_one(id=workflow_id)
         if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
 
         # Fetch every version so we can clean up storage/caches for each of them
         # before the identity row (and, via FK cascade, the version rows) are deleted.
         versions = await self.workflow_version_repository.find(
-            workflow_id=workflow.id,
-            namespace_id=workflow.namespace_id,
-            limit=100000,
+            workflow_id=workflow.id, limit=100000
         )
 
         cache_keys = [
             get_workflow_by_id_cache_key(workflow_id),
-            get_workflow_current_version_cache_key(
-                workflow.namespace_id, workflow.name
-            ),
+            get_workflow_current_version_cache_key(workflow.namespace, workflow.name),
             get_workflows_list_cache_key(None),
-            get_workflows_list_cache_key(workflow.namespace_id),
+            get_workflows_list_cache_key(workflow.namespace),
         ] + [
-            get_workflow_yaml_cache_key(workflow.namespace_id, workflow.name, v.version)
+            get_workflow_yaml_cache_key(workflow.namespace, workflow.name, v.version)
             for v in versions
         ]
         async with self.cache_manager.invalidating(*cache_keys):
             # Delete from DB (cascades to workflow_versions)
-            await self.workflow_repository.delete_all(
-                id=workflow.id, namespace_id=workflow.namespace_id
-            )
-            # A move takes the versions along, a delete removes them. The id alone
-            # would find another namespace's copy.
-            with system_scope('see whether it was moved instead of deleted'):
-                if versions and await self.workflow_version_repository.find_one(
-                    id=versions[0].id
-                ):
-                    raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            await self.workflow_repository.delete_all(id=workflow_id)
 
             async def _delete_version_yaml(version: int) -> None:
                 yaml_key = get_workflow_yaml_key(
-                    workflow.namespace_id, workflow.name, version
+                    workflow.namespace, workflow.name, version
                 )
                 try:
                     await asyncio.to_thread(
@@ -991,28 +898,20 @@ class WorkflowCrudService:
             List[dict]: List of workflows (without YAML content)
         """
 
-        namespace_id = (
-            await self.namespace_service.id_of(namespace) if namespace else None
-        )
-
         async def load() -> str:
-            if namespace_id:
-                workflows = await self.workflow_repository.find(
-                    namespace_id=namespace_id
-                )
+            if namespace:
+                workflows = await self.workflow_repository.find(namespace=namespace)
             else:
                 workflows = await self.workflow_repository.find()
             return json.dumps([workflow.to_dict() for workflow in workflows])
 
-        if sees_everything():
-            cached_list = await self.cache_manager.read_through(
-                get_workflows_list_cache_key(namespace_id),
+        workflows_list = json.loads(
+            await self.cache_manager.read_through(
+                get_workflows_list_cache_key(namespace),
                 load,
                 ttl=1800,  # 30 min
             )
-        else:
-            cached_list = await load()
-        workflows_list = json.loads(cached_list)
+        )
 
         logger.info(
             f'Successfully retrieved {len(workflows_list)} workflows - namespace: {namespace}'
@@ -1035,16 +934,12 @@ class WorkflowCrudService:
         """
         logger.info(f'Promoting workflow {workflow_id} to version {version}')
 
-        workflow = await self.workflow_repository.find_one(
-            id=workflow_id, changing=True
-        )
+        workflow = await self.workflow_repository.find_one(id=workflow_id)
         if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
 
         target_version = await self.workflow_version_repository.find_one(
-            workflow_id=workflow.id,
-            namespace_id=workflow.namespace_id,
-            version=version,
+            workflow_id=workflow.id, version=version
         )
         if not target_version or target_version.is_deleted:
             raise ValueError(
@@ -1055,21 +950,13 @@ class WorkflowCrudService:
         # an acknowledged promotion must be visible to them.
         async with self.cache_manager.invalidating(
             get_workflow_by_id_cache_key(workflow_id),
-            get_workflow_current_version_cache_key(
-                workflow.namespace_id, workflow.name
-            ),
+            get_workflow_current_version_cache_key(workflow.namespace, workflow.name),
             get_workflows_list_cache_key(None),
-            get_workflows_list_cache_key(workflow.namespace_id),
+            get_workflows_list_cache_key(workflow.namespace),
         ):
             updated_workflow = await self.workflow_repository.find_one_and_update(
-                {'id': workflow.id, 'namespace_id': workflow.namespace_id},
-                current_version=version,
-                refresh=True,
+                {'id': workflow_id}, current_version=version, refresh=True
             )
-
-        # Moved since it was loaded.
-        if not updated_workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
 
         logger.info(
             f'Successfully promoted workflow {workflow_id} to version {version}'
@@ -1091,12 +978,10 @@ class WorkflowCrudService:
         """
         workflow = await self.workflow_repository.find_one(id=workflow_id)
         if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
 
         versions = await self.workflow_version_repository.find(
-            workflow_id=workflow.id,
-            namespace_id=workflow.namespace_id,
-            limit=100000,
+            workflow_id=workflow.id, limit=100000
         )
 
         version_dicts = []
@@ -1131,11 +1016,9 @@ class WorkflowCrudService:
         """
         logger.info(f'Deleting workflow {workflow_id} version {version}')
 
-        workflow = await self.workflow_repository.find_one(
-            id=workflow_id, changing=True
-        )
+        workflow = await self.workflow_repository.find_one(id=workflow_id)
         if not workflow:
-            raise ResourceNotFound(f'Workflow not found with ID: {workflow_id}')
+            raise ValueError(f'Workflow not found with ID: {workflow_id}')
 
         if version == workflow.current_version:
             raise ValueError(
@@ -1144,25 +1027,18 @@ class WorkflowCrudService:
             )
 
         target_version = await self.workflow_version_repository.find_one(
-            workflow_id=workflow.id,
-            namespace_id=workflow.namespace_id,
-            version=version,
+            workflow_id=workflow.id, version=version
         )
         if not target_version or target_version.is_deleted:
-            raise ResourceNotFound(
+            raise ValueError(
                 f'Workflow {workflow_id} has no live version {version} to delete'
             )
 
         async with self.cache_manager.invalidating(
-            get_workflow_yaml_cache_key(workflow.namespace_id, workflow.name, version)
+            get_workflow_yaml_cache_key(workflow.namespace, workflow.name, version)
         ):
             await self.workflow_version_repository.find_one_and_update(
-                {
-                    'workflow_id': workflow.id,
-                    'namespace_id': workflow.namespace_id,
-                    'version': version,
-                },
-                is_deleted=True,
+                {'workflow_id': workflow.id, 'version': version}, is_deleted=True
             )
 
         logger.info(f'Successfully deleted workflow {workflow_id} version {version}')

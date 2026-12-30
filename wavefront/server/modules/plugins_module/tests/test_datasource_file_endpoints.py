@@ -579,9 +579,7 @@ class TestUpdateFileStorageDatasource:
 
     @pytest.fixture
     def repository(self):
-        existing = SimpleNamespace(
-            type='aws_s3', config=dict(self.S3_STORED), namespace_id='ns-a'
-        )
+        existing = SimpleNamespace(type='aws_s3', config=dict(self.S3_STORED))
         repository = SimpleNamespace(
             find_one=AsyncMock(return_value=existing),
             find_one_and_update=AsyncMock(
@@ -614,9 +612,7 @@ class TestUpdateFileStorageDatasource:
         response = await self._patch(repository, name='renamed')
         assert response.status_code == 200
         repository.find_one_and_update.assert_awaited_once_with(
-            filters={'id': DATASOURCE_ID, 'namespace_id': 'ns-a'},
-            refresh=True,
-            name='renamed',
+            filters={'id': DATASOURCE_ID}, refresh=True, name='renamed'
         )
 
     async def test_unchanged_type_and_config_ignored(self, admin, repository):
@@ -628,9 +624,7 @@ class TestUpdateFileStorageDatasource:
         )
         assert response.status_code == 200
         repository.find_one_and_update.assert_awaited_once_with(
-            filters={'id': DATASOURCE_ID, 'namespace_id': 'ns-a'},
-            refresh=True,
-            name='renamed',
+            filters={'id': DATASOURCE_ID}, refresh=True, name='renamed'
         )
 
     @pytest.mark.parametrize(

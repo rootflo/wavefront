@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, field_validator
 # look the same and that the unique index cannot tell apart.
 NAME_PATTERN = re.compile(r'^[a-zA-Z][a-zA-Z0-9_-]*\Z')
 
+DEFAULT_NAMESPACE = 'default'
+
 
 def _validate_name(value: str) -> str:
     if not NAME_PATTERN.match(value):
@@ -43,7 +45,9 @@ def _validate_config(value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]
 
 class CreateChatbotPayload(BaseModel):
     name: str = Field(..., description='Unique name within the namespace')
-    namespace: Optional[str] = Field(None, description='Namespace; auto-created if new')
+    namespace: str = Field(
+        DEFAULT_NAMESPACE, description='Namespace; auto-created if new'
+    )
     description: Optional[str] = Field(None, description='Human-readable description')
     system_prompt: str = Field(..., description='System prompt sent on every turn')
     welcome_message: Optional[str] = Field(

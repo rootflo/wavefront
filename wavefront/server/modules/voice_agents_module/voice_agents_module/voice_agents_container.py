@@ -156,5 +156,4 @@ class VoiceAgentsContainer(containers.DeclarativeContainer):
         tool_association_repository=tool_association_repository,
         cache_manager=cache_manager,
         cache_invalidator=call_processing_cache_invalidator,
-        voice_agent_repository=voice_agent_repository,
     )

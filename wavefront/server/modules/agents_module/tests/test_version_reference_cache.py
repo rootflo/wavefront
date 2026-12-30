@@ -18,7 +18,7 @@ async def resolve(cache, repository):
     return await resolve_entity_current_version(
         cache_manager=cache,
         repository=repository,
-        namespace_id='ns',
+        namespace='ns',
         name='flow',
         cache_key='current-version/ns/flow',
         ttl=30,
@@ -68,7 +68,6 @@ async def test_workflow_yaml_is_read_off_the_loop_and_cached():
     service.bucket_name = 'bucket'
     service.cloud_storage_manager = Mock(read_file=read_file)
     service.cache_manager = make_cache(None)
-    service.namespace_service = Mock(id_of=AsyncMock(return_value='ns-id'))
     try:
         yaml_content = await service.fetch_workflow_yaml('flow', 'ns', version=2)
     finally:
@@ -77,4 +76,3 @@ async def test_workflow_yaml_is_read_off_the_loop_and_cached():
     assert yaml_content == 'arium: {}\n'
     assert threads and threading.get_ident() not in threads
     service.cache_manager.add.assert_called_once()
-    assert 'ns-id' in service.cache_manager.add.call_args.args[0]

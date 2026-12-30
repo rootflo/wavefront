@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 from sqlalchemy import ForeignKey, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from ..database.base import Base
 from ..ownership import Copyable, one_original
@@ -37,6 +37,8 @@ class AgenticConfiguration(Copyable, Base):
     namespace_id: Mapped[str] = mapped_column(
         'namespace', ForeignKey('namespaces.id'), primary_key=True, index=True
     )
+    # Until the services use namespace_id.
+    namespace: Mapped[str] = synonym('namespace_id')
     key: Mapped[str] = mapped_column(String(length=255), nullable=False)
     value: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -52,7 +54,7 @@ class AgenticConfiguration(Copyable, Base):
     def to_dict(self):
         return {
             'id': str(self.id),
-            'namespace_id': self.namespace_id,
+            'namespace': self.namespace_id,
             'key': self.key,
             'value': self.value,
             'description': self.description,

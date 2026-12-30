@@ -2,7 +2,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from db_repo_module.copies import find_namespace_of
 from db_repo_module.models.chat_message import ChatMessage
 from db_repo_module.models.chat_session import ChatSession
 from db_repo_module.models.chatbot import Chatbot
@@ -82,7 +81,6 @@ class ChatSessionService:
             async with self.chat_session_repository.session() as db_session:
                 session = ChatSession(
                     chatbot_id=chatbot.id,
-                    namespace_id=chatbot.namespace_id,
                     user_id=user_id,
                     title=title,
                     system_prompt_snapshot=chatbot.system_prompt,
@@ -154,14 +152,7 @@ class ChatSessionService:
                 .where(ChatSession.is_deleted.is_(False))
             )
             if chatbot_id is not None:
-                # Not by loading it: a deleted chatbot's sessions stay listed.
-                namespace_id = await find_namespace_of(db_session, Chatbot, chatbot_id)
-                if namespace_id is None:
-                    return []
-                query = query.where(
-                    ChatSession.chatbot_id == chatbot_id,
-                    ChatSession.namespace_id == namespace_id,
-                )
+                query = query.where(ChatSession.chatbot_id == chatbot_id)
             cursor = _as_utc(cursor)
             if cursor is not None:
                 query = query.where(ChatSession.created_at < cursor)

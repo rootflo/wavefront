@@ -4,9 +4,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from agents_module.services.workflow_inference_service import (
-    WorkflowInferenceService,
-)
 
 from celery_worker.tasks import agent_task, workflow_task
 
@@ -206,45 +203,6 @@ async def test_workflow_run_publishes_completed():
 
     statuses = [c.args[1]['status'] for c in services.cache.xadd.call_args_list]
     assert statuses == ['in_progress', 'completed']
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'queued',
-    [
-        {'namespace': 'acme', 'namespace_id': 'acme-id'},
-        # Before `namespace_id`, when a namespace's name was its id.
-        {'namespace': 'acme-id'},
-    ],
-)
-async def test_a_workflow_runs_in_its_namespace(queued):
-    """In the real service: a mock takes any `workflow_data`, whatever it lacks."""
-    services = _services_mock()
-    services.workflow_inference = WorkflowInferenceService(
-        MagicMock(), MagicMock(), 'app-bucket', namespace_service=MagicMock()
-    )
-    payload = {
-        'execution_id': str(uuid4()),
-        'entity_type': 'workflow',
-        'entity_id': str(uuid4()),
-        'workflow_name': 'wf',
-        'inputs': 'hello',
-        'variables': {},
-        'output_prefix': 'exec/',
-        'execution_bucket': 'app-bucket',
-        **queued,
-    }
-    fetched = AsyncMock(side_effect=RuntimeError('far enough'))
-
-    with (
-        patch.object(workflow_task, 'get_services', return_value=services),
-        patch.object(workflow_task, 'reconstruct_inputs', return_value='hello'),
-        patch.object(WorkflowInferenceService, 'fetch_workflow_yaml', fetched),
-        pytest.raises(RuntimeError, match='far enough'),
-    ):
-        await workflow_task._run(MagicMock(), payload)
-
-    assert 'acme-id' in str(fetched.await_args)
 
 
 @pytest.mark.asyncio

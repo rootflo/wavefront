@@ -5,7 +5,6 @@ from db_repo_module.models.chat_session import ChatSession
 from db_repo_module.models.chatbot import Chatbot
 from db_repo_module.models.namespace import Namespace
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
-from namespaces_module.services.namespace_service import NamespaceService
 
 from chatbots_module.services.chat_inference_service import ChatInferenceService
 from chatbots_module.services.chat_session_service import ChatSessionService
@@ -50,15 +49,10 @@ class ChatbotsContainer(containers.DeclarativeContainer):
     )
 
     # Services
-    namespace_service = providers.Singleton(
-        NamespaceService,
-        namespace_repository=namespace_repository,
-    )
-
     chatbot_service = providers.Singleton(
         ChatbotService,
         chatbot_repository=chatbot_repository,
-        namespace_service=namespace_service,
+        namespace_repository=namespace_repository,
         llm_inference_config_service=llm_inference_config_service,
     )
 

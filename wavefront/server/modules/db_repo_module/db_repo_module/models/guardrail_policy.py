@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import Boolean, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from ..database.base import Base
 from ..ownership import NamespaceOwned
@@ -27,6 +27,8 @@ class GuardrailPolicy(NamespaceOwned, Base):
     namespace_id: Mapped[str] = mapped_column(
         'namespace', ForeignKey('namespaces.id'), primary_key=True
     )
+    # Until the services use namespace_id.
+    namespace: Mapped[str] = synonym('namespace_id')
 
     #: The master switch. When false the engine short-circuits and no safety
     #: provider is called at all, which is what makes this safe to leave
@@ -61,7 +63,7 @@ class GuardrailPolicy(NamespaceOwned, Base):
 
     def to_dict(self):
         return {
-            'namespace_id': self.namespace_id,
+            'namespace': self.namespace_id,
             'is_enabled': self.is_enabled,
             'mode': self.mode,
             'policy_config': self.policy_config,

@@ -1,6 +1,5 @@
 from typing import Any, AsyncIterator, Optional
 
-from authz_module.scope import run_scope
 from common_module.log.logger import logger
 from common_module.utils.guardrails import declare_retract_support, guarded_llm
 from db_repo_module.models.chat_message import ChatMessage
@@ -62,11 +61,9 @@ class ChatInferenceService:
         chatbot, drop `user_id` at the same time -- a reused wrapper would
         attribute one person's turns to whoever built it first.
         """
-        # A link of the chatbot's: it leads to the config in its own namespace.
-        with run_scope(chatbot.namespace_id):
-            config_dict = await self.llm_inference_config_service.get_runtime_config(
-                chatbot.llm_config_id
-            )
+        config_dict = await self.llm_inference_config_service.get_runtime_config(
+            chatbot.llm_config_id
+        )
         if not config_dict:
             # Reachable in normal operation: the config is validated when the
             # chatbot is saved, but it can be soft-deleted afterwards.
@@ -91,7 +88,7 @@ class ChatInferenceService:
         wrapped = guarded_llm(
             llm,
             self.guardrails_engine,
-            chatbot.namespace_id,
+            chatbot.namespace,
             chatbot.name,
             user_id,
         )
@@ -126,13 +123,13 @@ class ChatInferenceService:
         cached: during a safety-provider outage under FAIL_OPEN a turn costs
         two adapter attempts instead of one.
         """
-        if self.guardrails_engine is None or not chatbot.namespace_id:
+        if self.guardrails_engine is None or not chatbot.namespace:
             return
 
         decision = await self.guardrails_engine.evaluate(
             content,
             principal=Principal(
-                namespace=chatbot.namespace_id,
+                namespace=chatbot.namespace,
                 agent_id=chatbot.name,
                 user_id=user_id,
             ),
@@ -143,7 +140,7 @@ class ChatInferenceService:
         if decision.blocked:
             logger.warning(
                 f'Guardrail blocked a chat message before it was stored '
-                f'[ns={chatbot.namespace_id}, chatbot={chatbot.name}] '
+                f'[ns={chatbot.namespace}, chatbot={chatbot.name}] '
                 f'{decision.operator_summary()}'
             )
             raise GuardrailBlocked(decision.caller_message('request'), decision)
