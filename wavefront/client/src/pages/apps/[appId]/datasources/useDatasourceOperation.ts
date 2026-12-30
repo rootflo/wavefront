@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { extractErrorMessage } from '@app/lib/errors';
@@ -60,17 +61,18 @@ export const useDatasourceOperation = (datasourceId: string) => {
 
   const operation = OPERATIONS.find((op) => op.id === selectedOperation)!;
 
-  const tablesQuery = useGetDatasourceResources(appId, datasourceId);
+  const namespace = useItemNamespace();
+  const tablesQuery = useGetDatasourceResources(appId, datasourceId, true, namespace);
   const tables = tablesQuery.data ?? [];
 
   // One sample row tells us the table's columns, for suggestions in the filter and values steps.
   const columnsQuery = useQuery({
-    queryKey: ['datasource-columns', datasourceId, table],
-    queryFn: async () =>
-      recordColumns(
-        (await floConsoleService.datasourcesService.getDatasourceResourceData(datasourceId, table, { limit: 1 })).data
-          ?.data?.records ?? []
-      ),
+    queryKey: ['datasource-columns', datasourceId, table, namespace],
+    queryFn: async () => {
+      const service = floConsoleService.in(namespace).datasourcesService;
+      const response = await service.getDatasourceResourceData(datasourceId, table, { limit: 1 });
+      return recordColumns(response.data?.data?.records ?? []);
+    },
     enabled: Boolean(table),
     retry: false,
   });
@@ -234,7 +236,7 @@ export const useDatasourceOperation = (datasourceId: string) => {
   };
 
   const execute = async () => {
-    const service = floConsoleService.datasourcesService;
+    const service = floConsoleService.in(namespace).datasourcesService;
     setRunning(true);
     try {
       switch (selectedOperation) {
@@ -324,11 +326,9 @@ export const useDatasourceOperation = (datasourceId: string) => {
     setPreviewing(true);
     try {
       const previewParams: GetDatasourceResourceParams = { $filter: filter.trim(), limit: PREVIEW_LIMIT };
-      const response = await floConsoleService.datasourcesService.getDatasourceResourceData(
-        datasourceId,
-        table,
-        previewParams
-      );
+      const response = await floConsoleService
+        .in(namespace)
+        .datasourcesService.getDatasourceResourceData(datasourceId, table, previewParams);
       const records = response.data?.data?.records ?? [];
       setResult({
         kind: 'rows',
@@ -356,11 +356,9 @@ export const useDatasourceOperation = (datasourceId: string) => {
     if (result?.kind !== 'rows') return;
     setPreviewing(true);
     try {
-      const response = await floConsoleService.datasourcesService.getDatasourceResourceData(
-        datasourceId,
-        result.table,
-        result.params
-      );
+      const response = await floConsoleService
+        .in(namespace)
+        .datasourcesService.getDatasourceResourceData(datasourceId, result.table, result.params);
       const records = response.data?.data?.records ?? [];
       setResult({ ...result, records });
     } catch (error) {

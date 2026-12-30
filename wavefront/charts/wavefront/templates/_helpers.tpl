@@ -189,6 +189,20 @@ publishes the API docs.
 {{- end }}
 {{- end }}
 
+{{- define "wavefront.env.namespaces" -}}
+- name: NAMESPACE_ENFORCEMENT
+  value: {{ .Values.namespaces.enforcement | quote }}
+{{- if eq .Values.serviceAuth.mode "mesh" }}
+{{- $services := .Values.namespaces.extraPlatformServices }}
+{{- $account := include "wavefront.serviceAccountName" . }}
+{{- if ne $account "default" }}
+{{- $services = prepend $services (printf "spiffe://cluster.local/ns/%s/sa/%s" .Release.Namespace $account) }}
+{{- end }}
+- name: NAMESPACE_PLATFORM_SERVICES
+  value: {{ $services | uniq | join "," | quote }}
+{{- end }}
+{{- end }}
+
 {{- define "wavefront.env.cloud" -}}
 {{- $cloud := include "wavefront.cloud" . | fromYaml }}
 - name: CLOUD_PROVIDER
@@ -286,6 +300,7 @@ publishes the API docs.
 {{- define "wavefront.env.flowareShared" -}}
 {{- $cloud := include "wavefront.cloud" . | fromYaml }}
 {{ include "wavefront.env.serviceAuth" . }}
+{{ include "wavefront.env.namespaces" . }}
 {{ include "wavefront.env.database" (dict "root" . "prefix" "DB_" "name" .Values.database.flowareName) }}
 {{ include "wavefront.env.redis" . }}
 {{ include "wavefront.env.celery" . }}

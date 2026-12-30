@@ -19,7 +19,7 @@ import React, { useState } from 'react';
 import { useParams } from 'react-router';
 import ConnectMailboxDialog from './ConnectMailboxDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 /** Which capabilities a connection's granted scopes actually cover. Scopes are
@@ -35,6 +35,7 @@ const grantedCapabilities = (connection: EmailConnection): EmailCapability[] => 
 
 const EmailConnectionsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const { notifyError } = useNotifyStore();
   const authorizeConnection = useAuthorizeEmailConnection();
   const setPrimary = useSetPrimaryEmailConnection(app);
@@ -89,6 +90,8 @@ const EmailConnectionsPage: React.FC = () => {
     matchesSearch(searchQuery, connection.name, connection.mailbox_email, connection.provider)
   );
 
+  const handleConnect = inNamespace(() => setConnectOpen(true));
+
   return (
     <div className="flex h-full w-full flex-col p-4 sm:p-8">
       <PageBreadcrumb className="shrink-0" items={[{ label: 'Emails', to: `/apps/${app}/email-connections` }]} />
@@ -98,7 +101,7 @@ const EmailConnectionsPage: React.FC = () => {
         count={filteredConnections.length || undefined}
         subtitle={<>Mailboxes {selectedApp?.app_name} can read and send on behalf of</>}
         search={{ value: searchQuery, onChange: setSearchQuery, placeholder: 'Search emails' }}
-        primary={{ label: 'Connect mailbox', onClick: () => setConnectOpen(true) }}
+        primary={{ label: 'Connect mailbox', onClick: handleConnect }}
       />
 
       <div className="-mx-1 -mt-2 grid gap-3 px-1 pt-2 pb-24 sm:grid-cols-2 sm:gap-6 sm:pb-10 lg:grid-cols-3">
@@ -116,7 +119,7 @@ const EmailConnectionsPage: React.FC = () => {
                   : 'Connect a mailbox so agents, triggers and scheduled jobs can use it'
               }
               actionText="Connect Mailbox"
-              onActionClick={() => setConnectOpen(true)}
+              onActionClick={handleConnect}
             />
           </div>
         ) : (
@@ -131,6 +134,7 @@ const EmailConnectionsPage: React.FC = () => {
                   icon={Mail}
                   title={formatAppName(connection.name)}
                   description={connection.last_error || connection.mailbox_email}
+                  namespace={connection.namespace}
                   metadata={[
                     { label: 'Provider', value: providerName },
                     { label: 'Status', value: statusBadge.label, className: cn(statusBadge.bg, statusBadge.text) },

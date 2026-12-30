@@ -140,6 +140,7 @@ git checkout -b docs/your-documentation-update
 - Update documentation as needed
 - Keep commits focused and atomic
 - Server code: follow the event-loop rules in [`wavefront/server/CONCURRENCY.md`](wavefront/server/CONCURRENCY.md) (blocking calls via `run_in_pool`, no unowned tasks or threads)
+- Server code: every table and route has a place in the [namespace](documentation/wavefront/namespaces.mdx) rules. Put a new table in a group in [`ownership.py`](wavefront/server/modules/db_repo_module/db_repo_module/ownership.py), and give a new floware route a case in [`tests/namespace_routes`](wavefront/server/apps/floware/tests/namespace_routes). Tests fail until you do
 
 ### 3. Test Your Changes
 

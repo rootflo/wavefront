@@ -172,7 +172,7 @@ const ToolFormDialog: React.FC<ToolFormDialogProps> = ({ isOpen, onOpenChange, t
     };
     const close = () => onOpenChange(false);
     if (tool) {
-      updateTool.mutate({ toolId: tool.id, data: fields }, { onSuccess: close });
+      updateTool.mutate({ toolId: tool.id, data: fields, namespace: tool.namespace }, { onSuccess: close });
     } else {
       createTool.mutate(
         { ...fields, name: data.name.trim(), tool_type: data.tool_type as ToolType },

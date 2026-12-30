@@ -1,3 +1,4 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import DetailActions from '@app/components/DetailActions';
 import MobileBackButton from '@app/components/MobileBackButton';
@@ -27,11 +28,13 @@ type FunctionForm = z.infer<typeof functionFormSchema>;
 
 const FunctionDetail: React.FC = () => {
   const { app: appId, functionId } = useParams<{ app: string; functionId: string }>();
+  // Of the function that was opened: a copy in another namespace has the same id
+  const namespace = useItemNamespace();
   const updateMessageProcessor = useUpdateMessageProcessor(appId);
   const { notifySuccess, notifyError } = useNotifyStore();
 
   // Fetch message processor
-  const { data: processor, isLoading: processorLoading } = useGetMessageProcessor(appId, functionId);
+  const { data: processor, isLoading: processorLoading } = useGetMessageProcessor(appId, functionId, namespace);
 
   const [editing, setEditing] = useState(false);
 
@@ -68,6 +71,7 @@ const FunctionDetail: React.FC = () => {
     updateMessageProcessor.mutate(
       {
         processorId: functionId,
+        namespace,
         data: {
           name: data.name.trim(),
           description: data.description?.trim() || undefined,
@@ -104,7 +108,8 @@ const FunctionDetail: React.FC = () => {
     setExecutionResult(null);
 
     try {
-      const response = await floConsoleService.messageProcessorService.executeMessageProcessor(functionId, {
+      const service = floConsoleService.in(namespace).messageProcessorService;
+      const response = await service.executeMessageProcessor(functionId, {
         input_data: inputData,
         execution_context: Object.keys(context).length > 0 ? context : undefined,
       });
