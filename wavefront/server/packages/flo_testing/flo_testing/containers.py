@@ -274,17 +274,17 @@ def made_up_namespaces(monkeypatch):
     from db_repo_module import namespace_names
     from db_repo_module.db_repo_container import DatabaseModuleContainer
 
-    async def find_ids(_session, names):
+    async def find_existing(_session, names):
         return {
             name: name if name == 'default' or name.startswith('ns-') else f'ns-{name}'
             for name in names
+            if name != 'no-such-namespace'
         }
 
     async def find_names(_session, ids):
-        names = {id: id.removeprefix('ns-') for id in ids}
-        return {id: names[id] for id in names if names[id] != 'no-such-namespace'}
+        return {id: id.removeprefix('ns-') for id in ids if id != 'no-such-namespace'}
 
-    monkeypatch.setattr(namespace_names, 'find_namespace_ids', find_ids)
+    monkeypatch.setattr(namespace_names, 'find_existing_namespaces', find_existing)
     monkeypatch.setattr(namespace_names, 'find_namespace_names', find_names)
     container = DatabaseModuleContainer()
     container.db_client.override(StubDbClient(None, contextlib.nullcontext))

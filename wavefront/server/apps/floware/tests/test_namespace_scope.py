@@ -22,6 +22,7 @@ from authz_module.scope import (
 )
 from authz_module.testing import ScriptedAuthorizer, StaticAuthenticator
 from common_module.runtime_settings import RuntimeSettings
+from db_repo_module import namespace_names
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
@@ -56,7 +57,9 @@ THEIRS = frozenset({'ns-a', 'ns-b', 'default'})
 
 
 def id_of(name):
-    return name if name in (None, '*', 'default') else f'ns-{name}'
+    # What does not exist stands for itself.
+    unchanged = (None, '*', 'default', 'no-such-namespace')
+    return name if name in unchanged else f'ns-{name}'
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +258,6 @@ NONE_NAMED = without_header()
                 (ours, '*', EVERYTHING),
                 (ours, 'c', narrowed_to('ns-c')),
                 (ours, 'default', narrowed_to('default')),
-                (ours, None, NONE_NAMED),
             ]
         ),
         (ADMIN, None, NONE_NAMED),
@@ -287,7 +289,35 @@ async def test_who_gets_what(mode, principal, header, expected, caplog):
     assert not caplog.records
 
 
-@pytest.mark.parametrize('principal', [USER, ADMIN, HMAC, PASSTHROUGH])
+@pytest.mark.parametrize('principal', [PASSTHROUGH, OWN_ON_MESH])
+@pytest.mark.parametrize('header', [None, ''])
+@pytest.mark.parametrize(
+    'request_for',
+    [
+        {},
+        {'in_address': 'a'},
+        # Assumed to be for every namespace if nobody says so.
+        {'method': 'POST', 'actions': ('users:CreateUser',)},
+    ],
+)
+async def test_our_own_services_have_to_name_one(
+    principal, header, request_for, caplog
+):
+    """An API service with floware's own address calls floware as floware."""
+    app = App()
+    for mode in ('off', 'report'):
+        enforcement.configure(mode)
+        assert await app.call(principal, header, **request_for) is None
+    assert not caplog.records
+
+    enforcement.configure('enforce')
+    refused = await app.call(principal, header, **request_for)
+    assert refused.status == 400
+    assert b'X-Flo-Namespace' in refused.body
+    assert len(app.scopes) == 2
+
+
+@pytest.mark.parametrize('principal', [USER, ADMIN, HMAC])
 async def test_the_address_names_it_if_the_header_does_not(principal):
     app = App()
     for mode, unnamed in (('report', without_header), ('enforce', narrowed_to)):
@@ -320,9 +350,14 @@ async def test_a_namespace_they_may_not_use(principal, header, caplog):
     assert len(app.scopes) == 1
 
 
-@pytest.mark.parametrize('principal', [ADMIN, PASSTHROUGH, OWN_ON_MESH])
 @pytest.mark.parametrize(
-    'named', [{'header': 'no-such-namespace'}, {'in_address': 'no-such-namespace'}]
+    'principal, named',
+    [
+        (ADMIN, {'header': 'no-such-namespace'}),
+        (ADMIN, {'in_address': 'no-such-namespace'}),
+        (PASSTHROUGH, {'header': 'no-such-namespace'}),
+        (OWN_ON_MESH, {'header': 'no-such-namespace'}),
+    ],
 )
 async def test_a_namespace_that_does_not_exist(principal, named, caplog):
     """Only for who may use any: see the test above."""
@@ -378,10 +413,28 @@ async def test_nobody_is_asked_about_our_own_services():
 
     await app.call(PASSTHROUGH, '*')
     await app.call(OWN_ON_MESH, 'a')
-    await app.call(OWN_ON_MESH)
 
     assert app.authorizer.calls == []
-    assert len(app.scopes) == 3
+    assert len(app.scopes) == 2
+
+
+async def test_a_namespace_is_looked_up_once(monkeypatch):
+    look_up, calls = namespace_names.find_existing_namespaces, []
+
+    async def counted(session, names):
+        calls.append(list(names))
+        return await look_up(session, names)
+
+    monkeypatch.setattr(namespace_names, 'find_existing_namespaces', counted)
+    enforcement.configure('enforce')
+    app = App()
+
+    await app.call(USER, 'a')
+    await app.call(USER, in_address='b')
+    await app.call(USER)
+    await app.call(ADMIN, '*')
+
+    assert calls == [['a'], ['b']]
 
 
 async def test_a_change_counts_from_the_next_request():
@@ -439,7 +492,6 @@ MOVE = {'method': 'POST', 'actions': ('namespaces:MoveResources',)}
         (ADMIN, 'a', 403),
         (PASSTHROUGH, '*', None),
         (PASSTHROUGH, 'a', 403),
-        (PASSTHROUGH, None, None),
         # Counted as admins, which is why the route alone would let them.
         (HMAC, '*', 403),
         (HMAC, 'a', 403),
