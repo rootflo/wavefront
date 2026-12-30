@@ -38,8 +38,6 @@ import {
 interface AgentToolContextDialogProps {
   appId: string;
   agentId: string;
-  /** Of that agent. */
-  namespace?: string;
   tool: VoiceAgentToolWithAssociation;
   onOpenChange: (open: boolean) => void;
 }
@@ -62,13 +60,7 @@ const Section: React.FC<{ step: number; title: string; hint: string; children: R
 );
 
 /** Per agent↔tool call context: who fills each argument, and reuse / fetch-at-call-start. */
-const AgentToolContextDialog: React.FC<AgentToolContextDialogProps> = ({
-  appId,
-  agentId,
-  namespace,
-  tool,
-  onOpenChange,
-}) => {
+const AgentToolContextDialog: React.FC<AgentToolContextDialogProps> = ({ appId, agentId, tool, onOpenChange }) => {
   const overrides = tool.association.config_overrides;
   const args = useMemo(() => toolArguments(tool), [tool]);
   const method = effectiveMethod(tool, overrides);
@@ -79,7 +71,7 @@ const AgentToolContextDialog: React.FC<AgentToolContextDialogProps> = ({
     return { ...saved, bind: usableBind(args, saved.bind).bind };
   });
   const [promptText, setPromptText] = useState(() => (settings.promptFields ?? []).join('\n'));
-  const saveOverrides = useSetAgentToolOverrides(appId, agentId, namespace);
+  const saveOverrides = useSetAgentToolOverrides(appId, agentId);
 
   const blockers = prefetchBlockers(args, method, settings);
   const canPrefetch = blockers.length === 0;

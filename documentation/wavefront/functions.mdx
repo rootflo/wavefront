@@ -162,7 +162,6 @@ Updating a function changes it **in place**: every workflow that uses it picks u
 
 ## Writing good functions
 
-- **Give names that say what the function does** (`validate_claim`). A name is unique within a [namespace](/wavefront/namespaces).
 - **Fail loudly.** `throw new Error('order_review output is missing')` stops the run with that message. Returning a half-result lets a later step misread it.
 - **Read inputs by node name** through `node_outputs` when there is more than one upstream node.
 - **Keep rules out of code** when people other than developers should change them: read thresholds and tables from a [configuration](/wavefront/configurations).

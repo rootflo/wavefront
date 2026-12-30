@@ -1,4 +1,3 @@
-import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import { ResourceListSkeleton } from '@app/components/ResourceList';
 import { Button } from '@wavefront/ui/button';
@@ -30,8 +29,7 @@ const DatasourceDataBrowser: React.FC<{ datasourceId: string }> = ({ datasourceI
   const [filter, setFilter] = useState('');
   const [showFilter, setShowFilter] = useState(false);
 
-  const namespace = useItemNamespace();
-  const tablesQuery = useGetDatasourceResources(appId, datasourceId, true, namespace);
+  const tablesQuery = useGetDatasourceResources(appId, datasourceId);
   const tables = useMemo(() => tablesQuery.data ?? [], [tablesQuery.data]);
 
   // Open the first table once the list arrives.
@@ -40,10 +38,10 @@ const DatasourceDataBrowser: React.FC<{ datasourceId: string }> = ({ datasourceI
   }, [table, tables]);
 
   const rowsQuery = useQuery({
-    queryKey: ['datasource-rows', datasourceId, table, filter, sort, pageSize, offset, namespace],
+    queryKey: ['datasource-rows', datasourceId, table, filter, sort, pageSize, offset],
     queryFn: async () =>
       (
-        await floConsoleService.in(namespace).datasourcesService.getDatasourceResourceData(datasourceId, table, {
+        await floConsoleService.datasourcesService.getDatasourceResourceData(datasourceId, table, {
           limit: pageSize,
           offset,
           $filter: filter || undefined,

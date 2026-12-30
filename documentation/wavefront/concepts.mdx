@@ -9,7 +9,7 @@ Terms are grouped by area. Each links to the page that covers it in depth.
 ## Apps and access
 
 **App**
-: One Wavefront backend: its own database, models, agents, workflows, datasources, configurations, chatbots and users. Apps are fully separate from each other. Typical uses are one app per customer, team or environment (development, staging, production). Several use cases of one team can also share an app, each in its own namespace.
+: One Wavefront backend: its own database, models, agents, workflows, datasources, configurations, chatbots and users. Apps are fully separate from each other. Typical uses are one app per customer, team or environment (development, staging, production).
 
 **Wavefront Console**
 : The web UI for building and operating apps. You add an app to the console by registering its URLs; from then on you manage it from the console without signing in to it separately.
@@ -21,7 +21,7 @@ Terms are grouped by area. Each links to the page that covers it in depth.
 : Permissions of an app user. *Admin* can do everything, including managing users and reading the audit trail; other roles are more limited. Some APIs are admin-only.
 
 **Namespace**
-: A part of an app for one use case. Every resource belongs to exactly one. By default it is for organisation and lookup, not for security: anyone with access to the app can see every namespace. A deployment can enforce namespaces, which holds every run and every request to one of them. See [Namespaces](/wavefront/namespaces).
+: A label that groups resources inside an app (agents, workflows, configurations, chatbots). It is for organisation and lookup, not for security: anyone with access to the app can see every namespace.
 
 ## AI building blocks
 

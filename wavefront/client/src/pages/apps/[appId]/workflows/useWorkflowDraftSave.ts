@@ -41,8 +41,6 @@ interface UseWorkflowDraftSaveOptions {
   workflowId?: string;
   draftYaml: string;
   baseVersion?: number;
-  /** Of the workflow being edited. */
-  namespace?: string;
   // savedVersion is the version the server wrote: the edited one, or the newly created one
   onSaved: (createNewVersion: boolean, savedVersion?: number) => void | Promise<void>;
 }
@@ -53,11 +51,10 @@ export const useWorkflowDraftSave = ({
   workflowId,
   draftYaml,
   baseVersion,
-  namespace,
   onSaved,
 }: UseWorkflowDraftSaveOptions) => {
   const { mutateAsync: saveWorkflow } = useUpdateWorkflow(appId);
-  const validateYaml = useValidateWorkflowYaml(namespace);
+  const validateYaml = useValidateWorkflowYaml();
   const [saving, setSaving] = useState(false);
   const [submitAction, setSubmitAction] = useState<WorkflowSaveAction | null>(null);
   const [validationErrors, setValidationErrors] = useState<Problem[]>([]);
@@ -84,7 +81,6 @@ export const useWorkflowDraftSave = ({
           yamlContent: draftYaml,
           version: baseVersion,
           createNewVersion,
-          namespace,
         });
         const savedVersion = response.data?.meta?.status === 'success' ? response.data.data?.data?.version : undefined;
         await onSaved(createNewVersion, savedVersion);
@@ -96,7 +92,7 @@ export const useWorkflowDraftSave = ({
         setSubmitAction(null);
       }
     },
-    [workflowId, draftYaml, baseVersion, namespace, onSaved, validateYaml, saveWorkflow]
+    [workflowId, draftYaml, baseVersion, onSaved, validateYaml, saveWorkflow]
   );
 
   const dismissValidationErrors = useCallback(() => setValidationErrors([]), []);

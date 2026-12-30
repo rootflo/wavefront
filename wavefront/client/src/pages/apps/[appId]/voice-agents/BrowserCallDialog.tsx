@@ -1,4 +1,3 @@
-import { itemHeaders, onePerId } from '@app/lib/namespace';
 import floConsoleService from '@app/api';
 import { Alert, AlertDescription, AlertTitle } from '@wavefront/ui/alert';
 import { Button } from '@wavefront/ui/button';
@@ -18,7 +17,7 @@ import { appEnv } from '@app/config/env';
 import { useGetVoiceAgents } from '@app/hooks';
 import { TOKEN_KEY } from '@app/lib/constants';
 import { extractErrorMessage } from '@app/lib/errors';
-import { namespaceHeaders, useNotifyStore } from '@app/store';
+import { useNotifyStore } from '@app/store';
 import { CreateVoiceAgentRoomRequest, VoiceAgent, VoiceAgentRoom, VoiceAgentRoomAgent } from '@app/types/voice-agent';
 import { PipecatClient } from '@pipecat-ai/client-js';
 import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport';
@@ -57,7 +56,7 @@ interface BrowserCallDialogProps {
  * console gateway and needs the user's bearer token; otherwise it is the public call_processing URL and the
  * one-time join token is the credential.
  */
-const buildSignalingRequest = (room: VoiceAgentRoom, appId: string, namespace?: string) => {
+const buildSignalingRequest = (room: VoiceAgentRoom, appId: string) => {
   const base = room.signaling_url.replace(/\/+$/, '');
   const viaFloware = !!room.signaling_via_floware;
   const endpoint = viaFloware ? `${appEnv.baseURL}/v1/${appId}${base}/offer` : `${base}/offer`;
@@ -65,9 +64,6 @@ const buildSignalingRequest = (room: VoiceAgentRoom, appId: string, namespace?: 
   if (viaFloware) {
     const token = localStorage.getItem(TOKEN_KEY);
     if (token) headers.set('Authorization', `Bearer ${token}`);
-    // Of the agent being called, over the picked one
-    const named = { ...namespaceHeaders(endpoint), ...itemHeaders(namespace) };
-    Object.entries(named).forEach(([name, value]) => headers.set(name, value));
   }
   return {
     endpoint,
@@ -120,11 +116,9 @@ const BrowserCallDialog: React.FC<BrowserCallDialogProps> = ({
   const [switchingToId, setSwitchingToId] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<AgentSwitchError | null>(null);
 
-  // A call switches agents by id, so one choice per id: the copy in this agent's namespace
   const otherActiveAgents = useMemo(
-    () =>
-      onePerId(allAgents, agent.namespace).filter((a) => a.id !== agent.id && a.status === 'active' && !a.is_deleted),
-    [allAgents, agent.id, agent.namespace]
+    () => allAgents.filter((a) => a.id !== agent.id && a.status === 'active' && !a.is_deleted),
+    [allAgents, agent.id]
   );
 
   const clientRef = useRef<PipecatClient | null>(null);
@@ -252,8 +246,7 @@ const BrowserCallDialog: React.FC<BrowserCallDialogProps> = ({
       if (limitHotSwapAgents) {
         roomOptions.allowed_agent_ids = allowedAgentIds;
       }
-      const service = floConsoleService.in(agent.namespace).voiceAgentService;
-      const response = await service.createRoom(agent.id, roomOptions);
+      const response = await floConsoleService.voiceAgentService.createRoom(agent.id, roomOptions);
       room = response.data?.data;
     } catch (err) {
       // The shared axios instance already toasts API failures.
@@ -309,7 +302,7 @@ const BrowserCallDialog: React.FC<BrowserCallDialogProps> = ({
 
     try {
       await withTimeout(
-        client.connect({ webrtcRequestParams: buildSignalingRequest(room, appId, agent.namespace) }),
+        client.connect({ webrtcRequestParams: buildSignalingRequest(room, appId) }),
         CONNECT_TIMEOUT_MS
       );
       if (attempt !== attemptRef.current) return;

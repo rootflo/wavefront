@@ -5,10 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FileUploadDialog from './FileUploadDialog';
 
 const uploadFilesBatch = vi.fn();
-vi.mock('@app/api', () => {
-  const service = { datasourcesService: { uploadFilesBatch: (...args: unknown[]) => uploadFilesBatch(...args) } };
-  return { default: { ...service, in: () => service } };
-});
+vi.mock('@app/api', () => ({
+  default: { datasourcesService: { uploadFilesBatch: (...args: unknown[]) => uploadFilesBatch(...args) } },
+}));
 
 const picked = (relativePath: string) => ({ file: new File(['data'], relativePath.split('/').pop()!), relativePath });
 

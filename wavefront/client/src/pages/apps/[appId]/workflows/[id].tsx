@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@wavefront/ui/switch';
 import { appEnv } from '@app/config/env';
 import { useGetWorkflowVersions, usePromoteWorkflowVersion, useDeleteWorkflowVersion } from '@app/hooks';
-import { namespaceHeaders, useNotifyStore } from '@app/store';
+import { useNotifyStore } from '@app/store';
 import { ChatMessage, ChatMessageContent } from '@app/types/chat-message';
 import { WorkflowEvent } from '@app/types/workflow';
 import { scrollToBottom } from '@app/utils/scroll';
@@ -21,17 +21,12 @@ import { useParams } from 'react-router';
 import { formatAppName } from '@app/utils/string-formatting';
 import { useWorkflowUpdatedListener } from './useWorkflowDraftSave';
 import { useChatAttachments } from '@app/hooks/use-chat-attachments';
-import { useGetWorkflow, useNamespace } from '@app/hooks';
-import { useItemNamespace } from '@app/hooks/use-namespace';
-import { itemHeaders, itemPath } from '@app/lib/namespace';
+import { useGetWorkflow } from '@app/hooks';
 
 type MessageInput = { role: 'user' | 'assistant'; content: ChatMessageContent };
 
 const WorkflowDetail: React.FC = () => {
   const { app: appId, id } = useParams<{ app: string; id: string }>();
-  const { forNewTab } = useNamespace();
-  // Of the workflow that was opened: a copy in another namespace has the same id
-  const namespace = useItemNamespace();
   const { notifyError } = useNotifyStore();
   // Saved YAML shown on the page; editing happens in the standalone editor tab
   const [versionsDialogOpen, setVersionsDialogOpen] = useState(false);
@@ -41,11 +36,11 @@ const WorkflowDetail: React.FC = () => {
     data: workflow = null,
     isLoading: workflowLoading,
     refetch: refetchWorkflow,
-  } = useGetWorkflow(appId, id, selectedVersion, namespace);
+  } = useGetWorkflow(appId, id, selectedVersion);
 
-  const { data: workflowVersions = [], isLoading: versionsLoading } = useGetWorkflowVersions(appId, id, namespace);
-  const promoteVersionMutation = usePromoteWorkflowVersion(appId, id, namespace);
-  const deleteVersionMutation = useDeleteWorkflowVersion(appId, id, namespace);
+  const { data: workflowVersions = [], isLoading: versionsLoading } = useGetWorkflowVersions(appId, id);
+  const promoteVersionMutation = usePromoteWorkflowVersion(appId, id);
+  const deleteVersionMutation = useDeleteWorkflowVersion(appId, id);
 
   // Version currently shown (falls back to the workflow's current_version).
   const displayVersion = selectedVersion ?? workflow?.current_version;
@@ -108,8 +103,7 @@ const WorkflowDetail: React.FC = () => {
 
   const handleOpenEditor = () => {
     const versionQuery = selectedVersion !== undefined ? `?version=${selectedVersion}` : '';
-    const path = itemPath(`/apps/${appId}/workflows/${id}/editor${versionQuery}`, namespace);
-    window.open(forNewTab(path), '_blank', 'noopener');
+    window.open(`/apps/${appId}/workflows/${id}/editor${versionQuery}`, '_blank', 'noopener');
   };
 
   const handlePromoteVersion = (version: number) => {
@@ -243,9 +237,13 @@ const WorkflowDetail: React.FC = () => {
         await handleSSEInference(inputs, variables);
       } else {
         // Handle normal inference
-        const result = await floConsoleService
-          .in(namespace)
-          .workflowService.runInference(id, inputs, variables, outputJsonEnabled, selectedVersion);
+        const result = await floConsoleService.workflowService.runInference(
+          id,
+          inputs,
+          variables,
+          outputJsonEnabled,
+          selectedVersion
+        );
         const resultContent = result.data?.data?.data?.result;
         if (resultContent) {
           setChatHistory((prev) => [...prev, { role: 'assistant', content: resultContent }]);
@@ -304,8 +302,6 @@ const WorkflowDetail: React.FC = () => {
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
           // 'Accept-Encoding': 'gzip,deflate,br',
-          ...namespaceHeaders(url),
-          ...itemHeaders(namespace),
         },
         mode: 'cors',
         body: JSON.stringify(requestBody),

@@ -1,4 +1,3 @@
-import { onePerId } from '@app/lib/namespace';
 import ListHeader, { FilterSelect } from '@app/components/ListHeader';
 import { toneClass } from '@app/lib/tones';
 import { ResourceListSkeleton } from '@app/components/ResourceList';
@@ -20,7 +19,7 @@ import { cn } from '@app/lib/utils';
 import { useDashboardStore } from '@app/store';
 import { JOB_TYPE_LABELS, JOB_TYPE_SCHEDULED_QUERY, isScheduledJobType } from '@app/constants/scheduled-job';
 import { ScheduledJob } from '@app/types/scheduled-job';
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import ScheduledJobFormDialog from './ScheduledJobFormDialog';
 import {
@@ -31,7 +30,7 @@ import {
   resolveUsersFromRecipientIds,
 } from './scheduled-job-utils';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm, useNamespace } from '@app/hooks';
+import { useDeleteConfirm } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const statusBadgeClass: Record<string, string> = {
@@ -44,7 +43,6 @@ const statusBadgeClass: Record<string, string> = {
 
 const ScheduledJobsPage: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
-  const { inNamespace, showsAll } = useNamespace();
   const setJobPaused = useSetScheduledJobPaused(appId);
   const deleteScheduledJob = useDeleteScheduledJob(appId);
   const deletion = useDeleteConfirm<ScheduledJob>((item) => deleteScheduledJob.mutateAsync(item.id));
@@ -59,13 +57,13 @@ const ScheduledJobsPage: React.FC = () => {
   const { data: datasources = [] } = useGetAllDatasources(appId);
   const { data: appUsers = [] } = useGetAppUsers(appId);
 
-  const datasourceName = useCallback(
-    (job: ScheduledJob) => {
-      const id = getDatasourceIdFromPayload(job.payload || {});
-      return onePerId(datasources, job.namespace).find((ds) => ds.id === id)?.name || id;
-    },
-    [datasources]
-  );
+  const datasourceNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ds of datasources) {
+      map.set(ds.id, ds.name || ds.id);
+    }
+    return map;
+  }, [datasources]);
 
   const filteredJobs = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -74,23 +72,24 @@ const ScheduledJobsPage: React.FC = () => {
       if (!term) return true;
       const payload = job.payload || {};
       const datasourceId = getDatasourceIdFromPayload(payload);
+      const datasourceName = datasourceNameById.get(datasourceId) || datasourceId;
       return matchesSearch(
         term,
         job.cron_expr,
         job.timezone,
         job.status,
-        datasourceName(job),
+        datasourceName,
         datasourceId,
         formatJobQueriesLabel(job),
         String(payload.subject || '')
       );
     });
-  }, [jobs, searchTerm, statusFilter, datasourceName]);
+  }, [jobs, searchTerm, statusFilter, datasourceNameById]);
 
-  const handleCreate = inNamespace(() => {
+  const handleCreate = () => {
     setEditingJob(null);
     setFormOpen(true);
-  });
+  };
 
   const handleEdit = (job: ScheduledJob) => {
     setEditingJob(job);
@@ -163,17 +162,17 @@ const ScheduledJobsPage: React.FC = () => {
         <div className="frost-table-panel ring-frost-border min-h-0 flex-1 overflow-auto rounded-xl border ring-1 max-md:flex-none">
           <div data-mobile-cards className="flex flex-col gap-3 pb-24 md:hidden">
             {filteredJobs.map((job) => {
+              const datasourceId = getDatasourceIdFromPayload(job.payload || {});
               const canPauseResume = job.status === 'active' || job.status === 'paused' || job.status === 'failed';
               const resume = job.status === 'paused' || job.status === 'failed';
               return (
                 <ResourceCard
                   key={job.id}
                   icon={CalendarClock}
-                  title={datasourceName(job) || 'Scheduled job'}
+                  title={datasourceNameById.get(datasourceId) || datasourceId || 'Scheduled job'}
                   description={
                     job.last_error || (formatJobQueriesLabel(job) !== '—' ? formatJobQueriesLabel(job) : undefined)
                   }
-                  namespace={job.namespace}
                   metadata={[
                     {
                       label: 'Status',
@@ -212,7 +211,6 @@ const ScheduledJobsPage: React.FC = () => {
                   <TableHead>Status</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Datasource</TableHead>
-                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>Queries</TableHead>
                   <TableHead>Cron</TableHead>
                   <TableHead>Recipients</TableHead>
@@ -238,9 +236,8 @@ const ScheduledJobsPage: React.FC = () => {
                       </TableCell>
                       <TableCell className="text-sm whitespace-nowrap">{getJobTypeLabel(job)}</TableCell>
                       <TableCell className="max-w-[160px] truncate" title={datasourceId}>
-                        {datasourceName(job) || '—'}
+                        {datasourceNameById.get(datasourceId) || datasourceId || '—'}
                       </TableCell>
-                      {showsAll && <TableCell>{job.namespace}</TableCell>}
                       <TableCell className="max-w-[200px] truncate" title={formatJobQueriesLabel(job)}>
                         {formatJobQueriesLabel(job)}
                       </TableCell>

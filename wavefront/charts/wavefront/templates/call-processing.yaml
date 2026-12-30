@@ -1,6 +1,5 @@
 {{- define "wavefront.callProcessing.env" -}}
 {{ include "wavefront.env.serviceAuth" . }}
-{{ include "wavefront.env.namespaces" . }}
 {{ include "wavefront.env.redis" . }}
 - name: FLOWARE_BASE_URL
   value: {{ include "wavefront.flowareInternalUrl" . }}

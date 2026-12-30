@@ -9,10 +9,8 @@ import {
 } from '@wavefront/ui/dialog';
 import { Form } from '@wavefront/ui/form';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@wavefront/ui/tabs';
-import { onePerId } from '@app/lib/namespace';
 import { getProviderConfig, groupParamKeys, initializeParameters } from '@app/config/voice-providers';
 import { useCreateVoiceAgent, useGetSttConfigs, useGetTtsConfigs, useUpdateVoiceAgent } from '@app/hooks';
-import { useNamespace } from '@app/hooks/use-namespace';
 import { useDashboardStore, useNotifyStore } from '@app/store';
 import { VoiceAgent } from '@app/types/voice-agent';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -65,15 +63,9 @@ const VoiceAgentFormDialog: React.FC<VoiceAgentFormDialogProps> = ({ isOpen, onO
   // Tools picked before a new agent exists; an existing agent attaches them directly
   const [pendingTools, setPendingTools] = useState<PendingAgentTool[]>([]);
 
-  // The namespace the agent is in, or is created in
-  const { picked } = useNamespace();
-  const namespace = agent ? agent.namespace : (picked ?? undefined);
-
   // Fetch configs for dropdowns
-  const { data: allTtsConfigs = [] } = useGetTtsConfigs(appId);
-  const { data: allSttConfigs = [] } = useGetSttConfigs(appId);
-  const ttsConfigs = onePerId(allTtsConfigs, namespace);
-  const sttConfigs = onePerId(allSttConfigs, namespace);
+  const { data: ttsConfigs = [] } = useGetTtsConfigs(appId);
+  const { data: sttConfigs = [] } = useGetSttConfigs(appId);
 
   const schema = useMemo(() => buildSchema(isEdit), [isEdit]);
   const form = useForm<VoiceAgentInput>({
@@ -157,10 +149,7 @@ const VoiceAgentFormDialog: React.FC<VoiceAgentFormDialogProps> = ({ isOpen, onO
       onOpenChange(false);
       return;
     }
-    updateVoiceAgent.mutate(
-      { agentId: existing.id, data: changes, namespace: existing.namespace },
-      { onSuccess: () => onOpenChange(false) }
-    );
+    updateVoiceAgent.mutate({ agentId: existing.id, data: changes }, { onSuccess: () => onOpenChange(false) });
   };
 
   /** Creates the agent with the tools picked so far, then opens it. */
@@ -253,7 +242,6 @@ const VoiceAgentFormDialog: React.FC<VoiceAgentFormDialogProps> = ({ isOpen, onO
               <TabsContent value={FORM_TAB.CONFIGURATIONS} className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto">
                 <ConfigurationsSection
                   appId={appId}
-                  namespace={namespace}
                   parameters={parameterState}
                   ttsParamGroups={ttsParamGroups}
                   sttParamGroups={sttParamGroups}
@@ -277,11 +265,10 @@ const VoiceAgentFormDialog: React.FC<VoiceAgentFormDialogProps> = ({ isOpen, onO
 
               <TabsContent value={FORM_TAB.TOOLS} className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto">
                 {agent ? (
-                  <VoiceAgentToolsManager appId={appId} agentId={agent.id} namespace={agent.namespace} />
+                  <VoiceAgentToolsManager appId={appId} agentId={agent.id} />
                 ) : (
                   <VoiceAgentToolsManager
                     appId={appId}
-                    namespace={namespace}
                     pendingTools={pendingTools}
                     onPendingToolsChange={setPendingTools}
                   />

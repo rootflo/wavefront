@@ -80,8 +80,7 @@ const OutboundCallDialog: React.FC<OutboundCallDialogProps> = ({
         callData.context = context;
       }
 
-      const service = floConsoleService.in(agent.namespace).voiceAgentService;
-      const response = await service.initiateCall(agent.id, callData);
+      const response = await floConsoleService.voiceAgentService.initiateCall(agent.id, callData);
       const callInfo = (response?.data?.data as { call?: CallInfo })?.call;
 
       notifySuccess(

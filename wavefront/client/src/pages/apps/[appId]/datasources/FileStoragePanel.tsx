@@ -1,4 +1,3 @@
-import { useItemNamespace } from '@app/hooks/use-namespace';
 import floConsoleService from '@app/api';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import { Button } from '@wavefront/ui/button';
@@ -64,7 +63,6 @@ interface FileStoragePanelProps {
 
 const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => {
   const { notifySuccess, notifyError } = useNotifyStore();
-  const namespace = useItemNamespace();
   const previewObjectUrlRef = useRef<string | null>(null);
   const previewRequestIdRef = useRef(0);
 
@@ -112,7 +110,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
         },
       }));
       try {
-        const response = await floConsoleService.in(namespace).datasourcesService.browseFiles(datasourceId, {
+        const response = await floConsoleService.datasourcesService.browseFiles(datasourceId, {
           prefix: prefix || undefined,
           page_size: PAGE_SIZE,
           page_token: more ? (existing?.nextPageToken ?? undefined) : undefined,
@@ -147,7 +145,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
         notifyError(message);
       }
     },
-    [datasourceId, namespace, notifyError]
+    [datasourceId, notifyError]
   );
 
   // The root, then whatever folder is open (its ancestors too, so the tree can show the way down to it).
@@ -221,7 +219,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
     if (folderNameProblem(name)) return;
     setCreatingFolder(true);
     try {
-      await floConsoleService.in(namespace).datasourcesService.createFolder(datasourceId, `${currentPrefix}${name}`);
+      await floConsoleService.datasourcesService.createFolder(datasourceId, `${currentPrefix}${name}`);
       notifySuccess(`Created folder ${name}`);
       setNewFolderOpen(false);
       setNewFolderName('');
@@ -236,8 +234,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
   const handleDownload = async (entry: DatasourceFileEntry) => {
     setDownloadingPath(entry.path);
     try {
-      const service = floConsoleService.in(namespace).datasourcesService;
-      const response = await service.downloadFile(datasourceId, entry.relative_path);
+      const response = await floConsoleService.datasourcesService.downloadFile(datasourceId, entry.relative_path);
       downloadBlobFile(entry.name || 'download', response.data);
     } catch (error) {
       notifyError((await getDownloadErrorMessage(error)) || 'Failed to download file');
@@ -252,8 +249,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
     const isStale = () => previewRequestIdRef.current !== requestId;
     setPreviewLoadingPath(entry.path);
     try {
-      const service = floConsoleService.in(namespace).datasourcesService;
-      const response = await service.downloadFile(datasourceId, entry.relative_path);
+      const response = await floConsoleService.datasourcesService.downloadFile(datasourceId, entry.relative_path);
       if (isStale()) return;
       const blob = response.data;
       const headerContentType = response.headers?.['content-type'];
@@ -302,8 +298,7 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
     if (!filePendingDelete) return;
     setDeleting(true);
     try {
-      const service = floConsoleService.in(namespace).datasourcesService;
-      await service.deleteFile(datasourceId, filePendingDelete.relative_path);
+      await floConsoleService.datasourcesService.deleteFile(datasourceId, filePendingDelete.relative_path);
       if (preview?.entry.path === filePendingDelete.path) {
         clearPreview();
       }
@@ -639,7 +634,6 @@ const FileStoragePanel: React.FC<FileStoragePanelProps> = ({ datasourceId }) => 
         open={uploadDialog.open}
         onOpenChange={(open) => setUploadDialog((current) => ({ ...current, open }))}
         datasourceId={datasourceId}
-        namespace={namespace}
         targetPrefix={currentPrefix}
         initialFiles={uploadDialog.files}
         existingFileNames={(current?.files ?? []).map((entry) => entry.name)}

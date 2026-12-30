@@ -99,7 +99,7 @@ workflow:
   end: [decide]
 ```
 
-The referenced workflow is inlined when the parent is built. `input_filter` and `inherit_variables` set at the reference apply. References can nest; a cycle is rejected. Where [namespaces](/wavefront/namespaces) are enforced, the referenced workflow must be in the parent's own namespace.
+The referenced workflow is inlined when the parent is built. `input_filter` and `inherit_variables` set at the reference apply. References can nest; a cycle is rejected.
 
 ## Pattern: one agent, one sub-workflow
 

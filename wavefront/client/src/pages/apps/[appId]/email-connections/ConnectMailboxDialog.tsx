@@ -11,8 +11,7 @@ import {
 import { Input } from '@wavefront/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
 import { EMAIL_CAPABILITIES, getEmailProviderOptions } from '@app/config/email-providers';
-import { useCreateEmailConnection, useGetOAuthApps, useNamespace } from '@app/hooks';
-import { onePerId } from '@app/lib/namespace';
+import { useCreateEmailConnection, useGetOAuthApps } from '@app/hooks';
 import { useNotifyStore } from '@app/store';
 import { EmailCapability, EmailProviderType } from '@app/types/email';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -26,7 +25,6 @@ interface ConnectMailboxDialogProps {
 const ConnectMailboxDialog: React.FC<ConnectMailboxDialogProps> = ({ isOpen, onOpenChange, appId }) => {
   const { notifyError } = useNotifyStore();
   const { data: oauthApps = [] } = useGetOAuthApps(appId);
-  const { picked } = useNamespace();
 
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<EmailProviderType>('gmail');
@@ -35,12 +33,8 @@ const ConnectMailboxDialog: React.FC<ConnectMailboxDialogProps> = ({ isOpen, onO
   const createConnection = useCreateEmailConnection(appId);
 
   const eligibleApps = useMemo(
-    // One choice per id: a copy in another namespace has the same one
-    () =>
-      onePerId(oauthApps, picked ?? undefined).filter(
-        (oauthApp) => oauthApp.provider === provider && oauthApp.is_enabled
-      ),
-    [oauthApps, provider, picked]
+    () => oauthApps.filter((oauthApp) => oauthApp.provider === provider && oauthApp.is_enabled),
+    [oauthApps, provider]
   );
 
   useEffect(() => {

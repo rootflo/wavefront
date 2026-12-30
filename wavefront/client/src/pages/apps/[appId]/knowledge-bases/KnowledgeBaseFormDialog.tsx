@@ -72,10 +72,7 @@ const KnowledgeBaseFormDialog: React.FC<KnowledgeBaseFormDialogProps> = ({
     const name = data.name.trim();
     const description = data.description?.trim() || '';
     if (knowledgeBase) {
-      updateKnowledgeBase.mutate(
-        { kbId: knowledgeBase.id, payload: { name, description }, namespace: knowledgeBase.namespace },
-        { onSuccess: close }
-      );
+      updateKnowledgeBase.mutate({ kbId: knowledgeBase.id, payload: { name, description } }, { onSuccess: close });
     } else {
       createKnowledgeBase.mutate({ name, description, type: data.type }, { onSuccess: close });
     }

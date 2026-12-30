@@ -61,10 +61,6 @@ Signing in ends the user's other sessions, so one account cannot be used in two 
 
 **Groups** bundle users and roles: a user in a group gets the group's roles. Manage them under `/floware/v1/groups` (create, list, get, update, delete, and add or remove members at `/groups/<id>/members`). Admin status counts direct roles and group roles alike.
 
-## Namespaces
-
-Where [namespaces](/wavefront/namespaces) are enforced, a request sees and changes only what is in the namespace it names, or in `default`. Admins can also work in all of them at once. A role does not limit which namespaces a user can name; see [Who may use a namespace](/wavefront/namespaces#who-may-use-a-namespace).
-
 ## Resources and permissions
 
 A **resource** is something a role grants, with a `scope`, a `key` and a `value`:

@@ -47,7 +47,7 @@ Connection configuration by type:
 | `gcp_bigquery` | `project_id`, `dataset_id`, `location`, and `credentials_json` (or `credentials_path`) |
 | `aws_s3` | `bucket_name`, `region_name`, `aws_access_key_id`, `aws_secret_access_key`, optional `base_path` |
 | `gcs` | `bucket_name`, `project_id`, `credentials_json`, optional `base_path` |
-| `azure_blob_storage` | `container_name`, `account_url` (`https://<account>.blob.core.windows.net`), optional `base_path` |
+| `azure_blob_storage` | `container_name`, `account_url`, optional `base_path` |
 
 Check a connection from the datasource's page in the console, or with `POST /floware/v1/datasources/<id>/test-connection`.
 

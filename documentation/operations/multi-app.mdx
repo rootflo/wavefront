@@ -6,10 +6,6 @@ icon: "boxes-stacked"
 
 Each app is its own floware deployment with its own worker, database and bucket. Apps often share infrastructure: one Kubernetes cluster, one Redis, one Wavefront Console. That works, provided each app's settings keep it separate.
 
-## Separate apps or namespaces?
-
-Use separate apps for customers who must not share a database, and for development, staging and production. Several use cases of people who trust each other can share one app, each in its own [namespace](/wavefront/namespaces).
-
 ## What must be unique per app
 
 | Setting | Why |

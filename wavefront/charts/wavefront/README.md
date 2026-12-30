@@ -169,8 +169,6 @@ In `mesh` mode the identity arrives in a request header, which anyone outside th
 
 Call processing has routes that only Wavefront services may call, and in this mode it does not check callers itself. The chart therefore adds an Istio `AuthorizationPolicy`: those routes accept only workloads in the release namespace and in `serviceAuth.mesh.extraAllowedNamespaces`. Telephony webhooks (`/webhooks/…`) and browser signaling (`/api/webrtc/offer`) stay public. If you route traffic to call processing yourself, for example with an Istio `VirtualService`, expose only those paths too.
 
-With `namespaces.enforcement` on, a mesh caller can work in only one namespace at a time, unless it is one of Wavefront's own services. The chart lists its own service account as one, in the trust domain `cluster.local`. Add others, such as a function sandbox or an account in another trust domain, to `namespaces.extraPlatformServices`. If you set `serviceAccount.create=false` without a name, the pods share the `default` account, which the chart does not list.
-
 ## Optional services
 
 ### Knowledge bases
@@ -215,8 +213,6 @@ The most common ones:
 | `ingress.enabled` | `false` | Create Ingress resources |
 | `ingress.hosts.*` | `""` | Host per service; empty means not exposed |
 | `serviceAuth.mode` | `passthrough` | `passthrough` or `mesh` |
-| `namespaces.enforcement` | `"off"` | `off`, `report` or `enforce`. Keep the quotes |
-| `namespaces.extraPlatformServices` | `[]` | Mesh mode: SPIFFE ids of other services that may use every namespace |
 | `secrets.existingSecret` | `""` | Your own Secret instead of a generated one |
 | `postgresql.enabled` | `true` | In-cluster PostgreSQL; otherwise use `database.*` |
 | `redis.enabled` | `true` | In-cluster Redis; otherwise use `externalRedis.*` |

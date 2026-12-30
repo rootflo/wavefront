@@ -1,4 +1,3 @@
-import { onePerId } from '@app/lib/namespace';
 import { NamespaceItem } from '@app/types/namespace';
 import { Button } from '@wavefront/ui/button';
 import {
@@ -10,7 +9,7 @@ import {
   DialogTitle,
 } from '@wavefront/ui/dialog';
 import { Form } from '@wavefront/ui/form';
-import { useCreateChatbot, useGetLLMConfigs, useNamespace, useUpdateChatbot } from '@app/hooks';
+import { useCreateChatbot, useGetLLMConfigs, useUpdateChatbot } from '@app/hooks';
 import { Chatbot, CreateChatbotRequest, UpdateChatbotRequest } from '@app/types/chatbot';
 import { zodResolver } from '@hookform/resolvers/zod';
 import React, { useEffect } from 'react';
@@ -57,7 +56,6 @@ const ChatbotFormDialog: React.FC<ChatbotFormDialogProps> = ({
   const createChatbot = useCreateChatbot(appId);
   const updateChatbot = useUpdateChatbot(appId);
   const { data: llmConfigs = [] } = useGetLLMConfigs(appId);
-  const { picked } = useNamespace();
   const isEdit = !!chatbot;
   const submitting = createChatbot.isPending || updateChatbot.isPending;
 
@@ -96,10 +94,7 @@ const ChatbotFormDialog: React.FC<ChatbotFormDialogProps> = ({
         config,
         enabled: data.enabled,
       };
-      updateChatbot.mutate(
-        { chatbotId: chatbot.id, data: payload, namespace: chatbot.namespace },
-        { onSuccess: close }
-      );
+      updateChatbot.mutate({ chatbotId: chatbot.id, data: payload }, { onSuccess: close });
       return;
     }
 
@@ -130,13 +125,7 @@ const ChatbotFormDialog: React.FC<ChatbotFormDialogProps> = ({
 
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-            <ChatbotFormFields
-              form={form}
-              llmConfigs={onePerId(llmConfigs, form.watch('namespace'))}
-              namespaces={namespaces}
-              namespaceLocked={isEdit}
-              namespacePicked={!!picked}
-            />
+            <ChatbotFormFields form={form} llmConfigs={llmConfigs} namespaces={namespaces} namespaceLocked={isEdit} />
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={close} disabled={submitting}>

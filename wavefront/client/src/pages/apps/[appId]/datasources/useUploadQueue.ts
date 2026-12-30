@@ -6,7 +6,7 @@ import { PickedFile, toBatches } from './dropped-files';
 import { QueuedUpload } from './file-storage';
 
 /** Files picked for upload into a file storage datasource, and uploading them in batches. */
-export const useUploadQueue = (datasourceId: string, namespace?: string) => {
+export const useUploadQueue = (datasourceId: string) => {
   const { notifySuccess, notifyError } = useNotifyStore();
   const [uploadQueue, setUploadQueue] = useState<QueuedUpload[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -40,7 +40,7 @@ export const useUploadQueue = (datasourceId: string, namespace?: string) => {
       const indexes = batch.map((item) => item.index);
       setStatus(indexes, () => ({ status: 'uploading', error: undefined }));
       try {
-        const response = await floConsoleService.in(namespace).datasourcesService.uploadFilesBatch(
+        const response = await floConsoleService.datasourcesService.uploadFilesBatch(
           datasourceId,
           batch.map((item) => ({ file: item.file, path: `${target}${item.relativePath}` }))
         );

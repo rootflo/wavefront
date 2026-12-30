@@ -88,7 +88,6 @@ arium:
 
 - Edges, `start` and `end` use the full reference (`support/support-triage`). Add `@<version>` to pin a version (`support/support-triage@3`); without it the agent's current version is used.
 - The agent's **output** is stored under the name in the agent's own YAML (`agent.name`, here `support-triage`). Downstream nodes select it with `input_filter: [support-triage]`, not with the reference. See [Passing data between nodes](/wavefront/workflow-data-flow).
-- Where [namespaces](/wavefront/namespaces) are enforced, the agent must be in the workflow's own namespace.
 
 Referencing is useful when one agent serves several workflows, or when the agent is maintained separately. Inline agents keep the whole workflow in one file.
 

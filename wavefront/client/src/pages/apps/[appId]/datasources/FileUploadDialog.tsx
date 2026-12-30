@@ -19,8 +19,6 @@ interface FileUploadDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   datasourceId: string;
-  /** Of the datasource the page was opened for. */
-  namespace?: string;
   /** The folder the files go into, e.g. `reports/2024/`; empty for the root. */
   targetPrefix: string;
   /** Files dropped onto the folder list, queued when the dialog opens. */
@@ -36,17 +34,13 @@ const FileUploadDialog: React.FC<FileUploadDialogProps> = ({
   open,
   onOpenChange,
   datasourceId,
-  namespace,
   targetPrefix,
   initialFiles,
   existingFileNames,
   onUploaded,
 }) => {
   const { notifyError } = useNotifyStore();
-  const { uploadQueue, uploading, queueFiles, upload, clear, remove, clearFinished } = useUploadQueue(
-    datasourceId,
-    namespace
-  );
+  const { uploadQueue, uploading, queueFiles, upload, clear, remove, clearFinished } = useUploadQueue(datasourceId);
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);

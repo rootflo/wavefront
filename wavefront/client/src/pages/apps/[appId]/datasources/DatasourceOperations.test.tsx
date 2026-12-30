@@ -11,7 +11,7 @@ const { service, refetchTables } = vi.hoisted(() => ({
   service: { getDatasourceResourceData: vi.fn(), deleteDatasourceResourceRows: vi.fn() },
   refetchTables: vi.fn(),
 }));
-vi.mock('@app/api', () => ({ default: { datasourcesService: service, in: () => ({ datasourcesService: service }) } }));
+vi.mock('@app/api', () => ({ default: { datasourcesService: service } }));
 
 vi.mock('@app/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@app/hooks')>()),

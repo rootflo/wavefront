@@ -61,8 +61,6 @@ x-floware: &floware-env
   ROOTFLO_BASE_URL: http://floware:8001/floware
   CALL_PROCESSING_BASE_URL: http://call_processing:8004
   HERMES_URL: ${HERMES_URL:-http://localhost:8080/flo-hermes}
-  # off, report or enforce
-  NAMESPACE_ENFORCEMENT: ${NAMESPACE_ENFORCEMENT:-off}
   GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-false}
   # spaCy model archive, needed to detect personal data
   GUARDRAILS_SPACY_MODEL_URL: ${GUARDRAILS_SPACY_MODEL_URL:-}
@@ -254,8 +252,6 @@ services:
     environment:
       <<: [*service-auth, *redis-env]
       FLOWARE_BASE_URL: http://floware:8001
-      # The same as for floware
-      NAMESPACE_ENFORCEMENT: ${NAMESPACE_ENFORCEMENT:-off}
       # Telephony providers call this, so it must be reachable from the internet
       # for phone calls, e.g. through a tunnel to port 8004.
       CALL_PROCESSING_BASE_URL: ${CALL_PROCESSING_PUBLIC_URL:-http://localhost:8004}

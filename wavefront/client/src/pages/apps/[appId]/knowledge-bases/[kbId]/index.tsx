@@ -1,4 +1,3 @@
-import { useItemNamespace } from '@app/hooks/use-namespace';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import MobileBackButton from '@app/components/MobileBackButton';
 import PageTitle from '@app/components/PageTitle';
@@ -41,11 +40,9 @@ const KnowledgeBaseDetailPage: React.FC = () => {
   const [documentToDelete, setDocumentToDelete] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
 
-  // Of the knowledge base that was opened: a copy in another namespace has the same id
-  const namespace = useItemNamespace();
-  const { data: knowledgeBase, isLoading: knowledgeBaseLoading } = useGetKnowledgeBase(appId, kbId, namespace);
-  const { data: documents = [], isLoading: loadingDocs } = useGetKnowledgeBaseDocuments(appId, kbId, namespace);
-  const { data: indexStatus, isLoading: loadingIndexStatus } = useGetKnowledgeBaseIndexStatus(appId, kbId, namespace);
+  const { data: knowledgeBase, isLoading: knowledgeBaseLoading } = useGetKnowledgeBase(appId, kbId);
+  const { data: documents = [], isLoading: loadingDocs } = useGetKnowledgeBaseDocuments(appId, kbId);
+  const { data: indexStatus, isLoading: loadingIndexStatus } = useGetKnowledgeBaseIndexStatus(appId, kbId);
 
   const queryClient = useQueryClient();
 
@@ -53,8 +50,8 @@ const KnowledgeBaseDetailPage: React.FC = () => {
   // the document list too so each row's status follows.
   const indexStatusCounts = JSON.stringify(indexStatus?.counts ?? null);
   useEffect(() => {
-    queryClient.invalidateQueries({ queryKey: getKnowledgeBaseDocumentsKey(appId || '', kbId || '', namespace) });
-  }, [indexStatusCounts, queryClient, appId, kbId, namespace]);
+    queryClient.invalidateQueries({ queryKey: getKnowledgeBaseDocumentsKey(appId || '', kbId || '') });
+  }, [indexStatusCounts, queryClient, appId, kbId]);
   const { notifyError } = useNotifyStore();
   const uploadDocument = useUploadKnowledgeBaseDocument(appId);
   const deleteDocument = useDeleteKnowledgeBaseDocument(appId);
@@ -65,7 +62,7 @@ const KnowledgeBaseDetailPage: React.FC = () => {
       notifyError('File, Knowledge Base ID, or Service not available.');
       return;
     }
-    uploadDocument.mutate({ kbId, file, namespace }, { onSuccess: () => setShowUploadModal(false) });
+    uploadDocument.mutate({ kbId, file }, { onSuccess: () => setShowUploadModal(false) });
   };
 
   const handleDeleteDocument = (documentId: string) => {
@@ -73,7 +70,7 @@ const KnowledgeBaseDetailPage: React.FC = () => {
       notifyError('Knowledge Base ID or Service not available.');
       return;
     }
-    deleteDocument.mutate({ kbId, documentId, namespace });
+    deleteDocument.mutate({ kbId, documentId });
   };
 
   return (

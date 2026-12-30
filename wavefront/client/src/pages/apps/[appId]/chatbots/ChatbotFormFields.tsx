@@ -16,8 +16,6 @@ interface ChatbotFormFieldsProps {
   namespaces: NamespaceItem[];
   /** Namespace is fixed at creation -- the update API does not accept it. */
   namespaceLocked?: boolean;
-  /** The namespace picked in the top bar, which is the only one it can be created in. */
-  namespacePicked?: boolean;
 }
 
 /**
@@ -29,7 +27,6 @@ const ChatbotFormFields: React.FC<ChatbotFormFieldsProps> = ({
   llmConfigs,
   namespaces,
   namespaceLocked = false,
-  namespacePicked = false,
 }) => {
   const selectedLlmConfigId = form.watch('llm_config_id');
   // A chatbot can outlive the LLM config it points at. Without a placeholder
@@ -66,11 +63,7 @@ const ChatbotFormFields: React.FC<ChatbotFormFieldsProps> = ({
                 <FormLabel>
                   Namespace<span className="text-red-500">*</span>
                 </FormLabel>
-                <Select
-                  onValueChange={field.onChange}
-                  value={field.value}
-                  disabled={namespaceLocked || namespacePicked}
-                >
+                <Select onValueChange={field.onChange} value={field.value} disabled={namespaceLocked}>
                   <FormControl>
                     <SelectTrigger>
                       <SelectValue placeholder="Select namespace" />
@@ -90,9 +83,7 @@ const ChatbotFormFields: React.FC<ChatbotFormFieldsProps> = ({
                 <FormDescription>
                   {namespaceLocked
                     ? 'Namespace cannot be changed after creation'
-                    : namespacePicked
-                      ? 'The namespace picked in the top bar'
-                      : 'Created automatically if it does not exist yet'}
+                    : 'Created automatically if it does not exist yet'}
                 </FormDescription>
                 <FormMessage />
               </FormItem>

@@ -258,7 +258,7 @@ const TelephonyConfigFormDialog: React.FC<TelephonyConfigFormDialogProps> = ({ i
     // Clear stored SIP settings once the connection no longer uses SIP
     if (sipConfig) updateData.sip_config = sipConfig;
     else if (!needsSip) updateData.sip_config = null;
-    updateConfig.mutate({ configId: config.id, data: updateData, namespace: config.namespace }, { onSuccess: close });
+    updateConfig.mutate({ configId: config.id, data: updateData }, { onSuccess: close });
   };
 
   const providerConfig = getTelephonyProviderConfig(watchedProvider as TelephonyProvider);

@@ -1,4 +1,3 @@
-import { onePerId } from '@app/lib/namespace';
 import { toneClass } from '@app/lib/tones';
 import { Button } from '@wavefront/ui/button';
 import { Switch } from '@wavefront/ui/switch';
@@ -22,26 +21,22 @@ export interface PendingAgentTool {
   isEnabled: boolean;
 }
 
-type VoiceAgentToolsManagerProps = {
-  appId: string;
-  /** Of the agent being edited or created. */
-  namespace?: string;
-} & (
-  | { agentId: string }
+type VoiceAgentToolsManagerProps =
+  | { appId: string; agentId: string }
   | {
+      appId: string;
       agentId?: undefined;
       pendingTools: PendingAgentTool[];
       onPendingToolsChange: (tools: PendingAgentTool[]) => void;
-    }
-);
+    };
 
 const VoiceAgentToolsManager: React.FC<VoiceAgentToolsManagerProps> = (props) => {
-  const { appId, agentId, namespace } = props;
+  const { appId, agentId } = props;
   // Without an agent yet, attach / toggle / detach only edit the pending list
   const pending = props.agentId === undefined ? props : undefined;
-  const setToolEnabled = useSetAgentToolEnabled(appId, agentId, namespace);
-  const attachTool = useAttachToolToAgent(appId, agentId, namespace);
-  const detachTool = useDetachToolFromAgent(appId, agentId, namespace);
+  const setToolEnabled = useSetAgentToolEnabled(appId, agentId);
+  const attachTool = useAttachToolToAgent(appId, agentId);
+  const detachTool = useDetachToolFromAgent(appId, agentId);
   /** The attached tool whose call context dialog is open. */
   const [contextToolId, setContextToolId] = useState<string | null>(null);
   /** The tool whose attach, detach or toggle is in flight, to disable just its controls. */
@@ -52,11 +47,10 @@ const VoiceAgentToolsManager: React.FC<VoiceAgentToolsManagerProps> = (props) =>
     null;
 
   // Fetch all tools
-  const { data: toolRows = [], isLoading: allToolsLoading } = useGetVoiceAgentTools(appId);
-  const allTools = onePerId(toolRows, namespace);
+  const { data: allTools = [], isLoading: allToolsLoading } = useGetVoiceAgentTools(appId);
 
   // Fetch tools attached to this agent
-  const { data: savedAgentTools = [], isLoading: agentToolsLoading } = useGetAgentTools(appId, agentId, namespace);
+  const { data: savedAgentTools = [], isLoading: agentToolsLoading } = useGetAgentTools(appId, agentId);
 
   const agentTools: VoiceAgentToolWithAssociation[] = pending
     ? pending.pendingTools.flatMap(({ toolId, isEnabled }) => {
@@ -229,7 +223,6 @@ const VoiceAgentToolsManager: React.FC<VoiceAgentToolsManagerProps> = (props) =>
           key={contextTool.id}
           appId={appId}
           agentId={agentId}
-          namespace={namespace}
           tool={contextTool}
           onOpenChange={(open) => !open && setContextToolId(null)}
         />

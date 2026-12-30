@@ -2,12 +2,10 @@ import floConsoleService from '@app/api';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import { Input } from '@wavefront/ui/input';
 import { AGENT_ID_PATTERN, AGENT_ID_PATTERN_MESSAGE } from '@app/constants/workflow-builder';
-import { useCreateWorkflow, useGetWorkflowVersions, useNamespace } from '@app/hooks';
+import { useCreateWorkflow, useGetWorkflowVersions } from '@app/hooks';
 import { getWorkflowVersionsKey } from '@app/hooks/data/query-keys';
 import { useValidateWorkflowYaml } from '@app/hooks/data/yaml-validation-hooks';
 import { useBeforeUnloadGuard } from '@app/hooks/use-before-unload-guard';
-import { useItemNamespace } from '@app/hooks/use-namespace';
-import { itemPath } from '@app/lib/namespace';
 import { useNotifyStore } from '@app/store';
 import { Workflow } from '@app/types/workflow';
 import { useQueryClient } from '@tanstack/react-query';
@@ -46,26 +44,21 @@ const WorkflowEditorPage: React.FC = () => {
   const [loadingWorkflow, setLoadingWorkflow] = useState(false);
   const loadRequestRef = useRef(0);
 
-  // Of the workflow being edited: a copy in another namespace has the same id
-  const itemNamespace = useItemNamespace();
-  const { data: workflowVersions = [] } = useGetWorkflowVersions(appId, id, itemNamespace);
+  const { data: workflowVersions = [] } = useGetWorkflowVersions(appId, id);
 
   // Create mode only
   const [workflowId, setWorkflowId] = useState('');
-  const { picked, forNewTab } = useNamespace();
-  const initialNamespace = picked ?? DEFAULT_NAMESPACE;
-  const [namespace, setNamespace] = useState(initialNamespace);
+  const [namespace, setNamespace] = useState(DEFAULT_NAMESPACE);
   const [fieldErrors, setFieldErrors] = useState<{ workflowId?: string; namespace?: string }>({});
   const [creating, setCreating] = useState(false);
   const [createErrors, setCreateErrors] = useState<Problem[]>([]);
-  const validateYaml = useValidateWorkflowYaml(itemNamespace);
+  const validateYaml = useValidateWorkflowYaml();
 
   const loadWorkflow = useCallback(async () => {
     if (!id) return;
     const requestId = ++loadRequestRef.current;
     try {
-      const service = floConsoleService.in(itemNamespace).workflowService;
-      const response = await service.getWorkflow(id, selectedVersion);
+      const response = await floConsoleService.workflowService.getWorkflow(id, selectedVersion);
       // A newer load (e.g. another version picked meanwhile) supersedes this one
       if (requestId !== loadRequestRef.current) return;
       const data = response.data?.meta?.status === 'success' ? response.data.data?.data : undefined;
@@ -90,7 +83,7 @@ const WorkflowEditorPage: React.FC = () => {
       console.error('Error loading workflow:', error);
       setLoadError('Failed to load workflow');
     }
-  }, [id, selectedVersion, itemNamespace]);
+  }, [id, selectedVersion]);
 
   useEffect(() => {
     if (!id) return;
@@ -107,7 +100,7 @@ const WorkflowEditorPage: React.FC = () => {
   }, [draftYaml]);
 
   const isDirty = isCreate
-    ? workflowId.trim() !== '' || namespace !== initialNamespace || draftYaml !== savedYaml
+    ? workflowId.trim() !== '' || namespace !== DEFAULT_NAMESPACE || draftYaml !== savedYaml
     : workflow !== null && draftYaml !== savedYaml;
   useBeforeUnloadGuard(isDirty);
 
@@ -149,7 +142,6 @@ const WorkflowEditorPage: React.FC = () => {
     workflowId: id,
     draftYaml,
     baseVersion: editingVersion,
-    namespace: itemNamespace,
     onSaved: handleSaved,
   });
 
@@ -186,9 +178,7 @@ const WorkflowEditorPage: React.FC = () => {
         notifySuccess('Workflow created successfully');
         // Same tab continues as the editor for the new workflow; nothing is unsaved at this point
         setSavedYaml(draftYaml);
-        // Still right when this tab is loaded again.
-        const path = itemPath(`/apps/${appId}/workflows/${createdId}/editor`, trimmedNamespace);
-        navigate(forNewTab(path), { replace: true });
+        navigate(`/apps/${appId}/workflows/${createdId}/editor`, { replace: true });
       }
     } catch {
       // useCreateWorkflow has already shown the error
@@ -201,7 +191,7 @@ const WorkflowEditorPage: React.FC = () => {
     setDiscardConfirmOpen(false);
     // window.close only works for tabs opened by script; otherwise fall back to the workflow page or list
     window.close();
-    navigate(isCreate ? `/apps/${appId}/workflows` : itemPath(`/apps/${appId}/workflows/${id}`, itemNamespace));
+    navigate(isCreate ? `/apps/${appId}/workflows` : `/apps/${appId}/workflows/${id}`);
   };
 
   const busy = saving || creating;
@@ -257,7 +247,6 @@ const WorkflowEditorPage: React.FC = () => {
             setFieldErrors((prev) => ({ ...prev, namespace: undefined }));
           }}
           placeholder={DEFAULT_NAMESPACE}
-          disabled={!!picked}
           aria-invalid={Boolean(fieldErrors.namespace)}
           className="bg-background h-7 w-32 font-mono text-xs"
         />

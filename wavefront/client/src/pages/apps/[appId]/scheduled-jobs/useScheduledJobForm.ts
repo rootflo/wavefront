@@ -1,5 +1,3 @@
-import { useNamespace } from '@app/hooks/use-namespace';
-import { onePerId } from '@app/lib/namespace';
 import { FORM_TAB, JOB_TYPE_EMAIL_DYNAMIC_QUERY } from '@app/constants/scheduled-job';
 import {
   useCreateScheduledJob,
@@ -64,16 +62,12 @@ export const useScheduledJobForm = ({ isOpen, appId, job, onOpenChange }: UseSch
   // Scheduled query jobs have no Email tab.
   const visibleTab = !isEmailJob && activeTab === FORM_TAB.EMAIL ? FORM_TAB.SCHEDULE : activeTab;
 
-  const { data: allDatasources = [] } = useGetAllDatasources(appId);
-  // One choice per id: the copy in the job's namespace, which is the one it runs with
-  const { picked } = useNamespace();
-  const datasources = onePerId(allDatasources, job ? job.namespace : (picked ?? undefined));
+  const { data: datasources = [] } = useGetAllDatasources(appId);
   const { data: appUsers = [], isLoading: appUsersLoading } = useGetAppUsers(appId);
   const { data: emailConnections = [] } = useGetEmailConnections(appId);
   const { data: dynamicQueries = [], isLoading: dynamicQueriesLoading } = useGetAllDynamicQueries(
     appId,
-    datasourceId || undefined,
-    datasources.find((ds) => ds.id === datasourceId)?.namespace
+    datasourceId || undefined
   );
   const availableQueryIds = useMemo(
     () => dynamicQueries.map((query) => getDynamicQueryIdFromFileName(query.file)).filter((id) => id.length > 0),

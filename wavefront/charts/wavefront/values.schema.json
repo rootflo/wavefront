@@ -45,16 +45,6 @@
       "type": "object",
       "properties": { "mode": { "enum": ["passthrough", "mesh"] } }
     },
-    "namespaces": {
-      "type": "object",
-      "properties": {
-        "enforcement": { "enum": ["off", "report", "enforce"] },
-        "extraPlatformServices": {
-          "type": "array",
-          "items": { "type": "string", "pattern": "^spiffe://" }
-        }
-      }
-    },
     "cloud": {
       "type": "object",
       "properties": { "provider": { "enum": ["", "aws", "gcp", "azure"] } }

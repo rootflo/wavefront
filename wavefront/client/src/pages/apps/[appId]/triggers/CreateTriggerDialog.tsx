@@ -9,8 +9,6 @@ import {
 } from '@wavefront/ui/dialog';
 import { Input } from '@wavefront/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
-import { useNamespace } from '@app/hooks/use-namespace';
-import { onePerId } from '@app/lib/namespace';
 import { TRIGGER_ENTITY_TYPES, TRIGGER_MIME_TYPE_OPTIONS, TRIGGER_PROVIDER_GMAIL } from '@app/constants/trigger';
 import { useCreateTrigger, useGetAgents, useGetEmailConnections, useGetWorkflows } from '@app/hooks';
 import { cn } from '@app/lib/utils';
@@ -48,12 +46,7 @@ const CreateTriggerDialog: React.FC<CreateTriggerDialogProps> = ({ isOpen, appId
     [emailConnections]
   );
 
-  // One choice per id: a copy in another namespace has the same one
-  const { picked } = useNamespace();
-  const entityOptions = onePerId<{ id: string; name: string; namespace?: string }>(
-    entityType === 'agent' ? agents : workflows,
-    namespace.trim() || (picked ?? undefined)
-  );
+  const entityOptions = entityType === 'agent' ? agents : workflows;
   const entitiesLoading = entityType === 'agent' ? agentsLoading : workflowsLoading;
 
   const resetForm = () => {

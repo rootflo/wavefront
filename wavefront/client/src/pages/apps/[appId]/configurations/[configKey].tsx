@@ -27,8 +27,11 @@ const ConfigurationDetail: React.FC = () => {
   // but no values. Saving is blocked until it has loaded, because PUT replaces
   // description too: sending an empty one before it arrives would silently wipe
   // it.
-  const { data: configurations = [], isLoading: loadingMetadata } = useGetConfigurations(appId, namespace);
-  const metadata = useMemo(() => configurations.find((item) => item.key === configKey), [configurations, configKey]);
+  const { data: configurations = [], isLoading: loadingMetadata } = useGetConfigurations(appId);
+  const metadata = useMemo(
+    () => configurations.find((item) => item.namespace === namespace && item.key === configKey),
+    [configurations, namespace, configKey]
+  );
 
   useEffect(() => {
     if (value !== undefined && value !== null) {

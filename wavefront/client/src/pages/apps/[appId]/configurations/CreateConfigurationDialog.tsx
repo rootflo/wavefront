@@ -10,7 +10,7 @@ import {
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@wavefront/ui/form';
 import { Input } from '@wavefront/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
-import { useCreateConfiguration, useGetNamespaces, useNamespace } from '@app/hooks';
+import { useCreateConfiguration, useGetNamespaces } from '@app/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { popupCodeMirrorExtensions } from '@app/lib/code-mirror';
 import { langs } from '@uiw/codemirror-extensions-langs';
@@ -59,13 +59,11 @@ const CreateConfigurationDialog: React.FC<CreateConfigurationDialogProps> = ({ i
   // does not exist, so offering only real ones turns a 400 into an impossible
   // choice.
   const { data: namespaces = [] } = useGetNamespaces(appId);
-  const { picked } = useNamespace();
-  const initialNamespace = picked ?? '';
 
   const form = useForm<CreateConfigurationInput>({
     resolver: zodResolver(createConfigurationSchema),
     defaultValues: {
-      namespace: initialNamespace,
+      namespace: '',
       key: '',
       description: '',
       value: defaultValue,
@@ -75,13 +73,13 @@ const CreateConfigurationDialog: React.FC<CreateConfigurationDialogProps> = ({ i
   useEffect(() => {
     if (!isOpen) {
       form.reset({
-        namespace: initialNamespace,
+        namespace: '',
         key: '',
         description: '',
         value: defaultValue,
       });
     }
-  }, [isOpen, form, initialNamespace]);
+  }, [isOpen, form]);
 
   const onSubmit = (data: CreateConfigurationInput) => {
     createConfiguration.mutate(
@@ -118,7 +116,7 @@ const CreateConfigurationDialog: React.FC<CreateConfigurationDialogProps> = ({ i
                     <FormLabel>
                       Namespace<span className="text-red-500">*</span>
                     </FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value} disabled={!!picked}>
+                    <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
                           <SelectValue placeholder="Select namespace" />
