@@ -4,6 +4,7 @@ from tools_module.interfaces.tool_details_provider import ToolDetailsProvider
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from db_repo_module.models.datasource import Datasource
 from tools_module.models.tool_schemas import ToolExecutionDetails
+from tools_module.utils.one_of_each import one_of_each
 
 
 class DatasourceToolDetailsProvider(ToolDetailsProvider):
@@ -20,7 +21,7 @@ class DatasourceToolDetailsProvider(ToolDetailsProvider):
         prefill_values = tool_metadata.get('prefill_values', [])
 
         if 'datasource_id' in prefill_values:
-            all_datasource = await self.datasource_repository.find()
+            all_datasource = one_of_each(await self.datasource_repository.find(), 'id')
             # File tools only work on file storage datasources and SQL tools
             # only on SQL ones, so each tool is offered for its own kind.
             wants_file_storage = tool_metadata.get('datasource_kind') == 'file_storage'

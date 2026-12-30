@@ -15,13 +15,15 @@ def registry_with(manager):
     registry.parser = MagicMock(
         parse_yaml_string=lambda _yaml: SimpleNamespace(id='acme')
     )
-    registry.resolve_secrets = AsyncMock(side_effect=lambda definition: definition)
+    registry.resolve_secrets = AsyncMock(
+        side_effect=lambda definition, namespace: definition
+    )
     registry.register_service = MagicMock()
     return registry
 
 
 async def test_loading_missing_ids_leaves_no_state_behind():
-    manager = MagicMock(get_api_service=AsyncMock(return_value=None))
+    manager = MagicMock(get_api_service_copies=AsyncMock(return_value=[]))
     registry = registry_with(manager)
 
     for i in range(100):
@@ -41,7 +43,11 @@ async def test_a_removal_beats_an_older_in_flight_load(remove):
         return 'id: acme\n'
 
     manager = MagicMock(
-        get_api_service=AsyncMock(return_value=SimpleNamespace(id='acme')),
+        get_api_service_copies=AsyncMock(
+            return_value=[
+                SimpleNamespace(id='acme', namespace_id='default', is_original=True)
+            ]
+        ),
         fetch_service_def=AsyncMock(side_effect=slow_fetch),
     )
     registry = registry_with(manager)
@@ -57,7 +63,11 @@ async def test_a_removal_beats_an_older_in_flight_load(remove):
 
 async def test_a_load_registers_normally():
     manager = MagicMock(
-        get_api_service=AsyncMock(return_value=SimpleNamespace(id='acme')),
+        get_api_service_copies=AsyncMock(
+            return_value=[
+                SimpleNamespace(id='acme', namespace_id='default', is_original=True)
+            ]
+        ),
         fetch_service_def=AsyncMock(return_value='id: acme\n'),
     )
     registry = registry_with(manager)

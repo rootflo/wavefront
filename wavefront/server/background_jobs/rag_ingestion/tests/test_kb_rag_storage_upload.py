@@ -54,6 +54,14 @@ def test_success_on_first_attempt(storage):
     assert calls == 1
 
 
+def test_an_upload_covers_every_namespace(storage):
+    """One upload can mix knowledge bases from several namespaces."""
+    with patch.object(kb_rag_storage.httpx, 'post', return_value=response(200)) as post:
+        storage._upload_doc_wise_embeddings([{'document_id': 'd1'}])
+
+    assert post.call_args.kwargs['headers']['X-Flo-Namespace'] == '*'
+
+
 def test_server_errors_are_retried(storage):
     result, calls = upload_with_responses(storage, response(503), response(200))
 

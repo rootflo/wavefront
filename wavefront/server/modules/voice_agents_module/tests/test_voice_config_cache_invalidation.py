@@ -19,6 +19,9 @@ CONFIG_ID = uuid.uuid4()
 def make_record(config_id=CONFIG_ID):
     record = Mock()
     record.id = config_id
+    record.namespace_id = 'default'
+    record.is_original = True
+    record.is_deleted = False
     record.to_dict.return_value = {'id': str(config_id)}
     record.to_stored_dict.return_value = {'id': str(config_id)}
     return record
@@ -54,7 +57,7 @@ class TestVoiceConfigServices:
         await service.create_config(display_name='x', provider='p', api_key='k')
 
         invalidator.invalidate.assert_awaited_once_with(
-            config_type, CONFIG_ID, 'create'
+            config_type, CONFIG_ID, 'create', namespace_id='default'
         )
 
     async def test_update_invalidates(self, service_case, invalidator):
@@ -63,7 +66,7 @@ class TestVoiceConfigServices:
         await service.update_config(CONFIG_ID, display_name='y')
 
         invalidator.invalidate.assert_awaited_once_with(
-            config_type, CONFIG_ID, 'update'
+            config_type, CONFIG_ID, 'update', namespace_id='default'
         )
 
     async def test_delete_invalidates(self, service_case, invalidator):
@@ -72,7 +75,7 @@ class TestVoiceConfigServices:
         assert await service.delete_config(CONFIG_ID) is True
 
         invalidator.invalidate.assert_awaited_once_with(
-            config_type, CONFIG_ID, 'delete'
+            config_type, CONFIG_ID, 'delete', namespace_id='default'
         )
 
     async def test_missing_config_is_not_invalidated(

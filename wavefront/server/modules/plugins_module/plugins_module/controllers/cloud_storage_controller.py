@@ -1,6 +1,8 @@
-from authz_module import Legacy, requires
+from authz_module import AccessDenied, Legacy, requires
+from authz_module.enforcement import check_file
 import json
 from enum import Enum
+from functools import partial
 from typing import Optional
 
 from dependency_injector.wiring import inject, Provide
@@ -11,6 +13,8 @@ from fastapi.routing import APIRouter
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.database.connection import DatabaseClient
+from db_repo_module.namespace_owners import find_file_owner
 from flo_cloud.cloud_storage import CloudStorageManager
 from plugins_module.plugins_container import PluginsContainer
 
@@ -64,9 +68,19 @@ async def get_resource_presigned_url(
     cloud_storage_manager: CloudStorageManager = Depends(
         Provide[PluginsContainer.cloud_storage_manager]
     ),
+    db_client: DatabaseClient = Depends(Provide[PluginsContainer.db_client]),
+    application_bucket: str = Depends(
+        Provide[PluginsContainer.config.storage.application_bucket]
+    ),
 ):
     try:
         bucket_name, key = cloud_storage_manager.get_bucket_key(resource_url)
+        await check_file(
+            bucket_name,
+            key,
+            application_bucket,
+            partial(find_file_owner, db_client.session),
+        )
         presigned_url = await run_in_pool(
             Pool.STORAGE,
             cloud_storage_manager.generate_presigned_url,
@@ -81,7 +95,7 @@ async def get_resource_presigned_url(
                 {'resource_url': presigned_url}
             ),
         )
-    except BlockingPoolBusyError:
+    except (AccessDenied, BlockingPoolBusyError):
         raise  # overload: answer 503, don't swallow it
     except Exception as e:
         return JSONResponse(
@@ -108,9 +122,19 @@ async def read_storage_file(
     cloud_storage_manager: CloudStorageManager = Depends(
         Provide[PluginsContainer.cloud_storage_manager]
     ),
+    db_client: DatabaseClient = Depends(Provide[PluginsContainer.db_client]),
+    application_bucket: str = Depends(
+        Provide[PluginsContainer.config.storage.application_bucket]
+    ),
 ):
     try:
         bucket_name, key = cloud_storage_manager.get_bucket_key(resource_url)
+        await check_file(
+            bucket_name,
+            key,
+            application_bucket,
+            partial(find_file_owner, db_client.session),
+        )
         file_content = await run_in_pool(
             Pool.STORAGE, cloud_storage_manager.read_file, bucket_name, key
         )

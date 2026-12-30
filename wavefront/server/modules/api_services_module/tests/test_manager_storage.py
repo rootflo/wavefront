@@ -13,6 +13,7 @@ from flo_testing import add_async_cache_methods
 from common_module.blocking_io import shutdown_blocking_io
 
 YAML = 'id: acme\n'
+ROW = SimpleNamespace(id='acme', namespace_id='default', is_original=True)
 
 
 @pytest.fixture(autouse=True)
@@ -37,8 +38,10 @@ class Storage:
 
 
 def make_manager(cache, storage):
+    repository = AsyncMock()
+    repository.find_one.return_value = ROW
     return ApiServicesManager(
-        api_services_repository=AsyncMock(),
+        api_services_repository=repository,
         cloud_storage_manager=storage,
         cache_manager=cache,
         config={'storage': {'application_bucket': 'bucket'}},
@@ -55,7 +58,7 @@ async def test_cache_hit_skips_storage():
     storage = Storage()
     manager = make_manager(make_cache(YAML), storage)
 
-    assert await manager.fetch_service_def(SimpleNamespace(id='acme')) == YAML
+    assert await manager.fetch_service_def(ROW) == YAML
     assert storage.threads == []
 
 
@@ -63,7 +66,7 @@ async def test_cache_miss_reads_storage_off_the_loop_and_fills():
     storage, cache = Storage(), make_cache(None)
     manager = make_manager(cache, storage)
 
-    assert await manager.fetch_service_def(SimpleNamespace(id='acme')) == YAML
+    assert await manager.fetch_service_def(ROW) == YAML
     assert storage.threads and threading.get_ident() not in storage.threads
     cache.add.assert_called_once_with('api_services/acme.yaml', YAML, 3600)
 
@@ -170,4 +173,6 @@ async def test_delete_passes_the_id_as_a_repository_filter():
 
     await manager.delete_api_service('acme')
 
-    manager.api_services_repository.delete_all.assert_awaited_once_with(id='acme')
+    manager.api_services_repository.delete_all.assert_awaited_once_with(
+        id='acme', namespace_id='default'
+    )

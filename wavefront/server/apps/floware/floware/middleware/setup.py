@@ -13,6 +13,11 @@ from common_module.runtime_settings import RuntimeSettings
 from common_module.telemetry import BaggageMiddleware, instrument_fastapi
 from floware.middleware.payload_encryption import PayloadEncryptionMiddleware
 from floware.authorization import RequireAuthMiddleware
+from floware.authorization.namespace_scope import (
+    NamespaceScopeMiddleware,
+    find_scope,
+    warn_without_platform_services,
+)
 
 
 def _middleware(cls: type[Any]) -> _MiddlewareFactory[Any]:
@@ -25,11 +30,13 @@ def add_middlewares(
     runtime: RuntimeSettings,
     hmac_routes: Sequence[str],
     mtls_allowed_namespaces: Sequence[str],
+    platform_services: Sequence[str] = (),
 ) -> None:
+    warn_without_platform_services(mtls_allowed_namespaces, platform_services)
     # Order matters: last added runs first on incoming requests, so execution
     # order (outer -> inner) here is:
     #   OTel -> GZip -> CORS -> SecurityHeaders -> RequestId -> PayloadEncryption
-    #     -> RequireAuth -> ErrorReportingContext -> Baggage
+    #     -> RequireAuth -> NamespaceScope -> ErrorReportingContext -> Baggage
     # PayloadEncryption runs before RequireAuth because HMAC auth may read the
     # nonce from the JSON body, which must already be decrypted. RequestId is
     # outside both so their logs and error responses carry the request id.
@@ -39,12 +46,17 @@ def add_middlewares(
     # context var.
     app.add_middleware(_middleware(BaggageMiddleware))
     app.add_middleware(_middleware(ErrorReportingContextMiddleware))
+    # Directly inside RequireAuth: it needs the principal.
+    app.add_middleware(
+        _middleware(NamespaceScopeMiddleware), platform_services=platform_services
+    )
     app.add_middleware(
         _middleware(RequireAuthMiddleware),
         app_env=runtime.app_env,
         passthrough_secret=runtime.passthrough_secret,
         hmac_routes=hmac_routes,
         mtls_allowed_namespaces=mtls_allowed_namespaces,
+        find_scope=find_scope,
     )
     app.add_middleware(_middleware(PayloadEncryptionMiddleware))
     app.add_middleware(_middleware(RequestIdMiddleware))

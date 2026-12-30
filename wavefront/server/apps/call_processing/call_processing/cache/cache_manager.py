@@ -298,6 +298,80 @@ class CacheManager:
         """Async wrapper for ``set_json``."""
         return await asyncio.to_thread(self.set_json, key, value, expiry)
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception(_is_retryable_redis_error),
+    )
+    def set_json_field(
+        self, key: str, field: str, value: Any, expiry: int = 3600
+    ) -> bool:
+        """
+        Set one JSON field of a hash; ``remove(key)`` forgets them all
+
+        Args:
+            key: Cache key
+            field: Field of the hash
+            value: What to store as JSON
+            expiry: TTL in seconds of the whole key, from its first field
+
+        Returns:
+            True if successful
+        """
+        try:
+            json_str = json.dumps(value)
+        except (TypeError, ValueError) as e:
+            logger.error(f'Error encoding JSON for key: {key}: {e}')
+            return False
+
+        namespaced = f'{self.namespace}/{key}'
+        try:
+            pipeline = self.redis.pipeline()
+            pipeline.hset(namespaced, field, json_str)
+            pipeline.ttl(namespaced)
+            _, ttl = pipeline.execute()
+            # A new key has none. Later fields must not keep the older ones alive.
+            if ttl < 0:
+                self.redis.expire(namespaced, expiry)
+            return True
+        except (RedisError, ConnectionError, TimeoutError) as e:
+            logger.error(f'Error setting a field of key: {key} in cache: {e}')
+            raise
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception(_is_retryable_redis_error),
+    )
+    def get_json_field(self, key: str, field: str) -> Optional[Any]:
+        """One JSON field of a hash, or None if there is none"""
+        try:
+            value = self.redis.hget(f'{self.namespace}/{key}', field)
+        except (RedisError, ConnectionError, TimeoutError) as e:
+            logger.error(f'Error getting a field of key: {key} from cache: {e}')
+            raise
+        if value is None:
+            return None
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError as e:
+            logger.error(f'Error decoding JSON for key: {key}: {e}')
+            return None
+
+    async def aset_json_field(
+        self, key: str, field: str, value: Any, expiry: int = 3600
+    ) -> bool:
+        """Async wrapper for ``set_json_field``."""
+        return await asyncio.to_thread(  # concurrency: allowed, as aset_json
+            self.set_json_field, key, field, value, expiry
+        )
+
+    async def aget_json_field(self, key: str, field: str) -> Optional[Any]:
+        """Async wrapper for ``get_json_field``."""
+        return await asyncio.to_thread(  # concurrency: allowed, as aget_json
+            self.get_json_field, key, field
+        )
+
     def remove(self, key: str) -> bool:
         try:
             return bool(self.redis.delete(f'{self.namespace}/{key}'))

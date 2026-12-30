@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from unittest.mock import Mock
 
@@ -25,6 +26,9 @@ async def test_service_deletion_cleanup():
 
     # Setup
     api_services_manager = AsyncMock()
+    api_services_manager.get_api_service.return_value = SimpleNamespace(
+        id='test-service', namespace_id=None, is_original=True
+    )
     service_registry = ServiceRegistry(api_services_manager)
     response_formatter = ResponseFormatter()
 

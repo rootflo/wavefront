@@ -5,16 +5,21 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
+from authz_module.enforcement import check_references, namespace_of_new_row
+from authz_module.scope import run_scope, system_scope
+from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
 from common_module.utils.serializer import serialize_values
 from datasource import DatasourcePlugin
 from datasource.executor import use_scheduled_limits
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from db_repo_module.copies import leads_to
 from db_repo_module.database.connection import DatabaseClient
 from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
@@ -24,6 +29,7 @@ from db_repo_module.models.scheduled_job import ScheduledJob
 from db_repo_module.models.scheduled_job_execution import ScheduledJobExecution
 from db_repo_module.models.user import User
 from db_repo_module.models.user_role import UserRole
+from db_repo_module.namespace_owners import find_owners
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from plugins_module.services.dynamic_query_service import DynamicQueryService
 from plugins_module.services.datasource_services import (
@@ -32,6 +38,7 @@ from plugins_module.services.datasource_services import (
 )
 from user_management_module.authorization.legacy_resolver import data_row_filters
 from plugins_module.services.email_connection_service import (
+    ConnectionNotFound,
     EmailConnectionError,
     EmailConnectionService,
 )
@@ -176,7 +183,7 @@ class ScheduledJobService:
         max_retries: int,
     ) -> ScheduledJob:
         next_run_at = self._compute_next_run_at(cron_expr, timezone_name)
-        await self._validate_payload(job_type, payload)
+        await self._validate_payload(job_type, payload, namespace_of_new_row())
         return await self.scheduled_job_repository.create(
             job_type=job_type,
             cron_expr=cron_expr,
@@ -220,11 +227,25 @@ class ScheduledJobService:
                     continue
                 # JSONB subscript + astext for case-sensitive text comparison.
                 query = query.where(ScheduledJob.payload[key].astext == value)
+                if key == 'datasource_id':
+                    query = await self._meant_by(query, value)
         query = (
             query.order_by(ScheduledJob.created_at.desc()).offset(offset).limit(limit)
         )
         async with self.db_client.session() as session:
             return (await session.scalars(query)).all()
+
+    async def _meant_by(self, query, datasource_id: str):
+        """Of the jobs that name this id, those that mean the datasource we do:
+        a job's datasource is looked up from the job's namespace."""
+        try:
+            wanted = UUID(datasource_id)
+        except ValueError:
+            return query
+        datasource = await self.datasource_repository.find_one(id=wanted)
+        if not datasource:
+            return query
+        return query.where(leads_to(ScheduledJob.namespace_id, datasource))
 
     async def get_job(self, job_id: str) -> ScheduledJob | None:
         return await self.scheduled_job_repository.find_one(id=job_id)
@@ -253,7 +274,7 @@ class ScheduledJobService:
             updates['timezone'] = effective_tz
 
         if payload is not None:
-            await self._validate_payload(job.job_type, payload)
+            await self._validate_payload(job.job_type, payload, job.namespace_id)
             updates['payload'] = payload
         if max_retries is not None:
             updates['max_retries'] = max_retries
@@ -320,7 +341,7 @@ class ScheduledJobService:
                 updated_at = now()
             FROM due
             WHERE sj.id = due.id
-            RETURNING sj.id, sj.job_type, sj.payload, sj.cron_expr, sj.timezone, sj.next_run_at, sj.retry_count, sj.max_retries
+            RETURNING sj.id, sj.job_type, sj.payload, sj.cron_expr, sj.timezone, sj.next_run_at, sj.retry_count, sj.max_retries, sj.namespace
             """
         )
         async with self.db_client.session() as session:
@@ -449,7 +470,9 @@ class ScheduledJobService:
     def recover_stale_locks_sync(self):
         import asyncio
 
-        asyncio.run(self.recover_stale_locks())
+        # The scheduler's threads start with no scope.
+        with system_scope('recover stale job locks'):
+            asyncio.run(self.recover_stale_locks())
 
     @staticmethod
     def _normalize_query_specs(payload: dict) -> list[dict]:
@@ -510,11 +533,32 @@ class ScheduledJobService:
             'params': merged_params,
         }
 
-    async def _validate_payload(self, job_type: str, payload: dict) -> None:
+    async def _validate_payload(
+        self, job_type: str, payload: dict, namespace: str
+    ) -> None:
         """Save-time checks: every job needs runnable queries; email jobs a sender."""
         if job_type not in JOB_TYPES:
             raise ValueError(f'Unsupported job_type: {job_type}')
-        self._merged_query_specs(payload)
+        # A query belongs to its datasource, so the datasource covers it.
+        references = [
+            (
+                f'queries[{index}].datasource_id',
+                'datasource',
+                str(spec['datasource_id']),
+            )
+            for index, spec in enumerate(self._merged_query_specs(payload))
+        ]
+        if payload.get('email_connection_id'):
+            connection_id = str(payload['email_connection_id'])
+            references.append(
+                ('email_connection_id', 'email_connection', connection_id)
+            )
+        await check_references(
+            namespace,
+            'scheduled_job',
+            references,
+            partial(find_owners, self.db_client.session),
+        )
         if job_type == JOB_TYPE_EMAIL_DYNAMIC_QUERY:
             await self._validate_email_connection(payload)
 
@@ -533,6 +577,8 @@ class ScheduledJobService:
                 connection_id
             )
             provider = await self.email_connection_service.get_provider(connection)
+        except ConnectionNotFound as exc:
+            raise ResourceNotFound(str(exc)) from exc
         except EmailConnectionError as exc:
             raise ValueError(f'payload.email_connection_id is unusable: {exc}') from exc
 
@@ -1169,7 +1215,7 @@ class ScheduledJobService:
             datasource_repository=self.datasource_repository,
         )
         if not datasource_type or not datasource_config:
-            raise ValueError(f'Datasource not found: {datasource_id}')
+            raise ResourceNotFound(f'Datasource not found: {datasource_id}')
         return (
             DatasourcePlugin(datasource_type, datasource_config),
             datasource_type,
@@ -1230,7 +1276,7 @@ class ScheduledJobService:
                 datasource_id, query_id
             )
             if not yaml_query:
-                raise ValueError(f'Dynamic query not found: {query_id}')
+                raise ResourceNotFound(f'Dynamic query not found: {query_id}')
             yaml_by_query_id[cache_key] = (yaml_query, yaml_name)
         return datasource_plugins[datasource_id], yaml_by_query_id[cache_key][0]
 
@@ -1539,7 +1585,8 @@ class ScheduledJobService:
             executor = executors.get(job_row['job_type'])
             if executor is None:
                 raise ValueError(f"Unsupported job_type: {job_row['job_type']}")
-            await executor(job_row['payload'], job_row['timezone'])
+            with run_scope(job_row['namespace']):
+                await executor(job_row['payload'], job_row['timezone'])
         except Exception as exc:
             job_exc = exc
             logger.error(f'Failed scheduled job {job_id}: {exc}')
@@ -1592,4 +1639,6 @@ class ScheduledJobService:
     def process_due_jobs_sync(self, batch_size: int = 10):
         import asyncio
 
-        asyncio.run(self.process_due_jobs(batch_size=batch_size))
+        # The scheduler's threads start with no scope. Each job narrows it.
+        with system_scope('claim due jobs'):
+            asyncio.run(self.process_due_jobs(batch_size=batch_size))

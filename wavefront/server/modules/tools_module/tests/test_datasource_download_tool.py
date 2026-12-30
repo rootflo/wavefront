@@ -215,6 +215,9 @@ class TestDatasourceToolDetailsProvider:
     def provider(self):
         datasources = [
             SimpleNamespace(
+                id=f'id-{ds_type}',
+                namespace_id='ns-a',
+                is_original=True,
                 type=ds_type,
                 to_dict=lambda ds_type=ds_type: {
                     'id': f'id-{ds_type}',

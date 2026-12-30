@@ -6,6 +6,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
+from authz_module.enforcement import (
+    check_whole_deployment,
+    enforcing,
+    namespace_of_new_row,
+)
+from authz_module.scope import seen_from, system_scope
 from common_module.common_cache import CommonCache
 from common_module.log.logger import logger
 from db_repo_module.models.email_connection import EmailConnection
@@ -329,8 +335,8 @@ class EmailConnectionService:
         except InsufficientScope:
             raise
         except Exception as exc:
-            await self._connections.find_one_and_update(
-                {'id': connection_id},
+            await self._save_token_state(
+                connection_id,
                 status='error',
                 last_error=f'verify failed: {exc}',
             )
@@ -345,18 +351,13 @@ class EmailConnectionService:
                 f'Token belongs to {reported_email}, but this connection is bound '
                 f'to {mailbox}'
             )
-            await self._connections.find_one_and_update(
-                {'id': connection_id},
-                status='error',
-                last_error=message,
+            await self._save_token_state(
+                connection_id, status='error', last_error=message
             )
             raise MailboxMismatch(message)
 
-        updated = await self._connections.find_one_and_update(
-            {'id': connection_id},
-            refresh=True,
-            status='active',
-            last_error=None,
+        updated = await self._save_token_state(
+            connection_id, refresh=True, status='active', last_error=None
         )
         logger.info(f'Email connection {connection_id} verified for {mailbox}')
         return updated.to_dict()
@@ -380,7 +381,9 @@ class EmailConnectionService:
     # ---- Primary sender --------------------------------------------------
 
     async def get_primary(self) -> EmailConnection:
-        connection = await self._connections.find_one(is_primary=True)
+        # One per deployment, whichever namespace it is in.
+        with system_scope('primary email connection'):
+            connection = await self._connections.find_one(is_primary=True)
         if not connection:
             raise EmailAppNotConfigured(
                 'No primary email connection is set. Connect a mailbox and mark '
@@ -394,6 +397,7 @@ class EmailConnectionService:
         return connection
 
     async def set_primary(self, connection_id: UUID) -> Dict[str, Any]:
+        check_whole_deployment('primary email connection')
         connection = await self._require_connection(connection_id)
         if connection.status != 'active':
             raise InvalidConnectionState(
@@ -612,8 +616,8 @@ class EmailConnectionService:
                 refresh_token
             )
         except Exception as exc:
-            await self._connections.find_one_and_update(
-                {'id': connection.id},
+            await self._save_token_state(
+                connection.id,
                 status='error',
                 last_error=f'token refresh failed: {exc}',
             )
@@ -636,7 +640,7 @@ class EmailConnectionService:
         if bundle.scopes:
             updates['granted_scopes'] = bundle.scopes
 
-        await self._connections.find_one_and_update({'id': connection.id}, **updates)
+        await self._save_token_state(connection.id, **updates)
 
         if not bundle.access_token:
             raise InvalidConnectionState(
@@ -665,6 +669,18 @@ class EmailConnectionService:
 
     # ---- Internals -------------------------------------------------------
 
+    async def _save_token_state(
+        self, connection_id: UUID, **updates: Any
+    ) -> Optional[EmailConnection]:
+        """Save what using a mailbox changed, for callers who may only use it.
+
+        Losing this would lose a refresh token the provider already replaced.
+        """
+        with system_scope('email token state'):
+            return await self._connections.find_one_and_update(
+                {'id': connection_id}, **updates
+            )
+
     async def _require_connection(self, connection_id: UUID) -> EmailConnection:
         connection = await self._connections.find_one(id=connection_id)
         if not connection or connection.status == 'deleted':
@@ -672,9 +688,11 @@ class EmailConnectionService:
         return connection
 
     async def _require_app(self, connection: EmailConnection) -> OAuthApp:
-        app = await self._apps.find_one(
-            id=connection.oauth_app_id, is_deleted=False, is_enabled=True
-        )
+        # The app in the connection's namespace, or else the original.
+        with seen_from(connection.namespace_id):
+            app = await self._apps.find_one(
+                id=connection.oauth_app_id, is_deleted=False, is_enabled=True
+            )
         if not app:
             raise EmailAppNotConfigured(
                 f'OAuth app {connection.oauth_app_id} not found or disabled'
@@ -684,9 +702,11 @@ class EmailConnectionService:
     async def _resolve_app_for_provider(
         self, provider: str, oauth_app_id: UUID
     ) -> OAuthApp:
-        app = await self._apps.find_one(
-            id=oauth_app_id, is_deleted=False, is_enabled=True
-        )
+        # Seen from where the connection is about to be made.
+        with seen_from(namespace_of_new_row()):
+            app = await self._apps.find_one(
+                id=oauth_app_id, is_deleted=False, is_enabled=True
+            )
         if not app:
             raise EmailAppNotConfigured(
                 f'OAuth app {oauth_app_id} not found or disabled'
@@ -700,10 +720,14 @@ class EmailConnectionService:
     async def _assert_mailbox_available(
         self, connection: EmailConnection, mailbox: str
     ) -> None:
-        existing = await self._connections.find_one(
-            provider=connection.provider, mailbox_email=mailbox
-        )
+        # A mailbox can be connected once in the whole deployment.
+        with system_scope('is the mailbox connected'):
+            existing = await self._connections.find_one(
+                provider=connection.provider, mailbox_email=mailbox
+            )
         if existing and existing.id != connection.id and existing.status != 'deleted':
+            if enforcing() and existing.namespace_id != connection.namespace_id:
+                raise MailboxMismatch(f'{mailbox} is already connected.')
             raise MailboxMismatch(
                 f'{mailbox} is already connected as {existing.name!r}. Re-authorize '
                 'that connection instead of creating a second one.'

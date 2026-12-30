@@ -12,6 +12,7 @@ auth_secrets.client_secret, secrets.value and API-service YAML in the bucket.
 import json
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -30,6 +31,7 @@ from common_module.security.secret_cipher import SecretCipher
 from datasource.types import get_datasource_secret_fields
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.cache.redis_settings import RedisSettings
+from db_repo_module.copies import file_path
 from db_repo_module.database.connection import DatabaseClient
 from db_repo_module.models.api_services import ApiServices
 from db_repo_module.models.auth_secrets import AuthSecrets
@@ -58,6 +60,7 @@ FLOWARE_CACHE_PATTERNS = (
     'tts_config*',
     'telephony_config*',
     'api_services/*',
+    'namespaces/*/api_services/*',
 )
 CALL_PROCESSING_CACHE_PATTERNS = (
     'llm_inference_config:*',
@@ -258,7 +261,7 @@ def _service_path(service: ApiServices) -> str:
     Not `service_def_path`: the runtime ignores it, so converting a file it
     names would leave the one actually served untouched.
     """
-    return f'api_services/{service.id}.yaml'
+    return file_path(service, f'api_services/{service.id}.yaml')
 
 
 def _read_service_yaml(
@@ -292,8 +295,10 @@ async def extract_yaml_literals(
         existing = (await session.execute(select(Secret))).scalars().all()
     # Plain values, not ORM objects: those expire on commit, after their
     # session is gone.
-    by_name: Dict[str, str] = {secret.name: secret.value for secret in existing}
-    taken = set(by_name)
+    by_name: Dict[str, Dict[str, str]] = defaultdict(dict)
+    for secret in existing:
+        by_name[secret.namespace_id][secret.name] = secret.value
+    taken = {secret.name for secret in existing}
 
     rewritten, created = 0, 0
     for service in services:
@@ -315,12 +320,15 @@ async def extract_yaml_literals(
         if not literals:
             continue
 
+        own_secrets = by_name[service.namespace_id]
         mapping: Dict[str, str] = {}
         new_secrets: List[Secret] = []
         new_values: Dict[str, str] = {}
         for field_path, value in literals:
             value = str(value)
-            name = _reuse_name(service.id, field_path, value, by_name, cipher, dry_run)
+            name = _reuse_name(
+                service.id, field_path, value, own_secrets, cipher, dry_run
+            )
             if name is None:
                 name = _secret_name(service.id, field_path, taken)
                 stored_value = value if dry_run else cipher.protect(value)
@@ -329,6 +337,7 @@ async def extract_yaml_literals(
                         name=name,
                         description=f'Extracted from API service {service.id} ({field_path})',
                         value=stored_value,
+                        namespace_id=service.namespace_id,
                     )
                 )
                 new_values[name] = stored_value
@@ -345,7 +354,7 @@ async def extract_yaml_literals(
         async with db_client.session() as session:
             session.add_all(new_secrets)
             await session.commit()
-        by_name.update(new_values)
+        own_secrets.update(new_values)
         updated = replace_literals_with_refs(document, mapping)
         storage.save_small_file(
             file_content=yaml.safe_dump(updated, sort_keys=False).encode('utf-8'),
@@ -380,6 +389,18 @@ def _reuse_name(
     return None
 
 
+def _seen_by(service: ApiServices, secrets: Iterable[Secret]) -> Dict[str, str]:
+    """What each name means for this service: its own namespace's, or the original.
+
+    ``secrets`` has the newest first, so that of several the oldest original wins.
+    """
+
+    def rank(secret: Secret) -> Tuple[bool, bool]:
+        return secret.namespace_id == service.namespace_id, secret.is_original
+
+    return {secret.name: secret.value for secret in sorted(secrets, key=rank)}
+
+
 async def inline_yaml_refs(
     db_client: DatabaseClient,
     storage: CloudStorageManager,
@@ -395,10 +416,9 @@ async def inline_yaml_refs(
     """
     async with db_client.session() as session:
         services = (await session.execute(select(ApiServices))).scalars().all()
-        stored = {
-            secret.name: secret.value
-            for secret in (await session.execute(select(Secret))).scalars().all()
-        }
+        secrets = (
+            await session.scalars(select(Secret).order_by(Secret.created_at.desc()))
+        ).all()
 
     rewritten, problems = 0, []
     for service in services:
@@ -414,6 +434,7 @@ async def inline_yaml_refs(
         if not fields:
             continue
 
+        stored = _seen_by(service, secrets)
         names = set().union(*(find_refs(parent[key]) for _p, parent, key in fields))
         unknown = sorted(names - stored.keys())
         if unknown:

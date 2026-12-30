@@ -1,8 +1,10 @@
 """Named secrets that API service definitions reference as `${secrets.NAME}`."""
 
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 from uuid import UUID
 
+from authz_module.enforcement import namespace_of_new_row
+from authz_module.scope import narrowed_to, use_scope
 from common_module.log.logger import logger
 from common_module.security.secret_cipher import SecretCipher
 from db_repo_module.models.secret import Secret
@@ -45,7 +47,8 @@ class SecretStoreService:
         _validate_value(value)
         _validate_description(description)
 
-        if await self._secrets.find_one(name=name):
+        # Names are unique within a namespace.
+        if await self._secrets.find_one(name=name, namespace_id=namespace_of_new_row()):
             raise ValueError(f'A secret named {name} already exists')
 
         try:
@@ -68,7 +71,7 @@ class SecretStoreService:
         description: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Rotate the value and/or change the description. `None` leaves a field as is."""
-        secret = await self._require(id)
+        secret = await self._require(id, changing=True)
 
         updates: Dict[str, Any] = {}
         if value is not None:
@@ -81,7 +84,9 @@ class SecretStoreService:
             return secret.to_dict()
 
         updated = await self._secrets.find_one_and_update(
-            filters={'id': secret.id}, refresh=True, **updates
+            filters={'id': secret.id, 'namespace_id': secret.namespace_id},
+            refresh=True,
+            **updates,
         )
         if not updated:
             raise SecretNotFound(f'Secret not found: {id}')
@@ -89,9 +94,12 @@ class SecretStoreService:
             logger.info(f'Rotated secret {updated.name}')
         return updated.to_dict()
 
-    async def delete(self, id: UUID) -> Dict[str, Any]:
-        secret = await self._require(id)
-        await self._secrets.delete_all(id=secret.id)
+    async def delete(
+        self, id: UUID, namespace_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Delete the secret. ``namespace_id`` if the caller loaded it to delete."""
+        secret = await self._require(id, changing=True, namespace_id=namespace_id)
+        await self._secrets.delete_all(id=secret.id, namespace_id=secret.namespace_id)
         logger.info(f'Deleted secret {secret.name}')
         return secret.to_dict()
 
@@ -99,8 +107,25 @@ class SecretStoreService:
         secrets = await self._secrets.find(limit=_LIST_LIMIT, order_by='name')
         return [secret.to_dict() for secret in secrets]
 
-    async def get(self, id: UUID) -> Dict[str, Any]:
-        return (await self._require(id)).to_dict()
+    async def get(self, id: UUID, changing: bool = False) -> Dict[str, Any]:
+        """``changing`` when it is loaded to be deleted."""
+        return (await self._require(id, changing=changing)).to_dict()
+
+    async def meant_by(
+        self, secret: Dict[str, Any], namespaces: Iterable[str]
+    ) -> Set[str]:
+        """Those of ``namespaces`` whose services get this secret by its name."""
+        meant_in = set()
+        for namespace in set(namespaces):
+            # As ``resolve`` is called for a service of that namespace.
+            with use_scope(narrowed_to(namespace)):
+                found = await self._secrets.find_one(name=secret['name'])
+            if found and (str(found.id), found.namespace_id) == (
+                secret['id'],
+                secret['namespace_id'],
+            ):
+                meant_in.add(namespace)
+        return meant_in
 
     async def missing(self, names: Iterable[str]) -> List[str]:
         """Names from `names` that have no secret, sorted."""
@@ -125,8 +150,13 @@ class SecretStoreService:
             name: await self._cipher.areveal(value) for name, value in values.items()
         }
 
-    async def _require(self, id: UUID) -> Secret:
-        secret = await self._secrets.find_one(id=id)
+    async def _require(
+        self, id: UUID, changing: bool = False, namespace_id: Optional[str] = None
+    ) -> Secret:
+        which = (
+            {'namespace_id': namespace_id} if namespace_id else {'changing': changing}
+        )
+        secret = await self._secrets.find_one(id=id, **which)
         if not secret:
             raise SecretNotFound(f'Secret not found: {id}')
         return secret

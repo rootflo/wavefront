@@ -6,6 +6,7 @@ from authz_module import (
     public_route,
     requires,
 )
+from authz_module.scope import system_scope
 from fastapi import Depends
 import secrets
 from typing import List, Optional
@@ -142,11 +143,13 @@ async def _deliver_password_reset_email(
     email_sender, recipients: str, reset_url: str
 ) -> None:
     try:
-        email_response = await email_sender.send(
-            subject=PASSWORD_RESET_SUBJECT,
-            body_html=build_password_reset_email(reset_url),
-            recipients=recipients,
-        )
+        # A public route, so the request has no scope.
+        with system_scope('password reset mail'):
+            email_response = await email_sender.send(
+                subject=PASSWORD_RESET_SUBJECT,
+                body_html=build_password_reset_email(reset_url),
+                recipients=recipients,
+            )
         if not email_response:
             logger.error('Error while sending password reset email')
     except Exception as exc:

@@ -122,6 +122,8 @@ class MockApiServiceRecord:
 
     def __init__(self, service_id: str):
         self.id = service_id
+        self.namespace_id = 'default'
+        self.is_original = True
         self.service_def_path = f'api_services/{service_id}.yaml'
         self.is_active = True
 
@@ -171,18 +173,22 @@ class MockApiServicesManager:
     async def fetch_service_def(self, service_record):
         return self._yaml_map[service_record.id]
 
-    async def get_api_service(self, id: str):
+    async def get_api_service(self, id: str, changing: bool = False):
         return self._repository.find_one(id=id)
 
-    async def create_api_service(self, id: str, service_def_yaml: str):
+    async def get_api_service_copies(self, id: str):
+        record = self._repository.find_one(id=id)
+        return [record] if record else []
+
+    async def create_api_service(self, id: str, service_def_yaml: str, **_row):
         self._yaml_map[id] = service_def_yaml
         return self._repository.create(id=id, service_def_path='')
 
-    def update_api_service(self, id: str, service_def_yaml: str):
+    def update_api_service(self, id: str, service_def_yaml: str, row=None):
         self._yaml_map[id] = service_def_yaml
         return self._repository.find_one(id=id)
 
-    async def delete_api_service(self, id: str):
+    async def delete_api_service(self, id: str, row=None):
         self._yaml_map.pop(id, None)
         self._repository.delete_all(id=id)
 
@@ -590,7 +596,7 @@ def mock_httpx_client(mock_httpx_response):
 
 
 @pytest.fixture
-async def test_client(initialized_container):
+async def test_client(initialized_container, made_up_namespaces):
     """FastAPI test client for the API services module."""
     from fastapi.testclient import TestClient
     from fastapi import FastAPI

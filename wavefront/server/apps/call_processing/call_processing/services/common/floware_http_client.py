@@ -4,6 +4,7 @@ import flo_lib.http as httpx
 from typing import Dict, Any, Optional
 from uuid import UUID
 
+from authz_module.scope import ALL_NAMESPACES, NAMESPACE_HEADER
 from call_processing.log.logger import logger
 from call_processing.constants.api_endpoints import (
     CONFIG_TYPE_ENDPOINTS,
@@ -28,12 +29,17 @@ class FlowareHttpClient:
         self.app_env = app_env
         self.timeout = timeout
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, namespace: Optional[str] = None) -> Dict[str, str]:
         """
         Generate request headers with environment-aware authentication.
         Only includes passthrough header in non-production environments.
+
+        namespace: the voice agent's, or None when it is not known yet.
         """
-        headers: Dict[str, str] = {'Content-Type': 'application/json'}
+        headers: Dict[str, str] = {
+            'Content-Type': 'application/json',
+            NAMESPACE_HEADER: namespace or ALL_NAMESPACES,
+        }
 
         # Add passthrough header for non-production environments
         if self.app_env != 'production' and self.passthrough_secret:
@@ -41,12 +47,15 @@ class FlowareHttpClient:
 
         return headers
 
-    async def fetch_voice_agent(self, agent_id: UUID) -> Optional[Dict[str, Any]]:
+    async def fetch_voice_agent(
+        self, agent_id: UUID, namespace: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         """
         Fetch a voice agent from floware API
 
         Args:
             agent_id: UUID of the voice agent
+            namespace: Which copy of the agent, if known
 
         Returns:
             Voice agent dict if successful
@@ -60,7 +69,7 @@ class FlowareHttpClient:
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
-                response = await client.get(url, headers=self._get_headers())
+                response = await client.get(url, headers=self._get_headers(namespace))
                 response.raise_for_status()
 
                 # Extract voice agent from response data structure
@@ -81,7 +90,7 @@ class FlowareHttpClient:
                 raise
 
     async def fetch_config(
-        self, config_type: str, config_id: UUID
+        self, config_type: str, config_id: UUID, namespace: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Fetch a config from floware API. Configs with secrets are requested
@@ -91,6 +100,7 @@ class FlowareHttpClient:
         Args:
             config_type: Type of config (llm_inference_config, tts_config, etc.)
             config_id: UUID of the config
+            namespace: Namespace of the voice agent that uses it, if known
 
         Returns:
             Config dict if successful
@@ -112,7 +122,7 @@ class FlowareHttpClient:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
                 response = await client.get(
-                    url, headers=self._get_headers(), params=params
+                    url, headers=self._get_headers(namespace), params=params
                 )
                 response.raise_for_status()
 
@@ -183,12 +193,15 @@ class FlowareHttpClient:
                 )
                 raise
 
-    async def get_welcome_message_audio_url(self, agent_id: str) -> str:
+    async def get_welcome_message_audio_url(
+        self, agent_id: str, namespace: Optional[str] = None
+    ) -> str:
         """
         Get welcome message audio presigned URL for a voice agent.
 
         Args:
             agent_id: Voice agent UUID (string)
+            namespace: Which copy of the agent, if known
 
         Returns:
             Presigned URL for welcome message audio, or empty string if not available
@@ -201,7 +214,7 @@ class FlowareHttpClient:
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
-                response = await client.get(url, headers=self._get_headers())
+                response = await client.get(url, headers=self._get_headers(namespace))
                 response.raise_for_status()
 
                 # Extract URL from response
@@ -228,12 +241,15 @@ class FlowareHttpClient:
                 )
                 raise
 
-    async def get_agent_tools(self, agent_id: UUID) -> list:
+    async def get_agent_tools(
+        self, agent_id: UUID, namespace: Optional[str] = None
+    ) -> list:
         """
         Get all tools for a voice agent (with real credentials for execution).
 
         Args:
             agent_id: Voice agent UUID
+            namespace: The voice agent's namespace, if known
 
         Returns:
             List of tool dicts with association details and real credentials, or empty list if none found
@@ -246,7 +262,7 @@ class FlowareHttpClient:
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
-                response = await client.get(url, headers=self._get_headers())
+                response = await client.get(url, headers=self._get_headers(namespace))
                 response.raise_for_status()
 
                 # Extract tools from response

@@ -41,6 +41,7 @@ async def datasource_insert_rows(
             response = await client.post(
                 url,
                 json={'data': rows},
+                headers=api.headers(),
                 timeout=DATASOURCE_API_TIMEOUT_SECONDS,
             )
         except httpx.RequestError as e:
@@ -83,6 +84,7 @@ async def datasource_update_rows(
             response = await client.patch(
                 url,
                 json={'filter': filter, 'data': data},
+                headers=api.headers(),
                 timeout=DATASOURCE_API_TIMEOUT_SECONDS,
             )
         except httpx.RequestError as e:
@@ -136,6 +138,7 @@ async def datasource_insert_multi(
             response = await client.post(
                 url,
                 json={'inserts': inserts},
+                headers=api.headers(),
                 timeout=DATASOURCE_API_TIMEOUT_SECONDS,
             )
         except httpx.RequestError as e:
@@ -227,6 +230,7 @@ async def datasource_execute_query(
                 url,
                 params=query_params,
                 json={'params': {k: str(v) for k, v in (params or {}).items()}},
+                headers=api.headers(),
                 timeout=DATASOURCE_API_TIMEOUT_SECONDS,
             )
         except httpx.RequestError as e:

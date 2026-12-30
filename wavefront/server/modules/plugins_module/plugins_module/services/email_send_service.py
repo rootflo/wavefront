@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional, Sequence, Union
 from uuid import UUID
 
+from authz_module.scope import system_scope
 from common_module.log.logger import logger
 from mailer import Attachment, EmailCapability, OutboundMessage
 
@@ -33,10 +34,13 @@ class EmailSendService:
         connection = await self._connections.resolve_sender(
             self._as_uuid(connection_id)
         )
-        access_token, mailbox = await self._connections.get_access_token(
-            connection.id, capabilities=[EmailCapability.SEND]
-        )
-        provider = await self._connections.get_provider(connection)
+        # The sender is settled above. The primary one may be in a namespace the
+        # caller cannot see.
+        with system_scope('send from the chosen mailbox'):
+            access_token, mailbox = await self._connections.get_access_token(
+                connection.id, capabilities=[EmailCapability.SEND]
+            )
+            provider = await self._connections.get_provider(connection)
 
         message = OutboundMessage(
             subject=subject,

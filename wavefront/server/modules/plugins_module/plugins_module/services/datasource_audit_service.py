@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from authz_module import principal_of
+from authz_module.scope import current_scope
 from common_module.feature.feature_flag import (
     DATASOURCE_AUDIT_ENABLED_FLAG,
     FeatureFlags,
@@ -30,6 +31,8 @@ from common_module.feature.feature_flag import (
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
 from common_module.utils.serializer import serialize_values
+from db_repo_module.copies import find_namespace_of
+from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 
@@ -169,6 +172,7 @@ class DatasourceAuditService:
 
         try:
             principal = principal_of(request)
+            scope = current_scope()
             actor = AuditActor(
                 user_id=principal.id,
                 role_id=principal.role_id,
@@ -186,6 +190,7 @@ class DatasourceAuditService:
                     entries=entries,
                     actor=actor,
                     occurred_at=occurred_at,
+                    namespace=scope.active if scope else None,
                 )
             )
         except Exception:
@@ -204,8 +209,13 @@ class DatasourceAuditService:
         actor: AuditActor,
         occurred_at: datetime,
         batch_id: Optional[uuid.UUID] = None,
+        namespace: Optional[str] = None,
     ) -> None:
-        """Write the audit rows. Awaitable, for tests and any blocking caller."""
+        """Write the audit rows. Awaitable, for tests and any blocking caller.
+
+        ``namespace`` is the one the change was made for. Without one, it is that
+        of the datasource that was meant.
+        """
         if not self.feature_flags.enabled(DATASOURCE_AUDIT_ENABLED_FLAG):
             return
 
@@ -220,11 +230,13 @@ class DatasourceAuditService:
                 return
 
             batch_id = batch_id or uuid.uuid4()
+            namespace = namespace or await self._namespace_of(datasource_id)
             records = [
                 self._build_record(
                     entry=entry,
                     batch_id=batch_id,
                     datasource_id=datasource_id,
+                    namespace=namespace,
                     datasource_type=datasource_type,
                     operation=operation,
                     actor=actor,
@@ -270,6 +282,17 @@ class DatasourceAuditService:
         if notification is not None:
             title, data = notification
             await self.change_notification_service.publish(title, data)
+
+    async def _namespace_of(self, datasource_id: str) -> Optional[str]:
+        """None if it can't be read: the change is still worth recording."""
+        try:
+            # In the caller's scope, which this task has a copy of: of several
+            # copies it has to be the one the caller was given.
+            async with self.audit_log_repository.session() as session:
+                return await find_namespace_of(session, Datasource, str(datasource_id))
+        except Exception as e:
+            logger.warning(f'Failed to look up the namespace of a datasource: {e}')
+            return None
 
     def _build_change_notification(
         self,
@@ -320,6 +343,7 @@ class DatasourceAuditService:
         entry: AuditEntry,
         batch_id: uuid.UUID,
         datasource_id: str,
+        namespace: Optional[str],
         datasource_type: str,
         operation: str,
         actor: AuditActor,
@@ -351,6 +375,7 @@ class DatasourceAuditService:
             # cast would make a malformed id fail inside the background task,
             # where the only symptom is a log line.
             datasource_id=uuid.UUID(str(datasource_id)),
+            namespace_id=namespace,
             datasource_type=datasource_type,
             table_name=entry.table_name,
             operation=operation,

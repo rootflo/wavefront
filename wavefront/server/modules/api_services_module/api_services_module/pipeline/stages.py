@@ -5,6 +5,9 @@ import flo_lib.http as httpx
 from typing import Dict, Any, Optional
 from urllib.parse import urljoin
 
+from authz_module.authn.passthrough import PASSTHROUGH_HEADER
+from authz_module.scope import NAMESPACE_HEADER
+
 from ..models.pipeline import (
     PipelineStage,
     PipelineContext,
@@ -52,6 +55,10 @@ class RequestHeadersForwarderStage(PipelineStage):
         'cookie',
         'set-cookie',
         'x-client-key',
+        # Floware's own; it means nothing to the backend
+        NAMESPACE_HEADER.lower(),
+        # Floware's internal secret
+        PASSTHROUGH_HEADER.lower(),
     }
 
     def __init__(self):
@@ -225,11 +232,16 @@ class RequestSenderStage(PipelineStage):
             method = context.auth_config.get('api_method', 'POST')
 
             # httpx decodes the reply itself, so it alone offers encodings: only
-            # ones it can decode, whatever the caller or service config asked for
+            # ones it can decode, whatever the caller or service config asked for.
+            # A definition may not name a namespace either: with floware's own
+            # address it would act there as floware, for any namespace.
+            # In YAML a name can also be written as bytes, and httpx sends those.
+            dropped = ('accept-encoding', NAMESPACE_HEADER.lower())
             headers = {
                 name: value
                 for name, value in context.backend_headers.items()
-                if name.lower() != 'accept-encoding'
+                if (name.decode('latin-1') if isinstance(name, bytes) else name).lower()
+                not in dropped
             }
 
             # Prepare request parameters

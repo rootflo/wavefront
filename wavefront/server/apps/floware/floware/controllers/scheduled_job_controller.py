@@ -3,6 +3,10 @@ from typing import Annotated
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -19,6 +23,7 @@ scheduled_job_router = APIRouter(prefix='/v1/scheduled-jobs')
 def _to_job_response(job):
     return {
         'id': str(job.id),
+        'namespace_id': job.namespace_id,
         'job_type': job.job_type,
         'cron_expr': job.cron_expr,
         'timezone': job.timezone,
@@ -69,7 +74,9 @@ async def create_scheduled_job(
     )
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
+        content=response_formatter.buildSuccessResponse(
+            {'job': await with_namespace_name(_to_job_response(job))}
+        ),
     )
 
 
@@ -120,7 +127,7 @@ async def list_scheduled_jobs(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'jobs': [_to_job_response(job) for job in jobs]}
+            {'jobs': await with_namespace_names(_to_job_response(job) for job in jobs)}
         ),
     )
 
@@ -157,7 +164,9 @@ async def get_scheduled_job(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
+        content=response_formatter.buildSuccessResponse(
+            {'job': await with_namespace_name(_to_job_response(job))}
+        ),
     )
 
 
@@ -201,7 +210,9 @@ async def update_scheduled_job(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
+        content=response_formatter.buildSuccessResponse(
+            {'job': await with_namespace_name(_to_job_response(job))}
+        ),
     )
 
 
@@ -236,7 +247,9 @@ async def pause_scheduled_job(
         raise HTTPException(status_code=404, detail='Scheduled job not found')
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
+        content=response_formatter.buildSuccessResponse(
+            {'job': await with_namespace_name(_to_job_response(job))}
+        ),
     )
 
 
@@ -271,7 +284,9 @@ async def resume_scheduled_job(
         raise HTTPException(status_code=404, detail='Scheduled job not found')
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'job': _to_job_response(job)}),
+        content=response_formatter.buildSuccessResponse(
+            {'job': await with_namespace_name(_to_job_response(job))}
+        ),
     )
 
 

@@ -1,6 +1,6 @@
 """FastAPI router for handling proxy requests."""
 
-from authz_module import Legacy, ResourceRef, from_path, requires
+from authz_module import AccessDenied, Legacy, ResourceRef, from_path, requires
 from fastapi import Depends
 from fastapi import APIRouter, Request, HTTPException, Response
 import json
@@ -13,13 +13,18 @@ from .proxy import ApiProxy
 from .manager import ApiServicesManager
 from ..config.registry import ServiceRegistry
 from ..config.parser import ServiceDefinitionParser
-from ..models.service import ProxyResponse
+from ..models.service import ProxyResponse, ServiceDefinition
 from fastapi.responses import JSONResponse
 from fastapi import status
+from starlette.routing import compile_path
 
 from common_module.blocking_io import BlockingPoolBusyError
 from common_module.response_formatter import ResponseFormatter
 from common_module.log.logger import logger
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 
 
 class ExecuteApiRequest(BaseModel):
@@ -105,7 +110,9 @@ class ProxyRouter:
         async def get_service_info(service_id: str):
             """Get information about a specific service."""
             service = self.proxy.get_service_info(service_id)
-            return self.response_formatter.buildSuccessResponse(service)
+            return self.response_formatter.buildSuccessResponse(
+                await with_namespace_name(service)
+            )
 
         @self.router.get(
             '/v1/api-services',
@@ -122,6 +129,7 @@ class ProxyRouter:
         async def get_all_services():
             """Get information about all registered services."""
             services = self.proxy.get_all_services_info()
+            services['services'] = await with_namespace_names(services['services'])
             return self.response_formatter.buildSuccessResponse(services)
 
         @self.router.post(
@@ -138,6 +146,7 @@ class ProxyRouter:
         )
         async def reload_service(service_id: str):
             """Reload a service configuration."""
+            await self.proxy.check_may_change(service_id)
             await self.proxy.reload_service(service_id)
 
             # Ensure dynamic routes match the reloaded service definition
@@ -294,8 +303,8 @@ class ProxyRouter:
         )
         async def delete_api_services(request: Request, id: str):
             await self.proxy.delete_api_services(id)
-            # Remove routes for the deleted service
-            self.remove_service_routes(id)
+            # Keep only the routes of the copies that are left
+            self.reload_service_routes(id)
             return JSONResponse(
                 status_code=status.HTTP_200_OK,
                 content=self.response_formatter.buildSuccessResponse(
@@ -311,6 +320,10 @@ class ProxyRouter:
             f'Built {len(route_configs)} route configurations from service registry'
         )
 
+        # Remove what is there first, so that running this twice adds nothing
+        for service_id in {config['service_id'] for config in route_configs}:
+            self.remove_service_routes(service_id)
+
         # Sort routes by specificity (more specific routes first)
         sorted_routes = self._sort_routes_by_specificity(route_configs)
 
@@ -321,38 +334,65 @@ class ProxyRouter:
             registered_count += 1
         logger.info(f'Registered {registered_count} dynamic API routes')
 
-    def _build_route_configurations(self) -> List[Dict]:
-        """Build route configurations from all service definitions."""
+    def _build_route_configurations(
+        self, service_id: Optional[str] = None
+    ) -> List[Dict]:
+        """One route per path of any copy, of one service or of all."""
+        route_configs = {}
+        for copy in self.service_registry.copies_of(service_id):
+            if copy.execution:
+                for config in self._route_configurations(copy.execution):
+                    route_configs.setdefault(config['pattern'], config)
+        return list(route_configs.values())
+
+    def _route_configurations(self, service: ServiceDefinition) -> List[Dict]:
+        """Build route configurations from one service definition."""
         route_configs = []
 
-        for service in self.service_registry.get_all_services().values():
-            for api in service.apis:
-                if api.path:
-                    base = f'/v1/api-services/{service.id}/apis/{api.version}'
-                    exposed_path = self._convert_path_to_fastapi_pattern(api.path)
-                    # Ensure proper path concatenation (handle leading/trailing slashes)
-                    if exposed_path.startswith('/'):
-                        route_pattern = base + exposed_path
-                    else:
-                        route_pattern = base + '/' + exposed_path
+        for api in service.apis:
+            if api.path:
+                base = f'/v1/api-services/{service.id}/apis/{api.version}'
+                exposed_path = self._convert_path_to_fastapi_pattern(api.path)
+                # Ensure proper path concatenation (handle leading/trailing slashes)
+                if exposed_path.startswith('/'):
+                    route_pattern = base + exposed_path
                 else:
-                    raise ValueError(f'API {api.id} has no path')
+                    route_pattern = base + '/' + exposed_path
+            else:
+                raise ValueError(f'API {api.id} has no path')
 
-                route_configs.append(
-                    {
-                        'pattern': route_pattern,
-                        'service_id': service.id,
-                        'api_id': api.id,
-                        'api_version': api.version,
-                        'api_path': api.path,
-                        'api_method': api.method,
-                        'specificity_score': self._calculate_specificity_score(
-                            route_pattern
-                        ),
-                    }
-                )
+            route_configs.append(
+                {
+                    'pattern': route_pattern,
+                    'service_id': service.id,
+                    'api_id': api.id,
+                    'api_version': api.version,
+                    'api_path': api.path,
+                    'api_method': api.method,
+                    'specificity_score': self._calculate_specificity_score(
+                        route_pattern
+                    ),
+                }
+            )
 
         return route_configs
+
+    def _match_api(self, service_id: str, request_path: str) -> Optional[Dict]:
+        """The API that the path means in the copy the caller gets.
+
+        The route that was hit may come from another copy, so only that copy's
+        own paths count, in the order their routes would have.
+        """
+        service = self.service_registry.get_service_definition(service_id)
+        if not service:
+            return None
+        start = request_path.find(f'/v1/api-services/{service_id}/apis/')
+        for config in self._sort_routes_by_specificity(
+            self._route_configurations(service)
+        ):
+            if compile_path(config['pattern'])[0].match(request_path[start:]):
+                return config
+        return None
 
     def _convert_path_to_fastapi_pattern(self, api_path: str) -> str:
         """
@@ -416,6 +456,7 @@ class ProxyRouter:
         """Register a dynamic route with FastAPI."""
         pattern = route_config['pattern']
         service_id = route_config['service_id']
+        # Only for the route's name: the copy that is meant has its own APIs.
         api_id = route_config['api_id']
         api_version = route_config['api_version']
 
@@ -425,13 +466,10 @@ class ProxyRouter:
             logger.info(
                 f'Route handler called for pattern={pattern}, request_path={request.url.path}, method={request.method}'
             )
+            if not self.proxy.may_use(service_id):
+                # The answer where there is no such route.
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
             try:
-                # Extract path parameters from the request
-                path_params = self._extract_path_parameters(request.url.path, pattern)
-                logger.info(
-                    f'Extracted path_params={path_params} for service={service_id}, api={api_id}'
-                )
-
                 # Extract request data
                 headers = dict(request.headers)
                 query_params = dict(request.query_params)
@@ -454,12 +492,28 @@ class ProxyRouter:
                 if query_params:
                     trace = query_params.get('trace', '0') == '1'
 
+                # After reading the body: a reload may come in meanwhile
+                # The path as routing saw it: ``url.path`` stops at a decoded ``?``
+                matched = self._match_api(service_id, request.scope['path'])
+                if not matched:
+                    # The answer where there is no such route.
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+                # Extract path parameters from the request
+                path_params = self._extract_path_parameters(
+                    request.url.path, matched['pattern']
+                )
+                logger.info(
+                    f'Extracted path_params={path_params} for service={service_id}, '
+                    f'api={matched["api_id"]}'
+                )
+
                 # Process request through proxy
                 # Client always uses POST, but backend will use api_method from config
                 proxy_response = await self.proxy.process_request(
                     service_id=service_id,
-                    api_id=api_id,
-                    api_version=api_version,
+                    api_id=matched['api_id'],
+                    api_version=matched['api_version'],
                     method='POST',  # Client always uses POST
                     path=request.url.path,
                     path_params=path_params,
@@ -478,7 +532,7 @@ class ProxyRouter:
 
                 return proxy_response
 
-            except (HTTPException, BlockingPoolBusyError):
+            except (AccessDenied, HTTPException, BlockingPoolBusyError):
                 # Overload (a lazy definition load hit a full pool) must reach
                 # the app's 503 handler, not become a 500.
                 raise
@@ -567,18 +621,14 @@ class ProxyRouter:
 
     def reload_routes(self):
         """Reload dynamic routes after services are loaded into registry."""
-        # Clear existing dynamic routes (keep management routes)
-        # We'll rebuild all routes to include newly loaded services
-        # Note: This doesn't remove routes, but adds new ones
-        # FastAPI will handle duplicate route registration
         self._setup_dynamic_api_routes()
 
     def reload_service_routes(self, service_id: str):
-        """Reload routes for a specific service after it's been created/updated."""
-        service = self.service_registry.get_service(service_id)
-        if not service:
+        """Make a service's routes match its copies, after any of them changed."""
+        copies = self.service_registry.copies_of(service_id)
+        if copies and not any(copy.execution for copy in copies):
             logger.warning(
-                f'Service {service_id} not found in registry, skipping route registration'
+                f'Service {service_id} has no usable definition, leaving its routes'
             )
             return
 
@@ -587,35 +637,10 @@ class ProxyRouter:
         # Remove old routes first to prevent duplicates when routes are updated
         self.remove_service_routes(service_id)
 
-        route_configs = []
-
-        for api in service.apis:
-            if api.path:
-                base = f'/v1/api-services/{service.id}/apis/{api.version}'
-                exposed_path = self._convert_path_to_fastapi_pattern(api.path)
-                if exposed_path.startswith('/'):
-                    route_pattern = base + exposed_path
-                else:
-                    route_pattern = base + '/' + exposed_path
-            else:
-                raise ValueError(f'API {api.id} has no path')
-
-            route_configs.append(
-                {
-                    'pattern': route_pattern,
-                    'service_id': service.id,
-                    'api_id': api.id,
-                    'api_version': api.version,
-                    'api_path': api.path,
-                    'api_method': api.method,
-                    'specificity_score': self._calculate_specificity_score(
-                        route_pattern
-                    ),
-                }
-            )
-
         # Sort and register routes
-        sorted_routes = self._sort_routes_by_specificity(route_configs)
+        sorted_routes = self._sort_routes_by_specificity(
+            self._build_route_configurations(service_id)
+        )
         for route_config in sorted_routes:
             self._register_dynamic_route(route_config)
 

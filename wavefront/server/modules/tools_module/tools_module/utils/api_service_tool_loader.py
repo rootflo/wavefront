@@ -2,6 +2,7 @@
 
 import re
 from typing import Callable, Optional, Dict, Any, List
+from authz_module import AccessDenied
 from flo_ai.tool.base_tool import Tool
 from api_services_module.core.manager import ApiServicesManager
 from api_services_module.config.parser import ServiceDefinitionParser
@@ -189,7 +190,7 @@ async def load_api_service_tool(
         logger.info(f'Dynamically loaded API service tool: {tool_name}')
         return tool
 
-    except BlockingPoolBusyError:
+    except (AccessDenied, BlockingPoolBusyError):
         raise  # overload: answer 503, don't swallow it
     except Exception as e:
         logger.debug(f'API service {tool_name} not found: {str(e)}')

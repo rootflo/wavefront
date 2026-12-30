@@ -1,13 +1,14 @@
 """Forwards deprecated APIs to the API services that replace them.
 
 This module is being deprecated: ``/v1/image/analyse`` no longer processes
-images itself, it relays the caller's request unchanged to the audit service
-exposed through floware's API services.
+images itself, it relays the caller's request to the audit service exposed
+through floware's API services. Only the namespace header is not the caller's own.
 """
 
 from typing import Mapping
 
 import httpx
+from authz_module.scope import NAMESPACE_HEADER, scope_headers
 
 # The upstream service's registered id; it is the one place that name appears.
 AUDIT_SERVICE_PATH = '/floware/v1/api-services/gold-audit-service/apis/v1/audit'
@@ -46,7 +47,11 @@ class AuditServiceProxy:
             k: v
             for k, v in headers.items()
             if k.lower() not in _EXCLUDED_REQUEST_HEADERS
+            and k.lower() != NAMESPACE_HEADER.lower()
         }
+        # In the service mesh this call arrives as floware, which may name any
+        # namespace. So send what the caller was given, not what they wrote.
+        forward_headers.update(scope_headers())
         url = f'{self.url}?{query}' if query else self.url
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             return await client.post(url, content=body, headers=forward_headers)

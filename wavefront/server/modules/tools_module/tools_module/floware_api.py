@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from authz_module.scope import scope_headers
+
 
 @dataclass(frozen=True)
 class FlowareApiClient:
@@ -26,8 +28,10 @@ class FlowareApiClient:
 
         Same internal-call convention as the other cross-service callers: the
         passthrough secret outside production, service mesh identity within it.
+        The run's namespace goes with every call, read from the current scope.
         """
         headers = {'Content-Type': 'application/json'}
         if self.passthrough_secret:
             headers['X-Passthrough'] = self.passthrough_secret
+        headers.update(scope_headers())
         return headers

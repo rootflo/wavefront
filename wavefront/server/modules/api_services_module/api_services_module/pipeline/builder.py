@@ -1,6 +1,6 @@
 """Pipeline builder for creating service pipelines."""
 
-from typing import List
+from typing import Collection, List, Optional, Tuple
 from ..models.pipeline import CompositePipelineStage, PipelineStage
 from ..models.service import ServiceDefinition, ApiConfig
 from ..auth.handlers import AuthHandlerFactory
@@ -117,13 +117,18 @@ class PipelineCache:
     """Cache for compiled pipelines to improve performance."""
 
     def __init__(self):
+        # (namespace id, service id, api id, api version) -> pipeline
         self._pipeline_cache = {}
 
     def get_pipeline(
-        self, service_id: str, api_id: str, api_version: str = 'v1'
+        self,
+        service_id: str,
+        api_id: str,
+        api_version: str = 'v1',
+        namespace_id: Optional[str] = None,
     ) -> CompositePipelineStage:
         """Get cached pipeline or None if not found."""
-        cache_key = f'{service_id}:{api_id}:{api_version}'
+        cache_key = (namespace_id, service_id, api_id, api_version)
         return self._pipeline_cache.get(cache_key)
 
     def cache_pipeline(
@@ -132,17 +137,16 @@ class PipelineCache:
         api_id: str,
         pipeline: CompositePipelineStage,
         api_version: str = 'v1',
+        namespace_id: Optional[str] = None,
     ):
         """Cache a compiled pipeline."""
-        cache_key = f'{service_id}:{api_id}:{api_version}'
+        cache_key = (namespace_id, service_id, api_id, api_version)
         self._pipeline_cache[cache_key] = pipeline
 
     def invalidate_service(self, service_id: str):
-        """Invalidate all pipelines for a service."""
+        """Invalidate all pipelines for a service, of every copy."""
         keys_to_remove = [
-            key
-            for key in self._pipeline_cache.keys()
-            if key.startswith(f'{service_id}:')
+            key for key in self._pipeline_cache.keys() if key[1] == service_id
         ]
         for key in keys_to_remove:
             del self._pipeline_cache[key]
@@ -151,9 +155,13 @@ class PipelineCache:
         """Clear all cached pipelines."""
         self._pipeline_cache.clear()
 
-    def get_stats(self) -> dict:
-        """Get cache statistics."""
-        return {
-            'cached_pipelines': len(self._pipeline_cache),
-            'cache_keys': list(self._pipeline_cache.keys()),
-        }
+    def get_stats(
+        self, service_keys: Optional[Collection[Tuple[Optional[str], str]]] = None
+    ) -> dict:
+        """Get cache statistics, of ``service_keys`` only if they are given."""
+        cache_keys = [
+            f'{service_id}:{api_id}:{api_version}'
+            for namespace_id, service_id, api_id, api_version in self._pipeline_cache
+            if service_keys is None or (namespace_id, service_id) in service_keys
+        ]
+        return {'cached_pipelines': len(cache_keys), 'cache_keys': cache_keys}

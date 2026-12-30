@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import flo_lib.http as http
 import pytest
+from authz_module.scope import run_scope
 
 from plugins_module.services import message_processor_service
 from plugins_module.services.message_processor_service import (
@@ -77,3 +78,23 @@ async def test_no_surfboard_without_a_floware_base_url(sent):
     await client.execute_code('export default () => 1', 'javascript', {})
 
     assert 'surfboard' not in sent['payload']
+
+
+async def test_each_call_carries_its_own_namespace(sent):
+    client = HermesClient(
+        hermes_url='http://hermes/flo-hermes',
+        floware_base_url='http://floware:8001',
+        app_env='dev',
+        passthrough_secret='s3cret',
+    )
+
+    for namespace in ('one', 'two'):
+        with run_scope(namespace):
+            await client.execute_code('export default () => 1', 'javascript', {})
+        assert sent['payload']['surfboard']['headers'] == {
+            'X-Passthrough': 's3cret',
+            'X-Flo-Namespace': namespace,
+        }
+
+    # The client is shared, so nothing of a call may stay on it.
+    assert client.surfboard['headers'] == {'X-Passthrough': 's3cret'}
