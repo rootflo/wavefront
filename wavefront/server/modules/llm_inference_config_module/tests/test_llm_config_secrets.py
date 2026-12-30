@@ -77,12 +77,21 @@ class FakeRepository:
     async def create(self, **fields):
         now = datetime(2026, 1, 1)
         row = LlmInferenceConfig(
-            id=uuid.uuid4(), is_deleted=False, created_at=now, updated_at=now, **fields
+            id=uuid.uuid4(),
+            is_deleted=False,
+            created_at=now,
+            updated_at=now,
+            namespace_id='default',
+            is_original=True,
+            **fields,
         )
         self.rows[row.id] = row
         return row
 
-    async def find_one(self, id, is_deleted=False):
+    async def find_copies(self, id):
+        return [self.rows[id]] if id in self.rows else []
+
+    async def find_one(self, id, is_deleted=False, changing=False):
         row = self.rows.get(id)
         return row if row and row.is_deleted == is_deleted else None
 
@@ -228,8 +237,8 @@ async def test_create_stores_and_caches_the_protected_key(
     assert_stored_form(row.api_key, flag_on)
 
     await service.get_public_config(row.id)  # the first read fills the cache
-    cached = json.loads(cache.store[get_llm_inference_config_cache_key(row.id)])
-    assert_stored_form(cached['api_key'], flag_on)
+    (copy,) = json.loads(cache.store[get_llm_inference_config_cache_key(row.id)])
+    assert_stored_form(copy['item']['api_key'], flag_on)
 
 
 async def test_update_protects_a_new_key(service, repository, flag_on):

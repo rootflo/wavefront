@@ -5,6 +5,8 @@ and for resolving an entity's current_version by name+namespace.
 
 from typing import Any, Optional, Tuple
 
+from common_module.errors import ResourceNotFound
+
 
 def parse_versioned_reference(
     name_with_optional_version: str,
@@ -41,7 +43,7 @@ async def resolve_entity_current_version(
     *,
     cache_manager: Any,
     repository: Any,
-    namespace: str,
+    namespace_id: str,
     name: str,
     cache_key: str,
     ttl: int,
@@ -56,22 +58,23 @@ async def resolve_entity_current_version(
 
     Args:
         cache_manager: CacheManager instance
-        repository: SQLAlchemyRepository for the entity, exposing find_one(name=, namespace=)
-        namespace: The namespace name
+        repository: SQLAlchemyRepository for the entity, exposing
+            find_one(name=, namespace_id=)
+        namespace_id: The namespace's id
         name: The entity (agent/workflow) name
         cache_key: Pre-built cache key for the current-version cache entry
         ttl: Cache TTL in seconds
-        not_found_message: ValueError message if no entity matches name+namespace
+        not_found_message: Error message if no entity matches name+namespace
 
     Raises:
-        ValueError: If no entity matches name+namespace
+        ResourceNotFound: If no entity matches name+namespace
     """
 
     async def load() -> Optional[str]:
-        entity = await repository.find_one(name=name, namespace=namespace)
+        entity = await repository.find_one(name=name, namespace_id=namespace_id)
         return str(entity.current_version) if entity else None
 
     cached_version = await cache_manager.read_through(cache_key, load, ttl=ttl)
     if cached_version is None:
-        raise ValueError(not_found_message)
+        raise ResourceNotFound(not_found_message)
     return int(cached_version)

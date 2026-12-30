@@ -70,6 +70,7 @@ def wire_containers() -> None:
         'agents_module.controllers',
         'agents_module.services',
         'llm_inference_config_module.controllers',
+        'namespaces_module.controllers',
         'tools_module.controllers',
         'voice_agents_module.controllers',
     ]
@@ -94,6 +95,11 @@ def wire_containers() -> None:
             'user_management_module.authorization',
             'tools_module.datasources',
         ],
+    )
+
+    application_container.namespaces.wire(
+        modules=['namespaces_module.access'],
+        packages=['namespaces_module.controllers'],
     )
 
     application_container.agents.wire(

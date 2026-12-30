@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from typing import Optional
 
@@ -16,7 +17,7 @@ class Namespace(Base):
         String(length=255),
         primary_key=True,
         index=True,
-        default=lambda ctx: ctx.get_current_parameters()['name'],
+        default=lambda: str(uuid.uuid4()),
     )
     name: Mapped[str] = mapped_column(
         String(length=255), nullable=False, unique=True, index=True

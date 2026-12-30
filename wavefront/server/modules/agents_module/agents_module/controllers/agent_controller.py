@@ -1,4 +1,5 @@
 from authz_module import Legacy, from_path, requires
+from authz_module.scope import run_scope
 from typing import Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, status, Path, Request, Query
@@ -23,6 +24,13 @@ from agents_module.utils.auth_utils import extract_auth_credentials
 from agents_module.utils.sse_utils import SSE_HEADERS, format_sse
 from agents_module.utils.validation_utils import InvalidDefinitionError
 from agents_module.utils.yaml_validation import decode_yaml_body
+from db_repo_module.namespace_names import (
+    namespace_id_of,
+    namespace_name_of,
+    with_namespace_name,
+    with_namespace_names,
+)
+from namespaces_module.names import namespace_for_new
 from llm_inference_config_module.services.llm_inference_config_service import (
     LlmInferenceConfigService,
 )
@@ -86,13 +94,16 @@ async def agent_inference(
 
     # Extract authentication credentials
     access_token, app_key = extract_auth_credentials(request)
+    namespace_id = await namespace_id_of(namespace)
 
     # Fetch LLM config if provided
     llm_config = None
     if agent_inference_payload.llm_inference_config_id:
-        llm_config_dict = await llm_inference_config_service.get_runtime_config(
-            agent_inference_payload.llm_inference_config_id
-        )
+        # Chosen by the caller, but it must be one the agent's namespace can use.
+        with run_scope(namespace_id):
+            llm_config_dict = await llm_inference_config_service.get_runtime_config(
+                agent_inference_payload.llm_inference_config_id
+            )
         if not llm_config_dict:
             return JSONResponse(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -110,6 +121,7 @@ async def agent_inference(
     result, execution_time = await agent_inference_service.perform_inference(
         agent_id=agent_id,
         namespace=namespace,
+        namespace_id=namespace_id,
         variables=agent_inference_payload.variables or {},
         inputs=resolved_inputs,
         llm_config=llm_config,
@@ -225,7 +237,7 @@ async def agent_inference_v2(
         # unresolvable rootflo model_id would then be reported as a success
         # with the error hidden in the stream.
         try:
-            agent, namespace, name = await agent_inference_service.prepare_agent_v2(
+            agent, namespace_id, name = await agent_inference_service.prepare_agent_v2(
                 agent_id,
                 access_token=access_token,
                 app_key=app_key,
@@ -237,6 +249,8 @@ async def agent_inference_v2(
                 content=response_formatter.buildErrorResponse(str(e)),
             )
 
+        namespace = await namespace_name_of(namespace_id)
+
         async def event_stream():
             events = agent_inference_service.stream_agent_inference(
                 agent=agent,
@@ -246,6 +260,7 @@ async def agent_inference_v2(
                 variables=agent_inference_payload.variables or {},
                 agent_name=name,
                 namespace=namespace,
+                namespace_id=namespace_id,
                 agent_id=str(agent_id),
                 output_json_enabled=agent_inference_payload.output_json_enabled,
             )
@@ -263,7 +278,7 @@ async def agent_inference_v2(
         (
             result,
             execution_time,
-            namespace,
+            namespace_id,
         ) = await agent_inference_service.perform_inference_v2(
             agent_id=agent_id,
             variables=agent_inference_payload.variables or {},
@@ -298,7 +313,7 @@ async def agent_inference_v2(
     response_data = AgentInferenceResponse(
         result=result,
         agent_id=str(agent_id),
-        namespace=namespace,
+        namespace=await namespace_name_of(namespace_id),
         execution_time=execution_time,
         variables=agent_inference_payload.variables,
     )
@@ -333,7 +348,7 @@ async def agent_inference_v2(
 async def create_agent(
     request: Request,
     name: str = Path(..., description='The name of the agent to create'),
-    namespace: str = Query('default', description='The namespace for the agent'),
+    namespace: Optional[str] = Query(None, description='The namespace for the agent'),
     agent_crud_service: AgentCrudService = Depends(
         Provide[AgentsContainer.agent_crud_service]
     ),
@@ -347,12 +362,14 @@ async def create_agent(
 
     Args:
         name: The agent name (unique globally)
-        namespace: The namespace (defaults to 'default', created if doesn't exist)
+        namespace: The namespace. Defaults to the one named in the header, else to
+            'default', and is created if it doesn't exist
         request: Request containing raw YAML content as text/plain
 
     Returns:
         JSONResponse: Success or error response with agent details
     """
+    namespace = namespace_for_new(namespace)
     logger.info(f'Creating agent - namespace: {namespace}, name: {name}')
 
     # Extract authentication credentials
@@ -382,7 +399,7 @@ async def create_agent(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Agent created successfully',
-                'data': agent,
+                'data': await with_namespace_name(agent),
             }
         ),
     )
@@ -495,7 +512,7 @@ async def get_agent(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Agent retrieved successfully',
-                'data': agent,
+                'data': await with_namespace_name(agent),
             }
         ),
     )
@@ -595,7 +612,7 @@ async def promote_agent_version(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Agent version promoted successfully',
-                'data': agent,
+                'data': await with_namespace_name(agent),
             }
         ),
     )
@@ -730,7 +747,7 @@ async def update_agent(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Agent updated successfully',
-                'data': agent,
+                'data': await with_namespace_name(agent),
             }
         ),
     )
@@ -772,7 +789,9 @@ async def list_agents(
     """
     logger.info(f'Listing agents - namespace filter: {namespace}')
 
-    agents_list = await agent_crud_service.list_agents(namespace=namespace)
+    agents_list = await with_namespace_names(
+        await agent_crud_service.list_agents(namespace=namespace)
+    )
 
     logger.info(f'Successfully retrieved {len(agents_list)} agents')
     return JSONResponse(

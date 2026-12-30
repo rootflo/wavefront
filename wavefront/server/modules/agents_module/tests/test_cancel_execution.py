@@ -114,9 +114,10 @@ def _record(**overrides):
 
 
 def _cancelled_row(record):
-    row = MagicMock()
+    row = MagicMock(namespace_id='default')
     row.to_dict.return_value = {
         'id': str(record.id),
+        'namespace_id': 'default',
         'entity_type': 'agent',
         'entity_id': str(uuid.uuid4()),
         'celery_task_id': record.celery_task_id,

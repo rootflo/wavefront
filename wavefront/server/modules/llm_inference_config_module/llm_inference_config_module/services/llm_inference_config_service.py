@@ -2,10 +2,13 @@ import json
 from typing import List, Optional
 from uuid import UUID
 
+from authz_module.enforcement import is_usable, sees_everything
+from authz_module.scope import system_scope
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
 from common_module.log.logger import logger
 from common_module.security.secret_cipher import SECRET_MASK, SecretCipher
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.copies import from_cache, to_cache
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from llm_inference_config_module.utils.cache_utils import (
@@ -93,7 +96,10 @@ class LlmInferenceConfigService:
 
         # Invalidate cache in call_processing
         await self.cache_invalidator.invalidate(
-            'llm_inference_config', config.id, 'create'
+            'llm_inference_config',
+            config.id,
+            'create',
+            namespace_id=config.namespace_id,
         )
 
         logger.info(f'Successfully created LLM inference config with id: {config.id}')
@@ -112,17 +118,28 @@ class LlmInferenceConfigService:
         """
 
         async def load() -> Optional[str]:
-            config = await self.llm_inference_config_repository.find_one(
-                id=config_id, is_deleted=False
+            with system_scope('filling a cache that everyone reads'):
+                copies = await self.llm_inference_config_repository.find_copies(
+                    config_id
+                )
+            if not copies:
+                return None
+            return to_cache(
+                copies,
+                lambda c: {**c.to_stored_dict(), 'namespace_id': c.namespace_id},
             )
-            return json.dumps(config.to_stored_dict()) if config else None
 
         cached = await self.cache_manager.read_through(
             get_llm_inference_config_cache_key(config_id),
             load,
             ttl=self.llm_inference_config_cache_time,
         )
-        return json.loads(cached) if cached else None
+        config_dict = from_cache(cached) if cached else None
+        if not config_dict or not is_usable(
+            config_dict.pop('namespace_id'), 'llm_inference_config', config_id
+        ):
+            return None
+        return config_dict
 
     async def get_public_config(self, config_id: UUID) -> Optional[dict]:
         """Get an LLM inference configuration by ID in its public form (no api_key)"""
@@ -160,13 +177,26 @@ class LlmInferenceConfigService:
 
         async def load() -> Optional[str]:
             configs = await self.llm_inference_config_repository.find(is_deleted=False)
-            return json.dumps([config.to_stored_dict() for config in configs])
+            # Nothing rebuilds the model from this list, so it may say whose they are.
+            return json.dumps(
+                [
+                    {
+                        **c.to_stored_dict(),
+                        'namespace_id': c.namespace_id,
+                        'is_original': c.is_original,
+                    }
+                    for c in configs
+                ]
+            )
 
-        cached = await self.cache_manager.read_through(
-            get_llm_inference_configs_list_cache_key(),
-            load,
-            ttl=self.llm_inference_config_cache_time,
-        )
+        if sees_everything():
+            cached = await self.cache_manager.read_through(
+                get_llm_inference_configs_list_cache_key(),
+                load,
+                ttl=self.llm_inference_config_cache_time,
+            )
+        else:
+            cached = await load()
         return [LlmInferenceConfig.public_dict(c) for c in json.loads(cached)]
 
     async def update_config(self, config_id: UUID, **update_data) -> Optional[dict]:
@@ -183,10 +213,11 @@ class LlmInferenceConfigService:
         logger.info(f'Updating LLM inference config: {config_id}')
 
         existing_config = await self.llm_inference_config_repository.find_one(
-            id=config_id, is_deleted=False
+            id=config_id, is_deleted=False, changing=True
         )
         if not existing_config:
             return None
+        namespace_id = existing_config.namespace_id
 
         # The mask means "keep the stored key"
         if update_data.get('api_key') == SECRET_MASK:
@@ -204,13 +235,15 @@ class LlmInferenceConfigService:
         ):
             updated_config = (
                 await self.llm_inference_config_repository.find_one_and_update(
-                    {'id': config_id}, refresh=True, **update_data
+                    {'id': config_id, 'namespace_id': namespace_id},
+                    refresh=True,
+                    **update_data,
                 )
             )
 
         # Invalidate cache in call_processing
         await self.cache_invalidator.invalidate(
-            'llm_inference_config', config_id, 'update'
+            'llm_inference_config', config_id, 'update', namespace_id=namespace_id
         )
 
         logger.info(f'Successfully updated LLM inference config: {config_id}')
@@ -229,23 +262,32 @@ class LlmInferenceConfigService:
         logger.info(f'Deleting LLM inference config: {config_id}')
 
         existing_config = await self.llm_inference_config_repository.find_one(
-            id=config_id, is_deleted=False
+            id=config_id, is_deleted=False, changing=True
         )
         if not existing_config:
             return False
+        namespace_id = existing_config.namespace_id
 
         async with self.cache_manager.invalidating(
             get_llm_inference_config_cache_key(config_id),
             get_llm_inference_configs_list_cache_key(),
         ):
             await self.llm_inference_config_repository.find_one_and_update(
-                {'id': config_id}, is_deleted=True
+                {'id': config_id, 'namespace_id': namespace_id}, is_deleted=True
             )
 
         # Invalidate cache in call_processing
         await self.cache_invalidator.invalidate(
-            'llm_inference_config', config_id, 'delete'
+            'llm_inference_config', config_id, 'delete', namespace_id=namespace_id
         )
 
         logger.info(f'Successfully deleted LLM inference config: {config_id}')
         return True
+
+    async def clear_cache(self, config_id: UUID) -> None:
+        """Forget the cached copy of a config, and the list it is in"""
+        async with self.cache_manager.invalidating(
+            get_llm_inference_config_cache_key(config_id),
+            get_llm_inference_configs_list_cache_key(),
+        ):
+            pass

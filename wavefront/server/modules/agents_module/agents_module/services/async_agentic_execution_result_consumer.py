@@ -1,11 +1,11 @@
 import asyncio
-import json
 import socket
 import time
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
+from agents_module.utils.cache_utils import execution_status_cache_value
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
@@ -211,7 +211,7 @@ class AsyncAgenticExecutionResultConsumer:
                 await asyncio.to_thread(
                     self._cache.add,
                     cache_key,
-                    json.dumps(record.to_dict()),
+                    execution_status_cache_value(record),
                     _STATUS_CACHE_TTL_TERMINAL,
                 )
         else:

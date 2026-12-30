@@ -3,6 +3,8 @@ import re
 from typing import Optional, Dict
 import flo_lib.http as httpx
 import json
+from authz_module.authn.passthrough import PASSTHROUGH_HEADER
+from authz_module.scope import NAMESPACE_HEADER
 from fastapi import Request, HTTPException, status
 from fastapi.responses import StreamingResponse, Response
 from common_module.log.logger import logger
@@ -229,6 +231,10 @@ class InferenceProxyService:
             'authorization',
             'proxy-authenticate',
             'proxy-authorization',
+            # Floware's own; it means nothing to the provider
+            NAMESPACE_HEADER.lower(),
+            # Floware's internal secret
+            PASSTHROUGH_HEADER.lower(),
         }
 
         for key, value in request.headers.items():

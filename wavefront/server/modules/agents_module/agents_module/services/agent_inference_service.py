@@ -1,11 +1,18 @@
 import asyncio
+import copy
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional
 from uuid import UUID
 
 from agents_module.services.agent_crud_service import AgentCrudService
 from agents_module.utils.tool_authorization import authorize_tools
-from authz_module import ResourceRef
+from authz_module import AccessDenied, ResourceRef
+from authz_module.scope import (
+    run_scope,
+    seen_from,
+    without_namespace_header,
+    working_namespace,
+)
 from agents_module.services.agent_stream_events import (
     AgentEventType,
     StreamingTapLLM,
@@ -25,6 +32,8 @@ from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyReposit
 from flo_ai import AgentBuilder, Agent, BaseMessage, FloUtils
 from flo_ai.helpers.generation_params import normalize_generation_params
 from flo_ai.llm import OpenAI, Anthropic, Gemini, OllamaLLM, OpenAIVLLM, AzureOpenAI
+from flo_ai.llm.rate_limits import RATE_LIMIT_OPTIONS, apply_rate_limit_options
+from flo_ai.models.agent import LLMConfigModel
 from flo_ai.tool.base_tool import Tool
 
 try:
@@ -40,6 +49,7 @@ except ImportError:
 
 from flo_cloud.cloud_storage import CloudStorageManager
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
+from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
 from llm_inference_config_module.services.llm_inference_config_service import (
     LlmInferenceConfigService,
@@ -48,6 +58,20 @@ from tools_module.registry.tool_loader import ToolLoader
 from tools_module.utils.api_service_tool_loader import load_api_service_tool
 from api_services_module.core.manager import ApiServicesManager
 import yaml
+
+
+def _seen_from(tool: Tool, namespace_id: str) -> Tool:
+    """A copy of ``tool`` that follows links from its agent's namespace, also next
+    to the tools of agents from other namespaces."""
+    function = tool.function
+
+    async def call(**kwargs):
+        with seen_from(namespace_id):
+            return await function(**kwargs)
+
+    followed = copy.copy(tool)
+    followed.function = call
+    return followed
 
 
 class AgentInferenceService:
@@ -191,6 +215,13 @@ class AgentInferenceService:
                 tool_kinds,
             )
 
+        # Whose links the caller said these are. A tool runs later.
+        followed = working_namespace()
+        if followed:
+            tool_register = {
+                name: _seen_from(tool, followed) for name, tool in tool_register.items()
+            }
+
         agent_builder = AgentBuilder.from_yaml(
             yaml_str=yaml_content,
             tool_registry=tool_register,
@@ -283,7 +314,7 @@ class AgentInferenceService:
                 logger.info(f'Dynamically loaded message processor tool: {tool_name}')
                 return tool
 
-            except BlockingPoolBusyError:
+            except (AccessDenied, BlockingPoolBusyError):
                 raise  # overload: a 503, not a silently missing tool
             except Exception as e:
                 logger.warning(
@@ -291,7 +322,7 @@ class AgentInferenceService:
                 )
                 return None
 
-        except BlockingPoolBusyError:
+        except (AccessDenied, BlockingPoolBusyError):
             raise
         except Exception as e:
             logger.debug(f'Message processor {tool_name} not found: {str(e)}')
@@ -335,7 +366,9 @@ class AgentInferenceService:
         llm_kwargs: Dict[str, Any] = normalize_generation_params(
             {
                 key: value
-                for key, value in (config.parameters or {}).items()
+                for key, value in without_namespace_header(
+                    config.parameters or {}
+                ).items()
                 if key not in self.RESERVED_PARAMETERS
             },
             config.type,
@@ -414,6 +447,27 @@ class AgentInferenceService:
         else:
             raise ValueError(f'Unsupported LLM type: {config.type}')
 
+    def create_router_llm(self, config: LlmInferenceConfig, model: LLMConfigModel):
+        """
+        Create the LLM of a workflow router whose model is a stored config
+
+        Args:
+            config: The stored config that `model.model_id` names
+            model: The router's `model` block. What it sets wins over the config
+
+        Returns:
+            LLM instance
+        """
+        llm = self._create_llm_instance(config)
+        # flo_ai's own options, which providers reject
+        for option in RATE_LIMIT_OPTIONS:
+            llm.kwargs.pop(option, None)
+        apply_rate_limit_options(llm, config.parameters)
+        if model.temperature is not None:
+            llm.temperature = model.temperature
+        llm.apply_generation_params({'max_tokens': model.max_tokens})
+        return llm
+
     async def run_agent_inference(
         self,
         agent: Agent,
@@ -455,6 +509,7 @@ class AgentInferenceService:
         self,
         agent_id: str,
         namespace: str,
+        namespace_id: str,
         variables: Dict[str, Any],
         inputs: List[BaseMessage] | str,
         llm_config: Optional[LlmInferenceConfig] = None,
@@ -468,7 +523,8 @@ class AgentInferenceService:
 
         Args:
             agent_id: The ID of the agent
-            namespace: The namespace of the agent
+            namespace: What the caller calls the agent's namespace
+            namespace_id: Its id
             variables: Variables to pass to the agent
             inputs: Inputs to use for inference
             llm_config: Optional LLM configuration to override agent's default LLM
@@ -484,20 +540,21 @@ class AgentInferenceService:
             agent_id, namespace, version=version
         )
 
-        # Create agent from YAML with optional LLM override and tools
-        agent = await self.create_agent_from_yaml(
-            yaml_content,
-            agent_id,
-            llm_config,
-            access_token,
-            app_key,
-            namespace=namespace,
-        )
+        with run_scope(namespace_id):
+            # Create agent from YAML with optional LLM override and tools
+            agent = await self.create_agent_from_yaml(
+                yaml_content,
+                agent_id,
+                llm_config,
+                access_token,
+                app_key,
+                namespace=namespace_id,
+            )
 
-        # Run inference
-        result, execution_time = await self.run_agent_inference(
-            agent, inputs, variables, agent_id, output_json_enabled
-        )
+            # Run inference
+            result, execution_time = await self.run_agent_inference(
+                agent, inputs, variables, agent_id, output_json_enabled
+            )
 
         return result, execution_time
 
@@ -525,11 +582,21 @@ class AgentInferenceService:
         if model_config.get('provider') != 'rootflo':
             return None
 
+        return await self.get_rootflo_llm_config(model_config)
+
+    async def get_rootflo_llm_config(
+        self, model_config: Dict[str, Any]
+    ) -> LlmInferenceConfig:
+        """
+        The LlmInferenceConfig a `provider: rootflo` model block points at.
+
+        Raises:
+            ValueError: when model_id is missing or not a valid UUID.
+            ResourceNotFound: when there is no such config.
+        """
         model_id = model_config.get('model_id')
         if not model_id:
-            raise ValueError(
-                'rootflo provider requires "model_id" in agent.model block'
-            )
+            raise ValueError('rootflo provider requires "model_id" in the model block')
 
         try:
             config_uuid = UUID(str(model_id))
@@ -546,7 +613,9 @@ class AgentInferenceService:
             config_uuid
         )
         if not llm_config_dict:
-            raise ValueError(f'LLM inference configuration not found: {config_uuid}')
+            raise ResourceNotFound(
+                f'LLM inference configuration not found: {config_uuid}'
+            )
 
         return LlmInferenceConfig(**llm_config_dict)
 
@@ -568,7 +637,7 @@ class AgentInferenceService:
         headers.
 
         Returns:
-            tuple: (agent, namespace, name)
+            tuple: (agent, the namespace's id, name)
 
         Raises:
             ValueError: If agent_crud_service is not initialized, agent not found,
@@ -583,7 +652,7 @@ class AgentInferenceService:
         agent_data = await self.agent_crud_service.get_agent(agent_id, version=version)
 
         # Extract details
-        namespace = agent_data['namespace']
+        namespace = agent_data['namespace_id']
         name = agent_data['name']
         yaml_content = agent_data['yaml_content']
 
@@ -593,9 +662,15 @@ class AgentInferenceService:
 
         # Create agent from YAML with optional LLM override and tools.
         # A None llm_config is resolved from the YAML by create_agent_from_yaml.
-        agent = await self.create_agent_from_yaml(
-            yaml_content, name, llm_config, access_token, app_key, namespace=namespace
-        )
+        with run_scope(namespace):
+            agent = await self.create_agent_from_yaml(
+                yaml_content,
+                name,
+                llm_config,
+                access_token,
+                app_key,
+                namespace=namespace,
+            )
 
         return agent, namespace, name
 
@@ -627,7 +702,7 @@ class AgentInferenceService:
             version: Specific version to run; defaults to the agent's current_version
 
         Returns:
-            tuple: (result, execution_time, namespace)
+            tuple: (result, execution_time, the namespace's id)
 
         Raises:
             ValueError: If agent_crud_service is not initialized, agent not found,
@@ -646,9 +721,10 @@ class AgentInferenceService:
         )
 
         # Run inference
-        result, execution_time = await self.run_agent_inference(
-            agent, inputs, variables, name, output_json_enabled
-        )
+        with run_scope(namespace):
+            result, execution_time = await self.run_agent_inference(
+                agent, inputs, variables, name, output_json_enabled
+            )
 
         return result, execution_time, namespace
 
@@ -659,6 +735,7 @@ class AgentInferenceService:
         variables: Dict[str, Any],
         agent_name: str,
         namespace: str,
+        namespace_id: str,
         agent_id: str,
         output_json_enabled: bool = True,
     ) -> AsyncIterator[Dict[str, Any]]:
@@ -723,7 +800,9 @@ class AgentInferenceService:
         start_time = time.time()
 
         async def run() -> List[BaseMessage]:
-            with guardrails():
+            # Here and not around the loop below: this is a task of its own,
+            # and a scope must not be set in a generator.
+            with run_scope(namespace_id), guardrails():
                 return await agent.run(inputs, variables=variables)
 
         task = asyncio.create_task(run())

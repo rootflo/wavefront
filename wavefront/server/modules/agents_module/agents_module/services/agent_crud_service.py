@@ -6,7 +6,11 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from authz_module import AccessDenied
+from authz_module.enforcement import is_usable, sees_everything
+from authz_module.scope import seen_from, system_scope
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.copies import from_cache, to_cache
 from db_repo_module.models.agent import Agent
 from db_repo_module.models.agent_version import AgentVersion
 from db_repo_module.models.message_processors import MessageProcessors
@@ -14,9 +18,14 @@ from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyReposit
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_cloud.exceptions import CloudStorageFileNotFoundError
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
+from common_module.errors import MovedMeanwhile, ResourceNotFound
 from common_module.log.logger import logger
-from agents_module.services.namespace_service import NamespaceService
+from namespaces_module.services.namespace_service import NamespaceService
 from agents_module.utils.agent_utils import get_agent_yaml_key
+from agents_module.utils.entity_model import AGENT
+from agents_module.utils.entity_references import AGENT_YAML
+from agents_module.utils.reference_checks import check_yaml_references
+from agents_module.utils.save_lock import held_in_place, is_gone
 from agents_module.utils.cache_utils import (
     get_agent_by_id_cache_key,
     get_agent_current_version_cache_key,
@@ -206,7 +215,7 @@ class AgentCrudService:
             raise InvalidDefinitionError(
                 f'Invalid agent YAML configuration: {str(e)}'
             ) from e
-        except BlockingPoolBusyError:
+        except (AccessDenied, BlockingPoolBusyError):
             raise  # retryable overload: the app answers 503, not a validation error
         except Exception as e:
             # Not a validation error: keep the details in the log, out of the response
@@ -282,7 +291,7 @@ class AgentCrudService:
                 logger.info(f'Dynamically loaded message processor tool: {tool_name}')
                 return tool
 
-            except BlockingPoolBusyError:
+            except (AccessDenied, BlockingPoolBusyError):
                 raise  # overload: a 503, not a silently missing tool
             except Exception as e:
                 logger.warning(
@@ -290,7 +299,7 @@ class AgentCrudService:
                 )
                 return None
 
-        except BlockingPoolBusyError:
+        except (AccessDenied, BlockingPoolBusyError):
             raise
         except Exception as e:
             logger.debug(f'Message processor {tool_name} not found: {str(e)}')
@@ -341,17 +350,28 @@ class AgentCrudService:
         # Validate agent name
         validate_agent_workflow_name(name, type='agent')
 
-        # Validate YAML content before proceeding
-        await self._validate_yaml_content(
-            yaml_content, namespace, name, tool_available, access_token, app_key
+        named_id = await self.namespace_service.id_of(namespace)
+        await check_yaml_references(
+            self.agent_repository.session,
+            named_id,
+            'agents',
+            yaml_content,
+            AGENT_YAML,
         )
+
+        # Validate YAML content before proceeding
+        with seen_from(named_id):
+            await self._validate_yaml_content(
+                yaml_content, namespace, name, tool_available, access_token, app_key
+            )
 
         # Get or create namespace first
         namespace_dict = await self.namespace_service.get_or_create_namespace(namespace)
+        namespace_id = namespace_dict['id']
 
         # Check if agent with this name already exists in this namespace
         existing_agent = await self.agent_repository.find_one(
-            name=name, namespace=namespace_dict['name']
+            name=name, namespace_id=namespace_id
         )
         if existing_agent:
             logger.warning(
@@ -367,33 +387,38 @@ class AgentCrudService:
         # by its first read, never written here.
         async with self.cache_manager.invalidating(
             get_agents_list_cache_key(None),
-            get_agents_list_cache_key(namespace),
-            get_agent_current_version_cache_key(namespace, name),
-            get_agent_yaml_cache_key(namespace, name, 1),
+            get_agents_list_cache_key(namespace_id),
+            get_agent_current_version_cache_key(namespace_id, name),
+            get_agent_yaml_cache_key(namespace_id, name, 1),
         ):
             # Create agent identity row, then its first version row. These are two
             # separate, non-atomic calls; if the second one fails, compensate by
             # removing the identity row rather than leaving an orphaned agent with
             # zero versions that would permanently block this (name, namespace) pair.
             agent = await self.agent_repository.create(
-                name=name, namespace=namespace_dict['name'], current_version=1
+                name=name, namespace_id=namespace_id, current_version=1
             )
             try:
                 await self.agent_version_repository.create(
-                    agent_id=agent.id, version=1, is_deleted=False
+                    agent_id=agent.id,
+                    namespace_id=agent.namespace_id,
+                    version=1,
+                    is_deleted=False,
                 )
             except Exception:
                 logger.error(
                     f'Failed to create first version for agent {agent.id} - rolling back identity row'
                 )
-                await self.agent_repository.delete_all(id=agent.id)
+                await self.agent_repository.delete_all(
+                    id=agent.id, namespace_id=agent.namespace_id
+                )
                 raise
 
             # Upload YAML to cloud storage. If this fails, roll back the identity and
             # version rows (the FK cascade removes the version row) so a failed upload
             # doesn't leave an orphaned, YAML-less agent that blocks this (name,
             # namespace) pair.
-            yaml_key = get_agent_yaml_key(namespace, name, 1)
+            yaml_key = get_agent_yaml_key(namespace_id, name, 1)
             yaml_bytes = yaml_content.encode('utf-8')
             try:
                 await run_in_pool(
@@ -410,7 +435,9 @@ class AgentCrudService:
                 logger.error(
                     f'Failed to upload YAML for new agent {agent.id} - rolling back identity and version rows'
                 )
-                await self.agent_repository.delete_all(id=agent.id)
+                await self.agent_repository.delete_all(
+                    id=agent.id, namespace_id=agent.namespace_id
+                )
                 raise
 
         # Build response with YAML content
@@ -440,15 +467,18 @@ class AgentCrudService:
         """
 
         async def load_agent() -> Optional[str]:
-            agent = await self.agent_repository.find_one(id=agent_id)
-            return json.dumps(agent.to_dict()) if agent else None
+            with system_scope('filling a cache that everyone reads'):
+                copies = await self.agent_repository.find_copies(agent_id)
+            return to_cache(copies, Agent.to_dict) if copies else None
 
         cached_agent = await self.cache_manager.read_through(
             get_agent_by_id_cache_key(agent_id), load_agent, ttl=self.cache_ttl
         )
-        if cached_agent is None:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
-        agent_dict = json.loads(cached_agent)
+        agent_dict = from_cache(cached_agent) if cached_agent else None
+        if agent_dict is None:
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
+        if not is_usable(agent_dict['namespace_id'], 'agents', agent_id):
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         resolved_version = (
             version if version is not None else agent_dict['current_version']
@@ -456,16 +486,18 @@ class AgentCrudService:
 
         if version is not None:
             version_row = await self.agent_version_repository.find_one(
-                agent_id=agent_id, version=version
+                agent_id=agent_id,
+                namespace_id=agent_dict['namespace_id'],
+                version=version,
             )
             if not version_row or version_row.is_deleted:
-                raise ValueError(
+                raise ResourceNotFound(
                     f'Agent YAML not found for agent ID: {agent_id}, version: {version}'
                 )
 
         # Fetch YAML from cloud storage (with caching)
         yaml_key = get_agent_yaml_key(
-            agent_dict['namespace'], agent_dict['name'], resolved_version
+            agent_dict['namespace_id'], agent_dict['name'], resolved_version
         )
 
         async def load_yaml() -> str:
@@ -480,14 +512,14 @@ class AgentCrudService:
                 logger.error(
                     f'YAML not found in cloud storage for agent ID: {agent_id}, version: {resolved_version}'
                 )
-                raise ValueError(
+                raise ResourceNotFound(
                     f'Agent YAML not found for agent ID: {agent_id}, version: {resolved_version}'
                 )
             return yaml_bytes.decode('utf-8')
 
         yaml_content = await self.cache_manager.read_through(
             get_agent_yaml_cache_key(
-                agent_dict['namespace'], agent_dict['name'], resolved_version
+                agent_dict['namespace_id'], agent_dict['name'], resolved_version
             ),
             load_yaml,
             ttl=self.cache_ttl,
@@ -503,26 +535,26 @@ class AgentCrudService:
         return agent_dict
 
     async def _resolve_agent_current_version(
-        self, agent_name: str, namespace: str
+        self, agent_name: str, namespace: str, namespace_id: str
     ) -> int:
         """
-        Resolve current_version for an agent by name+namespace, via a short-TTL cache
+        Resolve current_version for an agent by name+namespace_id, via a short-TTL cache
         so name-based lookups (no explicit version) don't hit the DB on every call.
         """
 
         async def load() -> Optional[str]:
             agent = await self.agent_repository.find_one(
-                name=agent_name, namespace=namespace
+                name=agent_name, namespace_id=namespace_id
             )
             return str(agent.current_version) if agent else None
 
         cached_version = await self.cache_manager.read_through(
-            get_agent_current_version_cache_key(namespace, agent_name),
+            get_agent_current_version_cache_key(namespace_id, agent_name),
             load,
             ttl=self.current_version_cache_ttl,
         )
         if cached_version is None:
-            raise ValueError(f'Agent not found: {namespace}/{agent_name}')
+            raise ResourceNotFound(f'Agent not found: {namespace}/{agent_name}')
         return int(cached_version)
 
     async def get_agent_yaml_from_bucket(
@@ -536,7 +568,7 @@ class AgentCrudService:
 
         Args:
             agent_name: The agent name
-            namespace: The namespace name
+            namespace: What the reference calls the namespace
             version: Specific version to fetch; defaults to the agent's current_version
 
         Returns:
@@ -545,26 +577,32 @@ class AgentCrudService:
         Raises:
             ValueError: If agent not found
         """
+        namespace_id = await self.namespace_service.id_of(namespace)
+        if not is_usable(namespace_id, 'agents', f'{namespace}/{agent_name}'):
+            raise ResourceNotFound(f'Agent not found: {namespace}/{agent_name}')
+
         resolved_version = version
         if resolved_version is None:
             resolved_version = await self._resolve_agent_current_version(
-                agent_name, namespace
+                agent_name, namespace, namespace_id
             )
         else:
             agent = await self.agent_repository.find_one(
-                name=agent_name, namespace=namespace
+                name=agent_name, namespace_id=namespace_id
             )
             if not agent:
-                raise ValueError(f'Agent not found: {namespace}/{agent_name}')
+                raise ResourceNotFound(f'Agent not found: {namespace}/{agent_name}')
             version_row = await self.agent_version_repository.find_one(
-                agent_id=agent.id, version=resolved_version
+                agent_id=agent.id,
+                namespace_id=agent.namespace_id,
+                version=resolved_version,
             )
             if not version_row or version_row.is_deleted:
-                raise ValueError(
+                raise ResourceNotFound(
                     f'Agent YAML not found for agent: {namespace}/{agent_name}, version: {resolved_version}'
                 )
 
-        yaml_key = get_agent_yaml_key(namespace, agent_name, resolved_version)
+        yaml_key = get_agent_yaml_key(namespace_id, agent_name, resolved_version)
 
         async def load_yaml() -> str:
             try:
@@ -578,13 +616,13 @@ class AgentCrudService:
                 logger.error(
                     f'YAML not found in cloud storage for agent: {namespace}/{agent_name}, version: {resolved_version}'
                 )
-                raise ValueError(
+                raise ResourceNotFound(
                     f'Agent YAML not found for agent: {namespace}/{agent_name}, version: {resolved_version}'
                 )
             return yaml_bytes.decode('utf-8')
 
         yaml_content = await self.cache_manager.read_through(
-            get_agent_yaml_cache_key(namespace, agent_name, resolved_version),
+            get_agent_yaml_cache_key(namespace_id, agent_name, resolved_version),
             load_yaml,
             ttl=self.cache_ttl,
         )
@@ -629,25 +667,36 @@ class AgentCrudService:
         )
 
         # Fetch agent from DB
-        agent = await self.agent_repository.find_one(id=agent_id)
+        agent = await self.agent_repository.find_one(id=agent_id, changing=True)
         if not agent:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         target_version = version if version is not None else agent.current_version
 
-        # Validate YAML content
-        await self._validate_yaml_content(
+        await check_yaml_references(
+            self.agent_repository.session,
+            agent.namespace_id,
+            'agents',
             yaml_content,
-            agent.namespace,
-            agent.name,
-            tool_available,
-            access_token,
-            app_key,
+            AGENT_YAML,
         )
+
+        # Validate YAML content. What it names is looked up from its own namespace.
+        with seen_from(agent.namespace_id):
+            await self._validate_yaml_content(
+                yaml_content,
+                agent.namespace_id,
+                agent.name,
+                tool_available,
+                access_token,
+                app_key,
+            )
 
         if create_new_version:
             existing_versions = await self.agent_version_repository.find(
-                agent_id=agent.id, limit=100000
+                agent_id=agent.id,
+                namespace_id=agent.namespace_id,
+                limit=100000,
             )
             source_version = next(
                 (v for v in existing_versions if v.version == target_version), None
@@ -658,17 +707,24 @@ class AgentCrudService:
                 )
             write_version = max(v.version for v in existing_versions) + 1
             try:
-                await self.agent_version_repository.create(
-                    agent_id=agent.id, version=write_version, is_deleted=False
+                new_version = await self.agent_version_repository.create(
+                    agent_id=agent.id,
+                    namespace_id=agent.namespace_id,
+                    version=write_version,
+                    is_deleted=False,
                 )
-            except IntegrityError:
+            except IntegrityError as error:
+                if is_gone(error):
+                    raise MovedMeanwhile() from error
                 # Another concurrent create_new_version call already took write_version.
                 raise ValueError(
                     f'Concurrent version creation conflict for agent {agent_id} - please retry'
                 )
         else:
             existing_version = await self.agent_version_repository.find_one(
-                agent_id=agent.id, version=target_version
+                agent_id=agent.id,
+                namespace_id=agent.namespace_id,
+                version=target_version,
             )
             if not existing_version or existing_version.is_deleted:
                 raise ValueError(
@@ -684,13 +740,25 @@ class AgentCrudService:
         # cancelled request. An in-place edit has no new row to remove.
         uploaded = False
         try:
-            async with self.cache_manager.invalidating(
-                get_agent_yaml_cache_key(agent.namespace, agent.name, write_version),
-                get_agents_list_cache_key(None),
-                get_agents_list_cache_key(agent.namespace),
+            async with (
+                self.cache_manager.invalidating(
+                    get_agent_yaml_cache_key(
+                        agent.namespace_id, agent.name, write_version
+                    ),
+                    get_agents_list_cache_key(None),
+                    get_agents_list_cache_key(agent.namespace_id),
+                ),
+                # Last, so that a move waits for the file and nothing else.
+                held_in_place(
+                    self.agent_repository.session,
+                    AGENT,
+                    agent.id,
+                    agent.namespace_id,
+                    yaml_content,
+                ),
             ):
                 yaml_key = get_agent_yaml_key(
-                    agent.namespace, agent.name, write_version
+                    agent.namespace_id, agent.name, write_version
                 )
                 await run_in_pool(
                     Pool.STORAGE,
@@ -707,9 +775,10 @@ class AgentCrudService:
                 logger.error(
                     f'Failed to write YAML for new version {write_version} of agent {agent_id} - rolling back the new version row'
                 )
-                await self.agent_version_repository.delete_all(
-                    agent_id=agent.id, version=write_version
-                )
+                # The caller may no longer see it: it may just have been moved.
+                with system_scope('undoing a version without a file'):
+                    # By its own id: a move takes it to another namespace.
+                    await self.agent_version_repository.delete_all(id=new_version.id)
             raise
 
         # Build response
@@ -738,31 +807,42 @@ class AgentCrudService:
         logger.info(f'Deleting agent - ID: {agent_id}')
 
         # Fetch agent from DB
-        agent = await self.agent_repository.find_one(id=agent_id)
+        agent = await self.agent_repository.find_one(id=agent_id, changing=True)
         if not agent:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         # Fetch every version so we can clean up storage/caches for each of them
         # before the identity row (and, via FK cascade, the version rows) are deleted.
         versions = await self.agent_version_repository.find(
-            agent_id=agent.id, limit=100000
+            agent_id=agent.id,
+            namespace_id=agent.namespace_id,
+            limit=100000,
         )
 
         cache_keys = [
             get_agent_by_id_cache_key(agent_id),
-            get_agent_current_version_cache_key(agent.namespace, agent.name),
+            get_agent_current_version_cache_key(agent.namespace_id, agent.name),
             get_agents_list_cache_key(None),
-            get_agents_list_cache_key(agent.namespace),
+            get_agents_list_cache_key(agent.namespace_id),
         ] + [
-            get_agent_yaml_cache_key(agent.namespace, agent.name, v.version)
+            get_agent_yaml_cache_key(agent.namespace_id, agent.name, v.version)
             for v in versions
         ]
         async with self.cache_manager.invalidating(*cache_keys):
             # Delete from DB (cascades to agent_versions)
-            await self.agent_repository.delete_all(id=agent_id)
+            await self.agent_repository.delete_all(
+                id=agent.id, namespace_id=agent.namespace_id
+            )
+            # A move takes the versions along, a delete removes them. The id alone
+            # would find another namespace's copy.
+            with system_scope('see whether it was moved instead of deleted'):
+                if versions and await self.agent_version_repository.find_one(
+                    id=versions[0].id
+                ):
+                    raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
             async def _delete_version_yaml(version: int) -> None:
-                yaml_key = get_agent_yaml_key(agent.namespace, agent.name, version)
+                yaml_key = get_agent_yaml_key(agent.namespace_id, agent.name, version)
                 try:
                     await asyncio.to_thread(
                         self.cloud_storage_manager.delete_file,
@@ -789,20 +869,26 @@ class AgentCrudService:
             List[dict]: List of agents (without YAML content)
         """
 
+        namespace_id = (
+            await self.namespace_service.id_of(namespace) if namespace else None
+        )
+
         async def load() -> str:
-            if namespace:
-                agents = await self.agent_repository.find(namespace=namespace)
+            if namespace_id:
+                agents = await self.agent_repository.find(namespace_id=namespace_id)
             else:
                 agents = await self.agent_repository.find()
             return json.dumps([agent.to_dict() for agent in agents])
 
-        agents_list = json.loads(
-            await self.cache_manager.read_through(
-                get_agents_list_cache_key(namespace),
+        if sees_everything():
+            cached_list = await self.cache_manager.read_through(
+                get_agents_list_cache_key(namespace_id),
                 load,
                 ttl=1800,  # 30 min
             )
-        )
+        else:
+            cached_list = await load()
+        agents_list = json.loads(cached_list)
 
         logger.info(
             f'Successfully retrieved {len(agents_list)} agents - namespace: {namespace}'
@@ -825,12 +911,14 @@ class AgentCrudService:
         """
         logger.info(f'Promoting agent {agent_id} to version {version}')
 
-        agent = await self.agent_repository.find_one(id=agent_id)
+        agent = await self.agent_repository.find_one(id=agent_id, changing=True)
         if not agent:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         target_version = await self.agent_version_repository.find_one(
-            agent_id=agent.id, version=version
+            agent_id=agent.id,
+            namespace_id=agent.namespace_id,
+            version=version,
         )
         if not target_version or target_version.is_deleted:
             raise ValueError(
@@ -841,13 +929,19 @@ class AgentCrudService:
         # an acknowledged promotion must be visible to them.
         async with self.cache_manager.invalidating(
             get_agent_by_id_cache_key(agent_id),
-            get_agent_current_version_cache_key(agent.namespace, agent.name),
+            get_agent_current_version_cache_key(agent.namespace_id, agent.name),
             get_agents_list_cache_key(None),
-            get_agents_list_cache_key(agent.namespace),
+            get_agents_list_cache_key(agent.namespace_id),
         ):
             updated_agent = await self.agent_repository.find_one_and_update(
-                {'id': agent_id}, current_version=version, refresh=True
+                {'id': agent.id, 'namespace_id': agent.namespace_id},
+                current_version=version,
+                refresh=True,
             )
+
+        # Moved since it was loaded.
+        if not updated_agent:
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         logger.info(f'Successfully promoted agent {agent_id} to version {version}')
         return updated_agent.to_dict()
@@ -867,10 +961,12 @@ class AgentCrudService:
         """
         agent = await self.agent_repository.find_one(id=agent_id)
         if not agent:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         versions = await self.agent_version_repository.find(
-            agent_id=agent.id, limit=100000
+            agent_id=agent.id,
+            namespace_id=agent.namespace_id,
+            limit=100000,
         )
 
         version_dicts = []
@@ -903,9 +999,9 @@ class AgentCrudService:
         """
         logger.info(f'Deleting agent {agent_id} version {version}')
 
-        agent = await self.agent_repository.find_one(id=agent_id)
+        agent = await self.agent_repository.find_one(id=agent_id, changing=True)
         if not agent:
-            raise ValueError(f'Agent not found with ID: {agent_id}')
+            raise ResourceNotFound(f'Agent not found with ID: {agent_id}')
 
         if version == agent.current_version:
             raise ValueError(
@@ -914,18 +1010,25 @@ class AgentCrudService:
             )
 
         target_version = await self.agent_version_repository.find_one(
-            agent_id=agent.id, version=version
+            agent_id=agent.id,
+            namespace_id=agent.namespace_id,
+            version=version,
         )
         if not target_version or target_version.is_deleted:
-            raise ValueError(
+            raise ResourceNotFound(
                 f'Agent {agent_id} has no live version {version} to delete'
             )
 
         async with self.cache_manager.invalidating(
-            get_agent_yaml_cache_key(agent.namespace, agent.name, version)
+            get_agent_yaml_cache_key(agent.namespace_id, agent.name, version)
         ):
             await self.agent_version_repository.find_one_and_update(
-                {'agent_id': agent.id, 'version': version}, is_deleted=True
+                {
+                    'agent_id': agent.id,
+                    'namespace_id': agent.namespace_id,
+                    'version': version,
+                },
+                is_deleted=True,
             )
 
         logger.info(f'Successfully deleted agent {agent_id} version {version}')
