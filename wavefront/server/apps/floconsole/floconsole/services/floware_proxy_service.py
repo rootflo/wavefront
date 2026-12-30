@@ -3,7 +3,6 @@ from uuid import UUID
 # from floconsole.constants.app import AppDeploymentType
 from floconsole.constants.auth import RootfloHeaders
 import flo_lib.http as httpx
-from authz_module.scope import ALL_NAMESPACES, NAMESPACE_HEADER
 from fastapi import Request
 from common_module.response_formatter import ResponseFormatter
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -122,15 +121,8 @@ class FlowareProxyService:
         headers = {
             key: value
             for key, value in request.headers.items()
-            if key.lower()
-            not in ['authorization', 'host', 'content-length', NAMESPACE_HEADER.lower()]
+            if key.lower() not in ['authorization', 'host', 'content-length']
         }
-
-        # Access to an app is access to all of its namespaces. The one that was
-        # picked in the browser can only narrow that.
-        headers[NAMESPACE_HEADER] = (
-            request.headers.get(NAMESPACE_HEADER) or ALL_NAMESPACES
-        )
 
         headers['Content-Type'] = request.headers.get(
             'Content-Type', 'application/json'

@@ -25,8 +25,6 @@ from common_module.security.secret_cipher import UnavailableSecretCipher
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.database.connection import DatabaseConfig, DatabaseClient
 from db_repo_module.db_repo_container import DatabaseModuleContainer
-from db_repo_module.models.async_agentic_execution import AsyncAgenticExecution
-from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
 from guardrails_module.bootstrap import start_presidio_regex_timeout
 from guardrails_module.container import GuardrailsContainer
@@ -47,7 +45,6 @@ class WorkerServices:
     cache: CacheManager
     execution_bucket: str
     llm_config_client: FlowareLlmConfigClient
-    executions: SQLAlchemyRepository[AsyncAgenticExecution]
     # None when [guardrails] enabled is false
     guardrails_engine: Optional[Any] = None
 
@@ -222,7 +219,6 @@ def get_services() -> WorkerServices:
                 cache=container.db.cache_manager(),
                 execution_bucket=bucket_name,
                 llm_config_client=container.llm_config_client(),
-                executions=container.db.async_agentic_execution_repository(),
                 guardrails_engine=_guardrails_engine(container.guardrails()),
             )
         except Exception:

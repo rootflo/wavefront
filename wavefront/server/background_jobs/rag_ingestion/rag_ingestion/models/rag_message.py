@@ -13,5 +13,3 @@ class RagEventMessage(BaseEventMessage):
     doc_id: Optional[str] = None
     parse_type: Optional[str] = None
     file_type: Optional[str] = None
-    # Whose knowledge base kb_id is. None from a server before this.
-    namespace_id: Optional[str] = None

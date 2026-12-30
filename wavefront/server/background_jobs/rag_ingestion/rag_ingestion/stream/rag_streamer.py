@@ -25,7 +25,6 @@ class RagStreamListener(StreamListener):
             doc_id=doc_id,
             parse_type=parse_type,
             file_type=file_type,
-            namespace_id=message.body.get('namespace_id'),
             body=message.body,
         )
 

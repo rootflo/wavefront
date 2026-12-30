@@ -25,7 +25,6 @@ class EmbeddingsToStore:
     doc_id: str
     kb_id: str
     file_type: DocumentType
-    namespace_id: str | None = None
 
 
 class KBRagStorage:
@@ -59,12 +58,7 @@ class KBRagStorage:
         Returns:
             dict: Headers to include in HTTP requests
         """
-        headers = {
-            'Content-Type': 'application/json',
-            # One upload can mix knowledge bases from several namespaces;
-            # each document in it names its knowledge base's.
-            RootfloHeaders.NAMESPACE: '*',
-        }
+        headers = {'Content-Type': 'application/json'}
 
         # Add passthrough header for non-production environments
         if self.app_env != 'production' and self.passthrough_secret:
@@ -369,8 +363,6 @@ class KBRagStorage:
                 'chunk_text': [chunk.chunk_text for chunk in data],
                 'chunk_index': [chunk.chunk_index for chunk in data],
             }
-            if embedding_obj.namespace_id:
-                payload['namespace_id'] = embedding_obj.namespace_id
             if embedding_obj.file_type == DocumentType.IMAGE:
                 # CLIP (embedding_vector) is sent only when every chunk has
                 # one; without CLIP, floware stores the DINO vector alone.

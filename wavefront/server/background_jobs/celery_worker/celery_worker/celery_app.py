@@ -9,16 +9,10 @@ from celery_worker.settings import (
     CELERY_BROKER_URL,
     CELERY_QUEUE_NAME,
     CELERY_RESULT_BACKEND,
-    NAMESPACE_ENFORCEMENT,
 )
-from namespaces_module.enforcement import start_enforcement
 
 # Connect worker_process_init / shutdown handlers (telemetry + event loop).
 import celery_worker.signals  # noqa: F401
-
-# Here, not in a worker signal: Celery only logs what a signal raises, and a
-# mistyped setting must stop the worker.
-start_enforcement(NAMESPACE_ENFORCEMENT)
 
 app = Celery('async_executor')
 app.conf.update(

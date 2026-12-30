@@ -105,7 +105,6 @@ def make_message(file_type: str, doc_id: str = 'doc-1'):
         bucket_key='key',
         doc_id=doc_id,
         kb_id='kb-1',
-        namespace_id=None,
         file_type=file_type,
     )
 

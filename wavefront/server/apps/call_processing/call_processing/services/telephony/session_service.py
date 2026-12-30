@@ -54,8 +54,6 @@ class _StreamParams:
     customer_number: str
     agent_number: str
     call_direction: Optional[str] = None
-    # Which copy of the agent; absent from calls placed by older servers
-    namespace_id: Optional[str] = None
 
 
 def _stream_params(transport_type: str, call_data: Dict[str, Any]) -> _StreamParams:
@@ -69,7 +67,6 @@ def _stream_params(transport_type: str, call_data: Dict[str, Any]) -> _StreamPar
             agent_number=body_data.get('agent_number', ''),
             # Set by our TwiML; calls started before it existed fall back to outbound
             call_direction=direction if direction in ('inbound', 'outbound') else None,
-            namespace_id=body_data.get('namespace_id'),
         )
 
     if transport_type == 'exotel':
@@ -77,13 +74,12 @@ def _stream_params(transport_type: str, call_data: Dict[str, Any]) -> _StreamPar
         logger.info(f'Exotel custom_parameters: {custom_parameters}')
         # custom_parameters comes as {'{"voice_agent_id": "..."}': ''}
         # The key is a JSON string from json.dumps() in exotel_service
-        voice_agent_id = namespace_id = None
+        voice_agent_id = None
         for key in custom_parameters:
             try:
                 parsed = json.loads(html.unescape(key))
                 if isinstance(parsed, dict) and 'voice_agent_id' in parsed:
                     voice_agent_id = parsed['voice_agent_id']
-                    namespace_id = parsed.get('namespace_id')
                     break
             except (json.JSONDecodeError, TypeError):
                 continue
@@ -91,7 +87,6 @@ def _stream_params(transport_type: str, call_data: Dict[str, Any]) -> _StreamPar
             voice_agent_id=voice_agent_id,
             customer_number=call_data.get('from', ''),
             agent_number=call_data.get('to', ''),
-            namespace_id=namespace_id,
         )
 
     # smartflo
@@ -109,7 +104,6 @@ def _stream_params(transport_type: str, call_data: Dict[str, Any]) -> _StreamPar
         customer_number=customer_number,
         agent_number=agent_number,
         call_direction=call_direction,
-        namespace_id=params.get('namespace_id'),
     )
 
 
@@ -178,9 +172,7 @@ class TelephonySessionService:
                 customer_number = ''
 
             logger.info(f'Voice agent ID: {params.voice_agent_id}')
-            configs = await self._load_configs(
-                websocket, params.voice_agent_id, params.namespace_id
-            )
+            configs = await self._load_configs(websocket, params.voice_agent_id)
             if configs is None:
                 return
 
@@ -262,9 +254,7 @@ class TelephonySessionService:
             logger.info(
                 f'Agent found for Exotel inbound {masked_to}: {voice_agent_id} ({agent["name"]})'
             )
-            configs = await self._load_configs(
-                websocket, voice_agent_id, agent.get('namespace_id')
-            )
+            configs = await self._load_configs(websocket, voice_agent_id)
             if configs is None:
                 return
 
@@ -286,10 +276,7 @@ class TelephonySessionService:
     # ------------------------------------------------------------------ helpers
 
     async def _load_configs(
-        self,
-        websocket: WebSocket,
-        voice_agent_id: str,
-        namespace_id: Optional[str] = None,
+        self, websocket: WebSocket, voice_agent_id: str
     ) -> Optional[Dict[str, Any]]:
         """All of the agent's configs (cache with API fallback), or None if closed."""
         try:
@@ -300,9 +287,7 @@ class TelephonySessionService:
                 code=_POLICY_VIOLATION, reason='Invalid voice_agent_id format'
             )
             return None
-        configs = await self.voice_agent_cache_service.get_all_agent_configs(
-            agent_uuid, namespace_id=namespace_id
-        )
+        configs = await self.voice_agent_cache_service.get_all_agent_configs(agent_uuid)
         logger.info('Successfully fetched all configs from cache')
         return configs
 

@@ -54,7 +54,6 @@ _CREDENTIAL_HEADERS = {
 # Only these header-derived keys are accepted as Smartflo custom parameters
 _ALLOWED_CUSTOM_PARAM_KEYS = {
     'voice_agent_id',
-    'namespace_id',
     'customer_number',
     'agent_number',
 }

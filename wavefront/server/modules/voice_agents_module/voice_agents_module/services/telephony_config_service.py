@@ -2,13 +2,10 @@ import json
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from authz_module.enforcement import is_usable, sees_everything
-from authz_module.scope import system_scope
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
 from common_module.log.logger import logger
 from common_module.security.secret_cipher import SECRET_MASK, SecretCipher
 from db_repo_module.cache.cache_manager import CacheManager
-from db_repo_module.copies import from_cache, to_cache
 from db_repo_module.models.telephony_config import TelephonyConfig
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from voice_agents_module.models.telephony_schemas import WebhookConfig, SipConfig
@@ -99,9 +96,7 @@ class TelephonyConfigService:
         stored_dict = config.to_stored_dict()
         cache_key = get_telephony_config_cache_key(config.id)
         self.cache_manager.add(
-            cache_key,
-            to_cache([config], lambda _: stored_dict),
-            expiry=self.telephony_config_cache_time,
+            cache_key, json.dumps(stored_dict), expiry=self.telephony_config_cache_time
         )
 
         # Invalidate list cache
@@ -109,9 +104,7 @@ class TelephonyConfigService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'telephony_config', config.id, 'create', namespace_id=config.namespace_id
-        )
+        await self.cache_invalidator.invalidate('telephony_config', config.id, 'create')
 
         logger.info(f'Successfully created telephony config with id: {config.id}')
         return _public_dict(stored_dict)
@@ -159,32 +152,28 @@ class TelephonyConfigService:
         cache_key = get_telephony_config_cache_key(config_id)
 
         # Try cache first
-        entry = self.cache_manager.get_str(cache_key)
-        if entry:
+        cached_config_str = self.cache_manager.get_str(cache_key)
+        if cached_config_str:
             logger.info(f'Cache hit for telephony config: {config_id}')
-        else:
-            # Cache miss - fetch from DB
-            logger.info(f'Cache miss - fetching telephony config from DB: {config_id}')
-            with system_scope('filling a cache that everyone reads'):
-                copies = await self.telephony_config_repository.find_copies(config_id)
-            if not copies:
-                return None
-            entry = to_cache(copies, TelephonyConfig.to_stored_dict)
-            self.cache_manager.add(
-                cache_key, entry, expiry=self.telephony_config_cache_time
-            )
+            return json.loads(cached_config_str)
 
-        config_dict = from_cache(entry)
-        return self._if_usable(config_dict, config_id) if config_dict else None
-
-    @staticmethod
-    def _if_usable(config_dict: dict, config_id: UUID) -> Optional[dict]:
-        namespace = config_dict.get('namespace_id')
-        return (
-            config_dict
-            if is_usable(namespace, 'telephony_configs', config_id)
-            else None
+        # Cache miss - fetch from DB
+        logger.info(f'Cache miss - fetching telephony config from DB: {config_id}')
+        config = await self.telephony_config_repository.find_one(
+            id=config_id, is_deleted=False
         )
+
+        if config:
+            # Convert to dict and cache
+            config_dict = config.to_stored_dict()
+            self.cache_manager.add(
+                cache_key,
+                json.dumps(config_dict),
+                expiry=self.telephony_config_cache_time,
+            )
+            return config_dict
+
+        return None
 
     async def list_configs(self) -> List[dict]:
         """
@@ -196,10 +185,7 @@ class TelephonyConfigService:
         list_cache_key = get_telephony_configs_list_cache_key()
 
         # Try cache first
-        use_cache = sees_everything()
-        cached_list_str = (
-            self.cache_manager.get_str(list_cache_key) if use_cache else None
-        )
+        cached_list_str = self.cache_manager.get_str(list_cache_key)
         if cached_list_str:
             logger.info('Cache hit for telephony configs list')
             return [_public_dict(c) for c in json.loads(cached_list_str)]
@@ -210,12 +196,11 @@ class TelephonyConfigService:
 
         # Cache the stored form, return the public form
         configs_dicts = [config.to_stored_dict() for config in configs]
-        if use_cache:
-            self.cache_manager.add(
-                list_cache_key,
-                json.dumps(configs_dicts),
-                expiry=self.telephony_config_cache_time,
-            )
+        self.cache_manager.add(
+            list_cache_key,
+            json.dumps(configs_dicts),
+            expiry=self.telephony_config_cache_time,
+        )
 
         return [_public_dict(c) for c in configs_dicts]
 
@@ -241,11 +226,10 @@ class TelephonyConfigService:
         logger.info(f'Updating telephony config: {config_id}')
 
         existing_config = await self.telephony_config_repository.find_one(
-            id=config_id, is_deleted=False, changing=True
+            id=config_id, is_deleted=False
         )
         if not existing_config:
             return None
-        namespace_id = existing_config.namespace_id
 
         # Validate connection type requirements after merge
         final_connection_type = update_data.get(
@@ -276,18 +260,18 @@ class TelephonyConfigService:
             raise ValueError('credentials are required when changing the provider')
 
         updated_config = await self.telephony_config_repository.find_one_and_update(
-            {'id': config_id, 'namespace_id': namespace_id},
-            refresh=True,
-            **update_data,
+            {'id': config_id}, refresh=True, **update_data
         )
 
         # Invalidate caches
-        await self.clear_cache(config_id)
+        cache_key = get_telephony_config_cache_key(config_id)
+        self.cache_manager.remove(cache_key)
+
+        list_cache_key = get_telephony_configs_list_cache_key()
+        self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'telephony_config', config_id, 'update', namespace_id=namespace_id
-        )
+        await self.cache_invalidator.invalidate('telephony_config', config_id, 'update')
 
         logger.info(f'Successfully updated telephony config: {config_id}')
         return _public_dict(updated_config.to_stored_dict())
@@ -305,23 +289,24 @@ class TelephonyConfigService:
         logger.info(f'Deleting telephony config: {config_id}')
 
         existing_config = await self.telephony_config_repository.find_one(
-            id=config_id, is_deleted=False, changing=True
+            id=config_id, is_deleted=False
         )
         if not existing_config:
             return False
-        namespace_id = existing_config.namespace_id
 
         await self.telephony_config_repository.find_one_and_update(
-            {'id': config_id, 'namespace_id': namespace_id}, is_deleted=True
+            {'id': config_id}, is_deleted=True
         )
 
         # Invalidate caches
-        await self.clear_cache(config_id)
+        cache_key = get_telephony_config_cache_key(config_id)
+        self.cache_manager.remove(cache_key)
+
+        list_cache_key = get_telephony_configs_list_cache_key()
+        self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'telephony_config', config_id, 'delete', namespace_id=namespace_id
-        )
+        await self.cache_invalidator.invalidate('telephony_config', config_id, 'delete')
 
         logger.info(f'Successfully deleted telephony config: {config_id}')
         return True
@@ -352,8 +337,3 @@ class TelephonyConfigService:
         if masked:
             raise ValueError(f'Credential values are masked: {", ".join(masked)}')
         return json.dumps(await self.secret_cipher.aprotect_fields(credentials, fields))
-
-    async def clear_cache(self, config_id: UUID) -> None:
-        """Forget the cached copy of a config, and the list it is in"""
-        self.cache_manager.remove(get_telephony_config_cache_key(config_id))
-        self.cache_manager.remove(get_telephony_configs_list_cache_key())

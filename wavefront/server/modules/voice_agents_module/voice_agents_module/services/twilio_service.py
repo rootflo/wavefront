@@ -1,6 +1,3 @@
-from typing import Optional
-from urllib.parse import quote
-
 from twilio.rest import Client as TwilioClient
 from common_module.log.logger import logger
 
@@ -21,7 +18,6 @@ class TwilioService:
         voice_agent_id: str,
         account_sid: str,
         auth_token: str,
-        namespace_id: Optional[str] = None,
     ) -> dict:
         """
         Initiates an outbound call using Twilio
@@ -32,7 +28,6 @@ class TwilioService:
             voice_agent_id: ID of the voice agent
             account_sid: Twilio account SID
             auth_token: Twilio auth token
-            namespace_id: Whose copy of the agent it is
 
         Returns:
             dict: Call details including call_sid and status
@@ -43,8 +38,6 @@ class TwilioService:
 
             # Build TwiML URL that Twilio will call
             twiml_url = f'{self.call_processing_base_url}/webhooks/twiml?voice_agent_id={voice_agent_id}'
-            if namespace_id:
-                twiml_url += f'&namespace_id={quote(namespace_id, safe="")}'
 
             logger.info(
                 f'Initiating call from {from_number} to {to_number} for agent {voice_agent_id}'

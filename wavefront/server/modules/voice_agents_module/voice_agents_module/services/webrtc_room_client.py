@@ -80,7 +80,6 @@ class WebRTCRoomClient:
         allowed_agent_ids: Optional[List[UUID]] = None,
         room_context_handles_language: bool = False,
         carry_history_on_swap: bool = True,
-        namespace_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create a room. Returns room_id, voice_agent_id, join_token, signaling_url.
 
@@ -92,7 +91,6 @@ class WebRTCRoomClient:
         keeps native language switching, and older call_processing instances
         never see the field). ``carry_history_on_swap`` is likewise only sent when
         false (the default carries the conversation over to the new agent).
-        ``namespace_id`` says which copy of the agent the room is for.
 
         With ``signaling_via_floware`` the returned ``signaling_url`` is the
         floware-relative proxy path (and ``signaling_via_floware`` is true), so
@@ -105,8 +103,6 @@ class WebRTCRoomClient:
             headers['X-Passthrough'] = self.passthrough_secret
 
         body: Dict[str, Any] = {'voice_agent_id': str(voice_agent_id)}
-        if namespace_id:
-            body['namespace_id'] = namespace_id
         if allowed_agent_ids is not None:
             body['allowed_agent_ids'] = [str(a) for a in allowed_agent_ids]
         if room_context_handles_language:

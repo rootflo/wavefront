@@ -40,8 +40,6 @@ AFFINITY_COOKIE = 'wf_webrtc_affinity'
 
 class CreateRoomRequest(BaseModel):
     voice_agent_id: UUID
-    # Which copy of the agent; its copies share the id
-    namespace_id: Optional[str] = None
     # Agents the browser may hot-swap to mid-session. Decided by floware (the
     # browser only ever holds the join token); the initial agent is always allowed.
     allowed_agent_ids: Optional[List[UUID]] = None
@@ -133,7 +131,6 @@ async def create_room(
         allowed_agent_ids=[str(a) for a in body.allowed_agent_ids or []],
         room_context_handles_language=body.room_context_handles_language,
         carry_history_on_swap=body.carry_history_on_swap,
-        namespace_id=body.namespace_id,
     )
     return {
         'room_id': room.room_id,

@@ -31,14 +31,12 @@ class IndexStatusPublisher:
         kb_id: Optional[str],
         status: IndexStatus,
         error: Optional[str] = None,
-        namespace_id: Optional[str] = None,
     ) -> bool:
         """Append one status event. Returns False (and logs) if it could not be
         sent; callers decide whether that matters."""
         fields = {
             'doc_id': str(doc_id),
             'kb_id': str(kb_id or ''),
-            'namespace_id': namespace_id or '',
             'status': status.value,
             # Worker-side time; floware applies an event only if it is newer
             # than the last one it applied for the document.

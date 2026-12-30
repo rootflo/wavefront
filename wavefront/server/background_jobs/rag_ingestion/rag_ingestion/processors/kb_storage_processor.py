@@ -25,7 +25,6 @@ class KbStorageInsights:
     doc_content: Optional[DocContent]
     kb_id: str
     file_type: Optional[DocumentType]
-    namespace_id: Optional[str] = None
 
 
 class KbStorageProcessor(MessageProcessor):
@@ -74,9 +73,7 @@ class KbStorageProcessor(MessageProcessor):
 
     def __embed_single_insight(
         self, kb_insight: ProcessingResult[KbStorageInsights]
-    ) -> Tuple[
-        List[KnowledgeBaseEmbeddingObject], str, str, DocumentType, Optional[str]
-    ]:
+    ) -> Tuple[List[KnowledgeBaseEmbeddingObject], str, str, DocumentType]:
         document_type = kb_insight.insights.doc_content.document_type
         if document_type in (DocumentType.PDF, DocumentType.TEXT):
             docs = self.kb_rag_storage.process_document(
@@ -89,7 +86,6 @@ class KbStorageProcessor(MessageProcessor):
             kb_insight.insights.doc_id,
             kb_insight.insights.kb_id,
             document_type,
-            kb_insight.insights.namespace_id,
         )
 
     def __mark_embedding_failed(
@@ -166,14 +162,13 @@ class KbStorageProcessor(MessageProcessor):
                         doc_id=kb_insight.insights.doc_id,
                         kb_id=kb_insight.insights.kb_id,
                         file_type=DocumentType.IMAGE,
-                        namespace_id=kb_insight.insights.namespace_id,
                     )
                 )
 
             for future in as_completed(futures):
                 kb_insight = futures[future]
                 try:
-                    docs, doc_id, kb_id, document_type, namespace_id = future.result()
+                    docs, doc_id, kb_id, document_type = future.result()
                 except Exception as err:
                     self.__mark_embedding_failed(kb_insight, err, failed_doc_ids)
                     continue
@@ -192,7 +187,6 @@ class KbStorageProcessor(MessageProcessor):
                         doc_id=doc_id,
                         kb_id=kb_id,
                         file_type=document_type,
-                        namespace_id=namespace_id,
                     )
                 )
 
@@ -254,12 +248,7 @@ class KbStorageProcessor(MessageProcessor):
         logger.info(f'Processing message: {message.id}')
         logger.info(f'Processing file: {message.bucket_name}/{message.bucket_key}')
         # Best effort: indexing goes ahead even if floware can't be told.
-        self.__publish_status(
-            message.doc_id,
-            message.kb_id,
-            IndexStatus.IN_PROGRESS,
-            namespace_id=message.namespace_id,
-        )
+        self.__publish_status(message.doc_id, message.kb_id, IndexStatus.IN_PROGRESS)
 
         # An exception escaping process() makes the stream listener abandon every
         # message it received alongside this one, so fail only this message.
@@ -287,7 +276,6 @@ class KbStorageProcessor(MessageProcessor):
                 doc_content=doc_content,
                 kb_id=message.kb_id,
                 file_type=doc_content.document_type,
-                namespace_id=message.namespace_id,
             ),
         )
 
@@ -304,7 +292,6 @@ class KbStorageProcessor(MessageProcessor):
                 doc_content=None,
                 kb_id=message.kb_id,
                 file_type=None,
-                namespace_id=message.namespace_id,
             ),
         )
 
@@ -331,7 +318,6 @@ class KbStorageProcessor(MessageProcessor):
                     kb_insight.insights.doc_id,
                     kb_insight.insights.kb_id,
                     IndexStatus.COMPLETE,
-                    namespace_id=kb_insight.insights.namespace_id,
                 )
         return True
 
@@ -351,7 +337,6 @@ class KbStorageProcessor(MessageProcessor):
                 insight.kb_id,
                 IndexStatus.FAILED,
                 error=kb_insight.error or 'Indexing failed',
-                namespace_id=insight.namespace_id,
             )
             recorded = recorded and published
         return recorded
@@ -362,11 +347,7 @@ class KbStorageProcessor(MessageProcessor):
         kb_id: Optional[str],
         status: IndexStatus,
         error: Optional[str] = None,
-        namespace_id: Optional[str] = None,
     ) -> bool:
         if self.index_status_publisher is None:
             return True
-        named = {'namespace_id': namespace_id} if namespace_id else {}
-        return self.index_status_publisher.publish(
-            doc_id, kb_id, status, error=error, **named
-        )
+        return self.index_status_publisher.publish(doc_id, kb_id, status, error=error)

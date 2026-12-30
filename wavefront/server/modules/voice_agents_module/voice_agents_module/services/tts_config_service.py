@@ -2,13 +2,10 @@ import json
 from typing import List, Optional
 from uuid import UUID
 
-from authz_module.enforcement import is_usable, sees_everything
-from authz_module.scope import system_scope
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
 from common_module.log.logger import logger
 from common_module.security.secret_cipher import SECRET_MASK, SecretCipher
 from db_repo_module.cache.cache_manager import CacheManager
-from db_repo_module.copies import from_cache, to_cache
 from db_repo_module.models.tts_config import TtsConfig
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from voice_agents_module.utils.cache_utils import (
@@ -79,9 +76,7 @@ class TtsConfigService:
         stored_dict = config.to_stored_dict()
         cache_key = get_tts_config_cache_key(config.id)
         self.cache_manager.add(
-            cache_key,
-            to_cache([config], lambda _: stored_dict),
-            expiry=self.tts_config_cache_time,
+            cache_key, json.dumps(stored_dict), expiry=self.tts_config_cache_time
         )
 
         # Invalidate list cache
@@ -89,9 +84,7 @@ class TtsConfigService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'tts_config', config.id, 'create', namespace_id=config.namespace_id
-        )
+        await self.cache_invalidator.invalidate('tts_config', config.id, 'create')
 
         logger.info(f'Successfully created TTS config with id: {config.id}')
         return TtsConfig.public_dict(stored_dict)
@@ -136,26 +129,26 @@ class TtsConfigService:
         cache_key = get_tts_config_cache_key(config_id)
 
         # Try cache first
-        entry = self.cache_manager.get_str(cache_key)
-        if entry:
+        cached_config_str = self.cache_manager.get_str(cache_key)
+        if cached_config_str:
             logger.info(f'Cache hit for TTS config: {config_id}')
-        else:
-            # Cache miss - fetch from DB
-            logger.info(f'Cache miss - fetching TTS config from DB: {config_id}')
-            with system_scope('filling a cache that everyone reads'):
-                copies = await self.tts_config_repository.find_copies(config_id)
-            if not copies:
-                return None
-            entry = to_cache(copies, TtsConfig.to_stored_dict)
-            self.cache_manager.add(cache_key, entry, expiry=self.tts_config_cache_time)
+            return json.loads(cached_config_str)
 
-        config_dict = from_cache(entry)
-        return self._if_usable(config_dict, config_id) if config_dict else None
+        # Cache miss - fetch from DB
+        logger.info(f'Cache miss - fetching TTS config from DB: {config_id}')
+        config = await self.tts_config_repository.find_one(
+            id=config_id, is_deleted=False
+        )
 
-    @staticmethod
-    def _if_usable(config_dict: dict, config_id: UUID) -> Optional[dict]:
-        namespace = config_dict.get('namespace_id')
-        return config_dict if is_usable(namespace, 'tts_configs', config_id) else None
+        if config:
+            # Convert to dict and cache
+            config_dict = config.to_stored_dict()
+            self.cache_manager.add(
+                cache_key, json.dumps(config_dict), expiry=self.tts_config_cache_time
+            )
+            return config_dict
+
+        return None
 
     async def list_configs(self) -> List[dict]:
         """
@@ -167,10 +160,7 @@ class TtsConfigService:
         list_cache_key = get_tts_configs_list_cache_key()
 
         # Try cache first
-        use_cache = sees_everything()
-        cached_list_str = (
-            self.cache_manager.get_str(list_cache_key) if use_cache else None
-        )
+        cached_list_str = self.cache_manager.get_str(list_cache_key)
         if cached_list_str:
             logger.info('Cache hit for TTS configs list')
             return [TtsConfig.public_dict(c) for c in json.loads(cached_list_str)]
@@ -181,12 +171,9 @@ class TtsConfigService:
 
         # Cache the stored form, return the public form
         configs_dicts = [config.to_stored_dict() for config in configs]
-        if use_cache:
-            self.cache_manager.add(
-                list_cache_key,
-                json.dumps(configs_dicts),
-                expiry=self.tts_config_cache_time,
-            )
+        self.cache_manager.add(
+            list_cache_key, json.dumps(configs_dicts), expiry=self.tts_config_cache_time
+        )
 
         return [TtsConfig.public_dict(c) for c in configs_dicts]
 
@@ -204,11 +191,10 @@ class TtsConfigService:
         logger.info(f'Updating TTS config: {config_id}')
 
         existing_config = await self.tts_config_repository.find_one(
-            id=config_id, is_deleted=False, changing=True
+            id=config_id, is_deleted=False
         )
         if not existing_config:
             return None
-        namespace_id = existing_config.namespace_id
 
         # The mask means "keep the stored key"
         if update_data.get('api_key') == SECRET_MASK:
@@ -219,18 +205,18 @@ class TtsConfigService:
             )
 
         updated_config = await self.tts_config_repository.find_one_and_update(
-            {'id': config_id, 'namespace_id': namespace_id},
-            refresh=True,
-            **update_data,
+            {'id': config_id}, refresh=True, **update_data
         )
 
         # Invalidate caches
-        await self.clear_cache(config_id)
+        cache_key = get_tts_config_cache_key(config_id)
+        self.cache_manager.remove(cache_key)
+
+        list_cache_key = get_tts_configs_list_cache_key()
+        self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'tts_config', config_id, 'update', namespace_id=namespace_id
-        )
+        await self.cache_invalidator.invalidate('tts_config', config_id, 'update')
 
         logger.info(f'Successfully updated TTS config: {config_id}')
         return updated_config.to_dict()
@@ -248,28 +234,24 @@ class TtsConfigService:
         logger.info(f'Deleting TTS config: {config_id}')
 
         existing_config = await self.tts_config_repository.find_one(
-            id=config_id, is_deleted=False, changing=True
+            id=config_id, is_deleted=False
         )
         if not existing_config:
             return False
-        namespace_id = existing_config.namespace_id
 
         await self.tts_config_repository.find_one_and_update(
-            {'id': config_id, 'namespace_id': namespace_id}, is_deleted=True
+            {'id': config_id}, is_deleted=True
         )
 
         # Invalidate caches
-        await self.clear_cache(config_id)
+        cache_key = get_tts_config_cache_key(config_id)
+        self.cache_manager.remove(cache_key)
+
+        list_cache_key = get_tts_configs_list_cache_key()
+        self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate(
-            'tts_config', config_id, 'delete', namespace_id=namespace_id
-        )
+        await self.cache_invalidator.invalidate('tts_config', config_id, 'delete')
 
         logger.info(f'Successfully deleted TTS config: {config_id}')
         return True
-
-    async def clear_cache(self, config_id: UUID) -> None:
-        """Forget the cached copy of a config, and the list it is in"""
-        self.cache_manager.remove(get_tts_config_cache_key(config_id))
-        self.cache_manager.remove(get_tts_configs_list_cache_key())

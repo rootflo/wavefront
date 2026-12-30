@@ -7,10 +7,6 @@ from fastapi.responses import JSONResponse
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
-from db_repo_module.namespace_names import (
-    with_namespace_name,
-    with_namespace_names,
-)
 from authz_module.authn import require_secret_access
 from voice_agents_module.models.stt_schemas import (
     CreateSttConfigPayload,
@@ -103,7 +99,7 @@ async def list_stt_configs(
     Returns:
         JSONResponse: List of configurations (api_key excluded)
     """
-    configs_data = await with_namespace_names(await stt_config_service.list_configs())
+    configs_data = await stt_config_service.list_configs()
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -165,9 +161,7 @@ async def get_stt_config(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse(
-            await with_namespace_name(config_dict)
-        ),
+        content=response_formatter.buildSuccessResponse(config_dict),
     )
 
 

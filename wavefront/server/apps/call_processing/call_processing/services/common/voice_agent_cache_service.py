@@ -8,9 +8,7 @@ from uuid import UUID
 
 from call_processing.cache.cache_manager import CacheManager
 from call_processing.cache.cache_utils import (
-    get_inbound_number_cache_key,
     get_voice_agent_cache_key,
-    get_welcome_message_url_cache_key,
     get_llm_config_cache_key,
     get_tts_config_cache_key,
     get_stt_config_cache_key,
@@ -20,9 +18,6 @@ from call_processing.cache.cache_utils import (
 from call_processing.log.logger import logger
 from call_processing.services.common.floware_http_client import FlowareHttpClient
 from call_processing.services.common.secret_memo import SecretMemo
-from call_processing.services.common.tools.namespace_header import (
-    with_floware_namespace,
-)
 from fastapi import HTTPException
 
 CONFIG_CACHE_KEY_FUNCS = {
@@ -80,7 +75,7 @@ class VoiceAgentCacheService:
         self._secret_memo = SecretMemo(max_entries=4096, ttl_seconds=self.cache_ttl)
 
     async def _fetch_missing_configs_from_api(
-        self, missing_configs: List[Tuple[str, UUID]], namespace: Optional[str]
+        self, missing_configs: List[Tuple[str, UUID]]
     ) -> Dict[str, Any]:
         """
         Fetch missing configs from floware API in parallel
@@ -88,7 +83,6 @@ class VoiceAgentCacheService:
         Args:
             missing_configs: List of (config_type, config_id) tuples
                             For 'tools', config_id is the agent_id
-            namespace: The voice agent's; None for one cached without it
 
         Returns:
             Dict mapping config_type to fetched config data
@@ -107,15 +101,11 @@ class VoiceAgentCacheService:
         for config_type, config_id in missing_configs:
             if config_type == 'tools':
                 # Tools are fetched by agent_id
-                tasks.append(
-                    self.floware_http_client.get_agent_tools(config_id, namespace)
-                )
+                tasks.append(self.floware_http_client.get_agent_tools(config_id))
             else:
                 # Other configs are fetched by config_id
                 tasks.append(
-                    self.floware_http_client.fetch_config(
-                        config_type, config_id, namespace
-                    )
+                    self.floware_http_client.fetch_config(config_type, config_id)
                 )
 
         try:
@@ -156,18 +146,10 @@ class VoiceAgentCacheService:
             raise
 
     async def cache_config(
-        self,
-        config_type: str,
-        config_id: UUID,
-        fetched: Any,
-        namespace_id: Optional[str] = None,
+        self, config_type: str, config_id: UUID, fetched: Any
     ) -> Tuple[bool, Any]:
         """Cache a config fetched from floware: the public part goes to Redis,
         the secrets to the process-local memo under its `updated_at`.
-
-        `namespace_id` is who asked: for an agent the namespace it was asked for
-        in, for the rest the agent's. Several can have the id, so both caches
-        keep them apart.
 
         Returns whether the Redis write succeeded, and the config for the caller
         with its secrets merged in (copies, so the memo can't be mutated).
@@ -177,19 +159,14 @@ class VoiceAgentCacheService:
         if config_type in SECRET_KEYS:
             public, secrets = _split_secrets(config_type, fetched)
             self._secret_memo.put(
-                (config_type, str(config_id), namespace_id or ''),
-                public.get('updated_at'),
-                secrets,
+                (config_type, str(config_id)), public.get('updated_at'), secrets
             )
             usable = {**public, **copy.deepcopy(secrets)}
         else:
             public = usable = fetched
 
-        success = await self.cache_manager.aset_json_field(
-            cache_key_func(config_id),
-            namespace_id or '',
-            public,
-            expiry=self.cache_ttl,
+        success = await self.cache_manager.aset_json(
+            cache_key_func(config_id), public, expiry=self.cache_ttl
         )
         if config_type == 'tools':
             logger.info(
@@ -200,14 +177,10 @@ class VoiceAgentCacheService:
         return success, usable
 
     def _memo_secrets(
-        self,
-        config_type: str,
-        config_id: Any,
-        namespace_id: Optional[str],
-        public: Dict[str, Any],
+        self, config_type: str, config_id: Any, public: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
         """Memoised secrets for a cached config, if they match its `updated_at`"""
-        entry = self._secret_memo.get((config_type, str(config_id), namespace_id or ''))
+        entry = self._secret_memo.get((config_type, str(config_id)))
         if entry is None:
             return None
         updated_at, secrets = entry
@@ -216,11 +189,7 @@ class VoiceAgentCacheService:
         return secrets
 
     async def get_all_agent_configs(
-        self,
-        agent_id: UUID,
-        *,
-        require_telephony: bool = True,
-        namespace_id: Optional[str] = None,
+        self, agent_id: UUID, *, require_telephony: bool = True
     ) -> Dict[str, Any]:
         """
         Fetch voice agent and all related configs from cache, with API fallback
@@ -240,8 +209,6 @@ class VoiceAgentCacheService:
             agent_id: Voice agent UUID
             require_telephony: When False (browser / WebRTC), telephony config is
                 optional and is not fetched or required.
-            namespace_id: Which copy of the agent, when the caller knows. The
-                rest is taken as seen from the agent's own namespace.
 
         Returns:
             {
@@ -259,8 +226,7 @@ class VoiceAgentCacheService:
         """
         # Fetch voice agent from cache
         agent_key = get_voice_agent_cache_key(agent_id)
-        asked = namespace_id or ''
-        agent = await self.cache_manager.aget_json_field(agent_key, asked)
+        agent = await self.cache_manager.aget_json(agent_key)
 
         # If agent not in cache, fetch from API
         if not agent:
@@ -274,17 +240,15 @@ class VoiceAgentCacheService:
                 )
 
             try:
-                agent = await self.floware_http_client.fetch_voice_agent(
-                    agent_id, namespace_id
-                )
+                agent = await self.floware_http_client.fetch_voice_agent(agent_id)
                 if not agent:
                     raise HTTPException(
                         status_code=404,
                         detail=f'Voice agent {agent_id} not found in floware API',
                     )
                 # Cache the fetched agent
-                await self.cache_manager.aset_json_field(
-                    agent_key, asked, agent, expiry=self.cache_ttl
+                await self.cache_manager.aset_json(
+                    agent_key, agent, expiry=self.cache_ttl
                 )
                 logger.info(f'Cached voice agent {agent_id} from API')
             except Exception as e:
@@ -292,8 +256,6 @@ class VoiceAgentCacheService:
                 raise HTTPException(
                     status_code=404, detail=f'Voice agent {agent_id} not found'
                 )
-
-        namespace = agent.get('namespace_id')
 
         # Extract config IDs from agent
         llm_config_id = agent.get('llm_config_id')
@@ -324,9 +286,8 @@ class VoiceAgentCacheService:
         }
         cache_keys['tools'] = get_tools_config_cache_key(agent_id)
 
-        field = namespace or ''
         cached = await asyncio.gather(
-            *(self.cache_manager.aget_json_field(k, field) for k in cache_keys.values())
+            *(self.cache_manager.aget_json(k) for k in cache_keys.values())
         )
         by_type = dict(zip(cache_keys.keys(), cached))
         tools = by_type.pop('tools')
@@ -341,7 +302,7 @@ class VoiceAgentCacheService:
                 continue
             # Secrets found in Redis (from older entries) are never used
             public, _ = _split_secrets(config_type, data)
-            secrets = self._memo_secrets(config_type, config_id, namespace, public)
+            secrets = self._memo_secrets(config_type, config_id, public)
             if secrets is None:
                 missing_configs.append((config_type, config_id))
                 continue
@@ -358,13 +319,13 @@ class VoiceAgentCacheService:
 
             # Fetch missing configs in parallel
             fetched_configs = await self._fetch_missing_configs_from_api(
-                missing_configs, namespace
+                missing_configs
             )
 
             # Update local variables with fetched configs and cache them
             for config_type, config_id in missing_configs:
                 _, usable = await self.cache_config(
-                    config_type, config_id, fetched_configs[config_type], namespace
+                    config_type, config_id, fetched_configs[config_type]
                 )
                 if config_type == 'tools':
                     tools = usable
@@ -401,11 +362,6 @@ class VoiceAgentCacheService:
         # Default tools to empty list if not fetched
         if tools is None:
             tools = []
-        # After the cache, so cached tools stay as floware sent them
-        if tools and self.floware_http_client:
-            tools = with_floware_namespace(
-                tools, namespace, self.floware_http_client.base_url
-            )
 
         logger.info(f'Successfully fetched all configs for voice agent {agent_id}')
 
@@ -419,11 +375,7 @@ class VoiceAgentCacheService:
         }
 
     async def prefetch_agent_configs(
-        self,
-        agent_ids: List[str],
-        *,
-        require_telephony: bool = False,
-        namespace_id: Optional[str] = None,
+        self, agent_ids: List[str], *, require_telephony: bool = False
     ) -> Dict[str, Dict[str, Any]]:
         """Warm Redis/API configs for allowlisted swap targets (best-effort)."""
         warmed: Dict[str, Dict[str, Any]] = {}
@@ -445,9 +397,7 @@ class VoiceAgentCacheService:
         results = await asyncio.gather(
             *[
                 self.get_all_agent_configs(
-                    UUID(aid),
-                    require_telephony=require_telephony,
-                    namespace_id=namespace_id,
+                    UUID(aid), require_telephony=require_telephony
                 )
                 for aid in unique
             ],
@@ -467,9 +417,9 @@ class VoiceAgentCacheService:
         Get voice agent by inbound phone number (with caching).
 
         Strategy:
-        1. Try cache first, which holds the agent's id and namespace
+        1. Try cache first using inbound_number:{phone_number} key
         2. If cache miss, fetch from floware API
-        3. Cache the mapping with 24-hour TTL
+        3. Cache the agent ID mapping with 24-hour TTL
         4. Return full agent dict
 
         Args:
@@ -478,46 +428,38 @@ class VoiceAgentCacheService:
         Returns:
             Voice agent dict or None if not found
         """
-        cache_key = get_inbound_number_cache_key(phone_number)
+        cache_key = f'inbound_number:{phone_number}'
 
         # Try cache first
-        cached_owner = await self.cache_manager.aget_str(cache_key)
-        if cached_owner:
-            owner = json.loads(cached_owner)
-            cached_agent_id = owner['agent_id']
-            namespace_id = owner['namespace_id']
+        cached_agent_id = await self.cache_manager.aget_str(cache_key)
+        if cached_agent_id:
             logger.info(
                 f'Cache hit for inbound number: {phone_number} -> agent {cached_agent_id}'
             )
 
             # Fetch agent from cache or API
             agent_key = get_voice_agent_cache_key(UUID(cached_agent_id))
-            agent = await self.cache_manager.aget_json_field(
-                agent_key, namespace_id or ''
-            )
+            agent = await self.cache_manager.aget_json(agent_key)
 
-            if not agent and self.floware_http_client:
-                # Agent not in cache, fetch from API
-                try:
-                    agent = await self.floware_http_client.fetch_voice_agent(
-                        UUID(cached_agent_id), namespace_id
-                    )
-                    if agent:
-                        # Cache the agent
-                        await self.cache_manager.aset_json_field(
-                            agent_key,
-                            namespace_id or '',
-                            agent,
-                            expiry=self.cache_ttl,
-                        )
-                except Exception as e:
-                    logger.error(
-                        f'Failed to fetch agent {cached_agent_id} from API: {e}'
-                    )
-
-            # Another copy of the agent does not have the number
-            if agent and agent.get('namespace_id') == namespace_id:
+            if agent:
                 return agent
+            else:
+                # Agent not in cache, fetch from API
+                if self.floware_http_client:
+                    try:
+                        agent = await self.floware_http_client.fetch_voice_agent(
+                            UUID(cached_agent_id)
+                        )
+                        if agent:
+                            # Cache the agent
+                            await self.cache_manager.aset_json(
+                                agent_key, agent, expiry=self.cache_ttl
+                            )
+                            return agent
+                    except Exception as e:
+                        logger.error(
+                            f'Failed to fetch agent {cached_agent_id} from API: {e}'
+                        )
 
         # Cache miss - fetch from floware API
         logger.info(f'Cache miss - fetching agent by inbound number: {phone_number}')
@@ -533,21 +475,18 @@ class VoiceAgentCacheService:
 
             if agent:
                 agent_id = agent.get('id')
-                namespace_id = agent.get('namespace_id')
-                # Cache the inbound number -> agent mapping
+                # Cache the inbound number -> agent ID mapping
                 await asyncio.to_thread(
                     self.cache_manager.add,
                     cache_key,
-                    json.dumps(
-                        {'agent_id': str(agent_id), 'namespace_id': namespace_id}
-                    ),
+                    str(agent_id),
                     expiry=self.cache_ttl,
                 )
 
                 # Cache the agent itself
                 agent_key = get_voice_agent_cache_key(UUID(agent_id))
-                await self.cache_manager.aset_json_field(
-                    agent_key, namespace_id or '', agent, expiry=self.cache_ttl
+                await self.cache_manager.aset_json(
+                    agent_key, agent, expiry=self.cache_ttl
                 )
 
                 logger.info(f'Cached inbound number {phone_number} -> agent {agent_id}')
@@ -563,25 +502,22 @@ class VoiceAgentCacheService:
             )
             return None
 
-    async def get_welcome_message_audio_url(
-        self, agent_id: str, namespace_id: Optional[str] = None
-    ) -> str:
+    async def get_welcome_message_audio_url(self, agent_id: str) -> str:
         """
         Get welcome message audio URL for an agent (with caching).
 
         Strategy:
-        1. Try cache first, under the agent's id and namespace
+        1. Try cache first using voice_agent_welcome_url:{agent_id} key
         2. If cache miss, fetch from floware API
         3. Cache the URL with ~2 hour TTL (same as floware)
 
         Args:
             agent_id: Voice agent UUID (string)
-            namespace_id: Which copy of the agent, when the caller knows
 
         Returns:
             Presigned URL for welcome message audio or empty string if not available
         """
-        cache_key = get_welcome_message_url_cache_key(agent_id, namespace_id)
+        cache_key = f'voice_agent_welcome_url:{agent_id}'
 
         # Try cache first
         cached_url = self.cache_manager.get_str(cache_key)
@@ -597,9 +533,7 @@ class VoiceAgentCacheService:
             return ''
 
         try:
-            url = await self.floware_http_client.get_welcome_message_audio_url(
-                agent_id, namespace_id
-            )
+            url = await self.floware_http_client.get_welcome_message_audio_url(agent_id)
 
             if url:
                 # Cache URL with ~2 hour TTL (7100 seconds - matches floware)
