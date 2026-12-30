@@ -7,7 +7,7 @@ from uuid import UUID
 
 from authz_module.enforcement import (
     check_references,
-    checking,
+    enforcing,
     is_usable,
     namespace_of_new_row,
     sees_everything,
@@ -871,7 +871,7 @@ class VoiceAgentService:
         """
         # Each copy of an agent has a file of its own, so ask which one is meant.
         agent = await self.get_agent(agent_id)
-        if not agent and checking():
+        if not agent and enforcing():
             raise ResourceNotFound(f'Voice agent not found with id: {agent_id}')
         # With none, as before: the original's file.
         row = SimpleNamespace(

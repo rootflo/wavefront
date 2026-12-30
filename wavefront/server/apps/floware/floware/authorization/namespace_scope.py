@@ -11,6 +11,7 @@ from authz_module.enforcement import (
     checking,
     enforcing,
     is_platform_service,
+    not_named,
     refuse,
     serving_route,
 )
@@ -25,7 +26,7 @@ from authz_module.scope import (
     without_header,
 )
 from common_module.log.logger import logger
-from db_repo_module.namespace_names import namespace_exists, namespace_id_of
+from db_repo_module.namespace_names import find_namespace
 from namespaces_module.access import may_use, may_use_all, never_ask
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -81,23 +82,20 @@ async def find_scope(
     if hasattr(conn.state, 'namespace_scope'):
         return conn.state.namespace_scope
     header, in_address = conn.headers.get(NAMESPACE_HEADER), None
+    # There is always a `default`.
+    conn.state.namespace_exists = True
     if principal.is_anonymous:
         pass
     elif header:
         if header != ALL_NAMESPACES:
-            header = await namespace_id_of(header)
+            header, conn.state.namespace_exists = await find_namespace(header)
     elif checking():
         if _for_whole_deployment(conn):
             header = ALL_NAMESPACES
         elif in_address := conn.path_params.get('namespace'):
-            in_address = await namespace_id_of(in_address)
+            in_address, conn.state.namespace_exists = await find_namespace(in_address)
     conn.state.namespace_scope = request_scope(principal, header, in_address)
     return conn.state.namespace_scope
-
-
-async def _exists(namespace: str | None) -> bool:
-    # There is always a `default`.
-    return namespace in (None, DEFAULT_NAMESPACE) or await namespace_exists(namespace)
 
 
 def warn_without_platform_services(
@@ -152,6 +150,11 @@ class NamespaceScopeMiddleware:
         """Asked for every request, so that a change counts from the next one."""
         with use_scope(requested):
             if is_platform_service(principal, self.platform_services):
+                # An API service or a voice tool with floware's address also gets
+                # here as one of us, but can't send the header. Nothing in `report`:
+                # there our own calls leave it out if nobody named a namespace.
+                if enforcing() and not conn.headers.get(NAMESPACE_HEADER):
+                    refuse(not_named(), 'namespaces')
                 never_ask(conn)
             elif requested.namespace is None:
                 if not await may_use_all(conn, principal):
@@ -169,7 +172,7 @@ class NamespaceScopeMiddleware:
                     requested.namespace,
                 )
             # After the question, or the answer says which ones exist.
-            if not await _exists(requested.namespace):
+            if not conn.state.namespace_exists:
                 refuse(
                     NamespaceDenied(
                         f"Namespace '{requested.namespace}' does not exist.", 404

@@ -318,6 +318,12 @@ async def check(world, route, case, database, caller_type=Caller):
             shown = set(shows(response.text)) - set(case.may_show)
             assert not shown, f'Shows {shown}: {response.text[:1000]}'
         return
+    if caller_type is HeaderlessCaller and case.by_service:
+        # Our own services have to name one.
+        refused = await caller.call(A, with_things_of(A, ()))
+        assert refused.status_code == 400, refused.text[:1000]
+        assert not shows(refused.text, A), refused.text[:1000]
+        return
     await check_refused(caller)
     if caller.method == 'DELETE':
         # Zebra's own call last: it takes away what apple may not see.

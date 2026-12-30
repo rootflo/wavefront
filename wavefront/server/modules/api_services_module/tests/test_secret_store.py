@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import flo_lib.http as flo_http
 import pytest
 import yaml
 from authz_module import Legacy, user_principal
@@ -18,6 +19,7 @@ from api_services_module.core.manager import ApiServicesManager
 from api_services_module.core.proxy import ApiProxy
 from api_services_module.models.pipeline import PipelineContext
 from api_services_module.pipeline.builder import PipelineBuilder
+from api_services_module.pipeline.stages import RequestSenderStage
 from api_services_module.secrets import secret_controller
 from api_services_module.secrets.secret_controller import (
     CreateSecretPayload,
@@ -333,7 +335,7 @@ async def test_registry_reverse_index_follows_reload_and_removal():
     assert registry.services_referencing('OTHER_TOKEN') == []
 
 
-async def test_registry_reload_picks_up_a_rotated_value():
+async def test_registry_reload_picks_up_a_rotated_value(monkeypatch):
     store, _ = _store(enabled=True)
     created = await store.create('ACME_TOKEN', 'old', None)
     manager = FakeApiServicesManager({'acme': _service_yaml()})
@@ -345,8 +347,11 @@ async def test_registry_reload_picks_up_a_rotated_value():
     await proxy.reload_service('acme')
 
     assert registry.get_service('acme').auth.token == 'new'
-    handler = proxy.auth_manager.get_auth_handler('acme')
-    assert handler.auth_config.token == 'new'
+    send = AsyncMock(return_value=flo_http.Response(200, json={}))
+    monkeypatch.setattr(RequestSenderStage, '_send_with_retry', send)
+    api = registry.get_service('acme').apis[0]
+    await proxy.process_request('acme', api.id, api.version)
+    assert send.await_args.args[0]['headers']['Authorization'] == 'Bearer new'
 
 
 # ---- validation on create / update -------------------------------------------------
