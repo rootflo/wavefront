@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -98,17 +98,6 @@ def leads_to(namespace: Any, row: Any) -> ColumnElement[bool]:
         return own
     model = type(row)
     return or_(own, namespace.not_in(select(model.namespace_id).filter_by(id=row.id)))
-
-
-def leads_to_target(namespace: Any, target: Any) -> ColumnElement[bool]:
-    """The same for a join, where ``target`` is the model that is joined."""
-    other = target.__table__.alias()
-    has_its_own = (
-        select(other.c.id)
-        .where(other.c.id == target.id, other.c.namespace == namespace)
-        .exists()
-    )
-    return or_(namespace == target.namespace_id, and_(target.is_original, ~has_its_own))
 
 
 def to_cache(copies: Iterable[Any], as_dict: Callable[[Any], dict]) -> str:

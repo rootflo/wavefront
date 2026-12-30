@@ -8,6 +8,7 @@ from authz_module.enforcement import (
     checking,
     enforcing,
     is_usable,
+    looked_up_from,
     namespace_of_new_row,
 )
 from authz_module.scope import narrowed_to, system_scope, use_scope
@@ -96,12 +97,18 @@ class ApiProxy:
         """
         if not getattr(self.service_registry, 'api_service_manager', None):
             return None
+        # Only a copy the caller may see. Loading the others would not help, and
+        # would drop their pipelines on every call.
+        _, only = looked_up_from()
         try:
-            await self.service_registry.load_service_from_db(service_id)
+            await self.service_registry.load_service_from_db(service_id, only)
         except ServiceNotFoundError:
             return None
-        finally:
+        except BaseException:
+            # Also if cancelled: other copies may have been replaced.
             self._refresh_auth_and_pipelines(service_id)
+            raise
+        self._refresh_auth_and_pipelines(service_id)
         service_definition = self.service_registry.get_service(service_id)
         if service_definition:
             logger.info(f'Loaded API service {service_id} on first use')

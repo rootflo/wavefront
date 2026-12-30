@@ -14,6 +14,7 @@ import httpx
 import pytest
 import yaml
 from api_services_module.config.registry import ServiceRegistry
+from api_services_module.core import router as router_module
 from api_services_module.core.manager import ApiServicesManager
 from api_services_module.core.proxy import ApiProxy
 from api_services_module.core.router import ProxyRouter
@@ -35,6 +36,7 @@ from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyReposit
 from fastapi import FastAPI
 from fastapi import HTTPException
 from flo_testing import add_async_cache_methods
+from starlette.routing import compile_path
 
 A, B = narrowed_to('ns-a'), narrowed_to('ns-b')
 TOKEN_ID = uuid.uuid4()
@@ -217,7 +219,6 @@ async def test_each_namespace_is_served_by_its_own_copy(both, backend):
     # Without a namespace it is the original.
     assert await call(proxy, None, 'fetch-user', backend) == of_b
     with use_scope(A):
-        assert proxy.auth_manager.get_auth_handler('crm').auth_config.token == 'a-value'
         assert proxy.get_service_info('crm')['namespace_id'] == 'ns-a'
         listed = proxy.get_all_services_info()['services']
     assert {info['namespace_id'] for info in listed} == {'ns-a', 'ns-b'}
@@ -238,6 +239,56 @@ async def test_the_apis_are_those_of_the_callers_copy(both, backend):
     missing = await post(http, A, '/nothing')
     assert hidden.status_code == missing.status_code == 404
     assert hidden.json() == missing.json()
+
+
+async def test_a_path_is_compiled_once(both, backend, monkeypatch):
+    _, proxy = both
+    _, http = client(proxy)
+    compiled = []
+
+    def counted(pattern):
+        compiled.append(pattern)
+        return compile_path(pattern)
+
+    monkeypatch.setattr(router_module, 'compile_path', counted)
+    router_module._path_regex.cache_clear()
+
+    for _ in range(3):
+        assert (await post(http, B, '/reports')).status_code == 200
+
+    assert len(compiled) == len(set(compiled)) > 0
+
+
+async def test_asking_for_another_namespaces_service_disturbs_nothing(
+    deployment, backend
+):
+    await deployment.add_service('ns-b', True, OF_B)
+    proxy = deployment.pod()
+    await proxy.service_registry.load_from_db()
+    enforcement.configure('enforce')
+    await call(proxy, B, 'fetch-user', backend)
+    kept = proxy.pipeline_cache.get_pipeline('crm', 'fetch-user', 'v1', 'ns-b')
+    assert kept is not None
+
+    with use_scope(A), pytest.raises(HTTPException) as hidden:
+        await proxy.process_request('crm', 'fetch-user', path_params={'id': '1'})
+
+    assert hidden.value.status_code == 404
+    again = proxy.pipeline_cache.get_pipeline('crm', 'fetch-user', 'v1', 'ns-b')
+    assert again is kept
+
+
+async def test_a_copy_this_pod_has_not_heard_of_is_found(deployment, backend):
+    await deployment.add_service('ns-b', True, OF_B)
+    proxy = deployment.pod()
+    await proxy.service_registry.load_from_db()
+    await deployment.add_service('ns-a', False, OF_A)
+    enforcement.configure('enforce')
+
+    assert await call(proxy, A, 'get-user', backend) == (
+        'https://a.test/a/users/1',
+        'Bearer a-value',
+    )
 
 
 async def test_updating_the_copy_leaves_the_original(both, backend):

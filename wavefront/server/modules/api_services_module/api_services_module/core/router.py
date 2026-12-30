@@ -4,7 +4,8 @@ from authz_module import AccessDenied, Legacy, ResourceRef, from_path, requires
 from fastapi import Depends
 from fastapi import APIRouter, Request, HTTPException, Response
 import json
-from typing import Any, Dict, List, Optional
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Pattern
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field
@@ -36,6 +37,12 @@ class ExecuteApiRequest(BaseModel):
     path_params: Dict[str, Any] = Field(default_factory=dict)
     query_params: Dict[str, Any] = Field(default_factory=dict)
     headers: Dict[str, str] = Field(default_factory=dict)
+
+
+@lru_cache(maxsize=1024)
+def _path_regex(pattern: str) -> Pattern[str]:
+    """Kept, because every call through an API service needs a few."""
+    return compile_path(pattern)[0]
 
 
 def _encode_path_params(path_params: Dict[str, Any]) -> Dict[str, str]:
@@ -390,7 +397,7 @@ class ProxyRouter:
         for config in self._sort_routes_by_specificity(
             self._route_configurations(service)
         ):
-            if compile_path(config['pattern'])[0].match(request_path[start:]):
+            if _path_regex(config['pattern']).match(request_path[start:]):
                 return config
         return None
 
