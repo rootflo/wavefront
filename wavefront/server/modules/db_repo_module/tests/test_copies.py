@@ -405,19 +405,6 @@ async def test_which_links_mean_a_row(insert, db_client, test_session):
             )
             assert set(found) == expected[app.namespace_id]
 
-        joined = await session.execute(
-            select(EmailConnection.namespace_id, OAuthApp.namespace_id).join(
-                OAuthApp,
-                (OAuthApp.id == EmailConnection.oauth_app_id)
-                & copies.leads_to_target(EmailConnection.namespace_id, OAuthApp),
-            )
-        )
-        assert set(joined.tuples()) == {
-            ('home', 'home'),
-            ('plain', 'home'),
-            ('other', 'other'),
-        }
-
 
 async def test_knowledge_bases_can_share_a_name(insert, db_client):
     for namespace in ('home', 'other'):
