@@ -286,6 +286,19 @@ async def test_each_copy_has_a_welcome_message_file_of_its_own(services, ids):
     assert url == f'signed:namespaces/ns-a/{path}'
 
 
+async def test_the_welcome_message_of_an_agent_that_is_not_there(services):
+    missing = uuid.uuid4()
+    for mode in ('off', 'report'):
+        enforcement.configure(mode)
+        with use_scope(A):
+            url = await services.voice.get_welcome_message_audio_url(missing)
+        assert url == f'signed:voice_agents/{missing}.mp3'
+
+    enforcement.configure('enforce')
+    with use_scope(A), pytest.raises(ResourceNotFound):
+        await services.voice.get_welcome_message_audio_url(missing)
+
+
 async def test_an_agent_has_the_tools_and_links_of_its_namespace(services, ids):
     for scope, kind in ((B, 'original'), (A, 'copy'), (B, 'original')):
         with use_scope(scope):

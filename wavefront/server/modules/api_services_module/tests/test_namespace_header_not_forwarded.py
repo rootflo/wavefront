@@ -6,6 +6,14 @@ import flo_lib.http as httpx
 import pytest
 
 from api_services_module.models.pipeline import PipelineContext
+from api_services_module.models.service import (
+    ApiConfig,
+    AuthConfig,
+    AuthType,
+    HttpMethod,
+    ServiceDefinition,
+)
+from api_services_module.pipeline.builder import PipelineBuilder
 from api_services_module.pipeline.stages import (
     RequestHeadersForwarderStage,
     RequestSenderStage,
@@ -47,3 +55,28 @@ async def test_a_definition_cannot_name_one_either(name, monkeypatch):
     await stage.execute(context)
 
     assert send.await_args.args[0]['headers'] == {'X-Tenant': 't1'}
+
+
+async def test_nor_as_the_header_of_its_api_key(monkeypatch):
+    """floware lets its own services in only with this header, so a definition must
+    not be able to send it in any way."""
+    send = AsyncMock(return_value=httpx.Response(200, json={}))
+    monkeypatch.setattr(RequestSenderStage, '_send_with_retry', send)
+    api = ApiConfig(id='run', path='/run', backend_path='/run', method=HttpMethod.POST)
+    service = ServiceDefinition(
+        id='itself',
+        base_url='https://floware.example',
+        auth=AuthConfig(
+            id='key',
+            type=AuthType.API_KEY,
+            api_key='*',
+            api_key_header='x-FLO-namespace',
+        ),
+        apis=[api],
+    )
+
+    pipeline = PipelineBuilder.build_service_pipeline(service, api)
+    await pipeline.execute(PipelineContext(service_id='itself', api_id='run'))
+
+    sent = {name.lower() for name in send.await_args.args[0]['headers']}
+    assert 'x-flo-namespace' not in sent
