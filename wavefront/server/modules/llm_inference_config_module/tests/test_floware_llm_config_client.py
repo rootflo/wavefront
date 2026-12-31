@@ -7,6 +7,7 @@ import uuid
 
 import flo_lib.http as httpx
 import pytest
+from authz_module.scope import run_scope
 
 from llm_inference_config_module.clients import floware_llm_config_client
 from llm_inference_config_module.clients.floware_llm_config_client import (
@@ -83,3 +84,15 @@ async def test_other_errors_raise(floware):
 
     with pytest.raises(httpx.HTTPStatusError):
         await client.get_runtime_config(CONFIG_ID)
+
+
+async def test_sends_the_namespace_of_the_run(floware):
+    requests, _ = floware
+    client = FlowareLlmConfigClient('http://floware:8001', '', 'dev')
+
+    with run_scope('acme'):
+        await client.get_runtime_config(CONFIG_ID)
+    await client.get_runtime_config(CONFIG_ID)
+
+    assert requests[0].headers['X-Flo-Namespace'] == 'acme'
+    assert 'x-flo-namespace' not in requests[1].headers

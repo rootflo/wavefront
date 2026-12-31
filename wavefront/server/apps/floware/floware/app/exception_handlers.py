@@ -3,6 +3,7 @@
 import math
 
 from common_module.blocking_io import BlockingPoolBusyError, retry_after_seconds
+from common_module.errors import MovedMeanwhile, ResourceNotFound
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
 from common_module.response_formatter import ResponseFormatter
@@ -14,6 +15,7 @@ from db_repo_module.cache.cache_manager import CacheUnavailableError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from flo_ai.llm.guarded_llm import GuardrailBlocked
+from namespaces_module.errors import InvalidNamespaceNameError, NamespaceNotFoundError
 
 
 def register_exception_handlers(app: FastAPI, *, is_dev: bool) -> None:
@@ -131,6 +133,34 @@ def register_exception_handlers(app: FastAPI, *, is_dev: bool) -> None:
 
         return JSONResponse(
             status_code=500,
+            content=ResponseFormatter().buildErrorResponse(error=str(exc)),
+        )
+
+    @app.exception_handler(InvalidNamespaceNameError)
+    async def invalid_namespace_name_handler(
+        request: Request, exc: InvalidNamespaceNameError
+    ):
+        """The caller asked for a new namespace that may not be created. Here
+        because several create routes (agents, workflows, chatbots) can raise it."""
+        return JSONResponse(
+            status_code=400,
+            content=ResponseFormatter().buildErrorResponse(error=str(exc)),
+        )
+
+    @app.exception_handler(NamespaceNotFoundError)
+    @app.exception_handler(ResourceNotFound)
+    async def resource_not_found_handler(request: Request, exc: Exception):
+        """Named by the caller, and missing or not visible to them."""
+        return JSONResponse(
+            status_code=404,
+            content=ResponseFormatter().buildErrorResponse(error=str(exc)),
+        )
+
+    @app.exception_handler(MovedMeanwhile)
+    async def moved_meanwhile_handler(request: Request, exc: MovedMeanwhile):
+        """A save that a move between namespaces overtook."""
+        return JSONResponse(
+            status_code=409,
             content=ResponseFormatter().buildErrorResponse(error=str(exc)),
         )
 

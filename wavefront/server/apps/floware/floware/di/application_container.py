@@ -38,6 +38,7 @@ from deprecated_api_module.deprecated_api_container import DeprecatedApiContaine
 from guardrails_module.container import GuardrailsContainer
 from knowledge_base_module.knowledge_base_container import KnowledgeBaseContainer
 from llm_inference_config_module.container import LlmInferenceConfigContainer
+from namespaces_module.namespaces_container import NamespacesContainer
 from plugins_module.plugins_container import PluginsContainer
 from product_analysis_module.product_analysis_container import ProductAnalysisContainer
 from tools_module.tools_container import ToolsContainer
@@ -84,6 +85,11 @@ class ApplicationContainer(containers.DeclarativeContainer):
         cache_manager=db.cache_manager,
         kms_signer=common.kms_signer,
         secret_cipher=common.secret_cipher,
+    )
+
+    namespaces = providers.Container(
+        NamespacesContainer,
+        namespace_repository=db.namespace_repository,
     )
 
     plugins = providers.Container(

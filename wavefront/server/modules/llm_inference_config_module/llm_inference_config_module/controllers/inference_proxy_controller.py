@@ -1,4 +1,4 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response
 from dependency_injector.wiring import Provide, inject
@@ -66,6 +66,8 @@ async def proxy_inference_request(
             status_code=e.status_code,
             content=response_formatter.buildErrorResponse(str(e.detail)),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

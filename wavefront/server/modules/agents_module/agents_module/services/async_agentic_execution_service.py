@@ -9,14 +9,20 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
+from authz_module.enforcement import can_be_checked, is_usable
+from authz_module.scope import system_scope
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.copies import USED, choose, leads_to
+from db_repo_module.models.agent import Agent
 from db_repo_module.models.async_agentic_execution import AsyncAgenticExecution
+from db_repo_module.models.workflow import Workflow
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents_module.models.async_agentic_execution_schemas import (
     AsyncInferenceResponse,
@@ -24,6 +30,7 @@ from agents_module.models.async_agentic_execution_schemas import (
 )
 from celery import Celery
 
+from agents_module.utils.cache_utils import execution_status_cache_value
 from agents_module.utils.celery_backpressure import (
     ensure_queue_capacity,
     queue_is_saturated,
@@ -74,6 +81,45 @@ GENERIC_EXECUTION_ERROR = (
 
 def _cache_key(execution_id: UUID) -> str:
     return f'async_agentic_exec:status:{execution_id}'
+
+
+async def _runs_of(
+    session: AsyncSession, entity_id: UUID, entity_type: Optional[str]
+) -> List[Any]:
+    """Which of the runs filed under this id belong to the one that is meant.
+
+    A copy has the runs of its own namespace. The original has the rest, and the
+    old ones that name no namespace. Nothing is added for one that is gone, so
+    that its runs stay listed.
+    """
+    namespace = AsyncAgenticExecution.namespace_id
+    for kind, model in (('agent', Agent), ('workflow', Workflow)):
+        if entity_type not in (None, kind):
+            continue
+        copies = (
+            await session.scalars(
+                select(model).where(model.id == entity_id),
+                execution_options={
+                    USED: lambda rows: [choose([copy for (copy,) in rows])]
+                },
+            )
+        ).all()
+        if not copies:
+            continue
+        meant = choose(copies)
+        if meant is None:
+            theirs = [copy.namespace_id for copy in copies]
+            return [or_(namespace.is_(None), namespace.not_in(theirs))]
+        if not meant.is_original:
+            return [leads_to(namespace, meant)]
+        return [or_(namespace.is_(None), leads_to(namespace, meant))]
+    return []
+
+
+def _not_stored(item: Dict) -> Dict:
+    """The worker reads whatever file an entry marked `stored` names. Only entries
+    written here may carry that mark, never one that came with the request."""
+    return {key: value for key, value in item.items() if key != 'stored'}
 
 
 def _output_prefix(entity_type: str, entity_id: UUID, execution_id: UUID) -> str:
@@ -283,7 +329,7 @@ class AsyncAgenticExecutionService:
                     raw_b64 = img_b64
                 else:
                     # Unknown content structure — pass through as-is
-                    clean_inputs.append(item)
+                    clean_inputs.append(_not_stored(item))
                     continue
 
                 # Both kinds may arrive as a `data:<mime>;base64,...` URL. Strip
@@ -345,13 +391,14 @@ class AsyncAgenticExecutionService:
                     }
                 )
             else:
-                clean_inputs.append(item)
+                clean_inputs.append(_not_stored(item))
 
         return clean_inputs, stored_files
 
     async def create_and_enqueue_agent(
         self,
         agent_id: UUID,
+        namespace: str,
         inputs: Any,
         variables: Optional[Dict[str, Any]],
         output_json_enabled: bool,
@@ -384,6 +431,7 @@ class AsyncAgenticExecutionService:
             app_key=app_key,
             version=version,
             llm_inference_config_id=llm_inference_config_id,
+            namespace=namespace,
         )
 
     async def create_and_enqueue_workflow(
@@ -470,8 +518,8 @@ class AsyncAgenticExecutionService:
         access_token: Optional[str],
         app_key: Optional[str],
         version: Optional[int],
+        namespace: str,
         workflow_name: Optional[str] = None,
-        namespace: Optional[str] = None,
     ) -> AsyncInferenceResponse:
         """Enqueue a new run of a failed execution, linked back to it.
 
@@ -523,9 +571,9 @@ class AsyncAgenticExecutionService:
         access_token: Optional[str],
         app_key: Optional[str],
         version: Optional[int],
+        namespace: str,
         llm_inference_config_id: Optional[UUID] = None,
         workflow_name: Optional[str] = None,
-        namespace: Optional[str] = None,
         retry_of_execution_id: Optional[UUID] = None,
         attempt: int = 1,
     ) -> AsyncInferenceResponse:
@@ -536,6 +584,7 @@ class AsyncAgenticExecutionService:
             id=execution_id,
             entity_type=entity_type,
             entity_id=entity_id,
+            namespace_id=namespace,
             celery_task_id=celery_task_id,
             status='pending',
             input_bucket=self.bucket,
@@ -561,6 +610,7 @@ class AsyncAgenticExecutionService:
             'execution_bucket': self.bucket,
             'output_prefix': _output_prefix(entity_type, entity_id, execution_id),
             'version': version,
+            'namespace_id': namespace,
         }
         if entity_type == 'agent':
             task_name = _AGENT_TASK_NAME
@@ -572,6 +622,7 @@ class AsyncAgenticExecutionService:
         else:
             task_name = _WORKFLOW_TASK_NAME
             payload['workflow_name'] = workflow_name
+            # For a worker from before `namespace_id`
             payload['namespace'] = namespace
 
         try:
@@ -717,20 +768,24 @@ class AsyncAgenticExecutionService:
         cache_key = _cache_key(execution_id)
         cached = await asyncio.to_thread(self.cache.get_str, cache_key)
 
-        if cached:
+        cached_record = json.loads(cached) if cached else None
+        if cached_record and can_be_checked(cached_record):
+            self._check_visible(cached_record['namespace_id'], execution_id)
             logger.debug(f'Cache hit for execution status {execution_id}')
             # The cache holds the raw record, not the response, so it is shared
             # across both values of include_error without leaking either way.
             # Presigning output URLs can be a network call (GCS), so off the loop.
             response = await self._status_response(
-                json.loads(cached), include_error=include_error
+                cached_record, include_error=include_error
             )
             await self._add_retry_state([response])
             return response
 
-        record = await self.repo.find_one(id=execution_id)
+        with system_scope('filling a cache that everyone reads'):
+            record = await self.repo.find_one(id=execution_id)
         if not record:
             raise ValueError(f'Execution not found: {execution_id}')
+        self._check_visible(record.namespace_id, execution_id)
 
         record_dict = record.to_dict()
         status = record_dict['status']
@@ -741,12 +796,21 @@ class AsyncAgenticExecutionService:
         )
         # nx: a value written since the read (e.g. by cancel) is newer than ours.
         await asyncio.to_thread(
-            self.cache.add, cache_key, json.dumps(record_dict), ttl, nx=True
+            self.cache.add,
+            cache_key,
+            execution_status_cache_value(record),
+            ttl,
+            nx=True,
         )
 
         response = await self._status_response(record_dict, include_error=include_error)
         await self._add_retry_state([response])
         return response
+
+    @staticmethod
+    def _check_visible(namespace: Optional[str], execution_id: UUID) -> None:
+        if not is_usable(namespace, 'async_agentic_executions', execution_id):
+            raise ValueError(f'Execution not found: {execution_id}')
 
     async def _status_response(
         self, record_dict: Dict, include_error: bool
@@ -841,7 +905,7 @@ class AsyncAgenticExecutionService:
             await asyncio.to_thread(
                 self.cache.add,
                 _cache_key(execution_id),
-                json.dumps(record_dict),
+                execution_status_cache_value(cancelled),
                 _STATUS_CACHE_TTL_TERMINAL,
             )
         except Exception as exc:
@@ -876,6 +940,9 @@ class AsyncAgenticExecutionService:
         predicates = _build_execution_filters(entity_id, entity_type, status, variables)
 
         async with self.repo.session() as session:
+            if entity_id:
+                predicates += await _runs_of(session, entity_id, entity_type)
+
             total = await session.scalar(
                 select(func.count())
                 .select_from(AsyncAgenticExecution)

@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 from uuid import UUID
 
 import flo_lib.http as httpx
+from authz_module.scope import scope_headers
 
 
 class FlowareLlmConfigClient:
@@ -33,6 +34,7 @@ class FlowareLlmConfigClient:
         headers = {'Content-Type': 'application/json'}
         if self.app_env != 'production' and self.passthrough_secret:
             headers['X-Passthrough'] = self.passthrough_secret
+        headers.update(scope_headers())
         return headers
 
     async def get_runtime_config(self, config_id: UUID) -> Optional[Dict[str, Any]]:
