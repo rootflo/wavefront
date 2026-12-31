@@ -57,12 +57,21 @@ class World:
     def use(self, source, target, **where):
         self.refer(source, target.kind, target.id, **where)
 
-    def refer(self, source, kind, key, version=None, document='doc', current=None):
+    def refer(
+        self,
+        source,
+        kind,
+        key,
+        version=None,
+        document='doc',
+        current=None,
+        namespace=None,
+    ):
         self.snapshot.uses.append(
             Use(
                 source,
                 Location(document, 'here', current),
-                Reference('here', kind, key, version),
+                Reference('here', kind, key, version, namespace=namespace),
             )
         )
 
@@ -275,6 +284,41 @@ def test_what_is_missing_or_only_known_later(world):
         [],
         ['broken_already', 'broken_already', 'filled_in_at_run_time'],
     )
+
+
+@pytest.mark.parametrize(
+    'namespace, current, expected',
+    [
+        ('a', None, BLOCKED),
+        # By the name it had before.
+        ('old-a', None, BLOCKED),
+        ('a', False, ([], ['old_version_breaks'])),
+        ('c', None, BROKEN),
+        ('b', None, ([], ['filled_in_at_run_time'])),
+        ('nowhere', None, ([], ['filled_in_at_run_time'])),
+        (None, None, ([], ['filled_in_at_run_time'])),
+    ],
+)
+def test_a_configuration_of_a_fixed_namespace(world, namespace, current, expected):
+    """Whose it is can be known when its key is not."""
+    world.snapshot.aliases['old-a'] = 'a'
+    function = world.add(FUNCTION, 'reads', 'a')
+    world.refer(function, CONFIGURATION, None, current=current, namespace=namespace)
+
+    assert world.move('b', function) == expected
+
+
+def test_a_configuration_of_a_fixed_namespace_in_a_version_that_is_pinned(world):
+    helper = world.add(AGENT, 'helper', 'a')
+    old = {'document': 'version 1', 'current': False}
+    world.refer(helper, CONFIGURATION, None, namespace='a', **old)
+    flow = world.add(WORKFLOW, 'flow', 'a')
+    world.refer(flow, AGENT, 'a/helper', version=1)
+
+    assert world.move('b', helper, flow) == BLOCKED
+    (blocker,) = world.plan.blockers
+    assert blocker['source']['name'] == 'helper'
+    assert "a configuration of 'a'" in blocker['message']
 
 
 @pytest.mark.parametrize(

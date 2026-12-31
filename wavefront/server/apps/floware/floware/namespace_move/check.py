@@ -104,6 +104,9 @@ class Plan:
     moving: List[Entity] = field(default_factory=list)
     # Deleted ones in the target with the id of something that moves there. They go.
     replaced: Set[Entity] = field(default_factory=set)
+    # Copies that took the place of one of these that was the original. Known only once
+    # they are locked.
+    now_original: Set[Entity] = field(default_factory=set)
     # Asked for, and there already.
     in_place: List[Entity] = field(default_factory=list)
     # Triggers of agents and workflows that move, which go with them.
@@ -331,7 +334,19 @@ def _check_uses(plan: Plan, snapshot: Snapshot, now: Dict[Entity, str]) -> None:
     add = findings.add
     for use in snapshot.uses:
         source, reference = use.source, use.reference
+        is_old = (
+            use.location.current_version is False
+            and (source, use.location.document) not in pinned
+        )
         if reference.key is None:
+            whose = snapshot.aliases.get(reference.namespace, reference.namespace)
+            if (
+                source in moving
+                and whose in snapshot.namespaces
+                and whose != plan.target
+            ):
+                _check_fixed_namespace(plan, findings, use, whose, now[source], is_old)
+                continue
             # It may turn out to be something that moves away from the source.
             leaves = plan.after[source] != plan.target
             if source in moving or (reference.kind in kinds and leaves):
@@ -405,10 +420,7 @@ def _check_uses(plan: Plan, snapshot: Snapshot, now: Dict[Entity, str]) -> None:
                 use,
                 target,
             )
-        elif (
-            use.location.current_version is False
-            and (source, use.location.document) not in pinned
-        ):
+        elif is_old:
             add(
                 plan.warn,
                 'old_version_breaks',
@@ -427,6 +439,44 @@ def _check_uses(plan: Plan, snapshot: Snapshot, now: Dict[Entity, str]) -> None:
             )
 
     findings.report()
+
+
+def _check_fixed_namespace(
+    plan: Plan, findings: Findings, use: Use, whose: str, today: str, is_old: bool
+) -> None:
+    """Something that moves names a namespace that is not the target, and what it uses
+    from there is only known when it runs. ``today`` is where it is now."""
+    what = f"a {use.reference.kind.replace('_', ' ')} of '{whose}'"
+    uses = (
+        f"{label(use.source)} in '{plan.target}' uses {what}, and which one is only "
+        'known when it runs'
+    )
+    if whose != today:
+        findings.add(
+            plan.warn,
+            'broken_already',
+            f'After the move, {uses}. That is not allowed today either.',
+            use,
+            whose,
+        )
+    elif is_old:
+        findings.add(
+            plan.warn,
+            'old_version_breaks',
+            f'After the move, an old version of {uses}. Runs that ask for that version '
+            'will fail.',
+            use,
+            whose,
+        )
+    else:
+        findings.add(
+            plan.block,
+            'would_break',
+            f"After the move, {uses}. Save what it needs in '{plan.target}' too, and "
+            'use that first.',
+            use,
+            whose,
+        )
 
 
 def _way_out(plan: Plan, used: Entity) -> str:
