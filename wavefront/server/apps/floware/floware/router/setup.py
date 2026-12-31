@@ -10,6 +10,9 @@ from chatbots_module.controllers.chatbot_controller import chatbot_router
 from chatbots_module.controllers.chat_session_controller import chat_session_router
 from floware.controllers.config_controller import config_router
 from floware.controllers.health_controller import health_router
+from floware.controllers.namespace_resource_controller import (
+    namespace_resource_router,
+)
 from floware.controllers.notification_controller import notification_router
 from floware.controllers.scheduled_job_controller import scheduled_job_router
 from deprecated_api_module.controllers.router import deprecated_api_router
@@ -83,6 +86,7 @@ FLOWARE_ROUTERS = [
     knowledge_base_router,
     llm_inference_config_router,
     message_processor_router,
+    namespace_resource_router,
     namespace_router,
     notification_router,
     product_analysis_router,

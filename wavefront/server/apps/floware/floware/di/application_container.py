@@ -27,6 +27,9 @@ from floware.di.helpers import (
     start_presidio_timeout,
     start_telemetry,
 )
+from floware.namespace_move.caches import MovedCaches
+from floware.namespace_move.copier import NamespaceCopier
+from floware.namespace_move.mover import NamespaceMover
 from floware.repositories.config_repository import AppConfigRepository
 from floware.repositories.datasource_repository import AppDatasourceRepository
 from floware.repositories.knowledge_base_repository import AppKnowledgeBaseRepository
@@ -258,6 +261,38 @@ class ApplicationContainer(containers.DeclarativeContainer):
         role_repository=user.role_repository,
         user_role_repository=user.user_role_repository,
         worker_id=providers.Callable(scheduler_worker_id, config.scheduler.worker_id),
+    )
+
+    moved_caches = providers.Singleton(
+        MovedCaches,
+        db_client=db.db_client,
+        cache_manager=db.cache_manager,
+        cache_invalidator=common.call_processing_cache_invalidator,
+        api_proxy=api_services.initialized_proxy,
+        llm_inference_config_service=llm_inference_config.llm_inference_config_service,
+        voice_agent_service=voice_agents.voice_agent_service,
+        tool_service=voice_agents.tool_service,
+        tts_config_service=voice_agents.tts_config_service,
+        stt_config_service=voice_agents.stt_config_service,
+        telephony_config_service=voice_agents.telephony_config_service,
+    )
+
+    namespace_mover = providers.Singleton(
+        NamespaceMover,
+        db_client=db.db_client,
+        cloud_storage_manager=common.cloud_storage_manager,
+        bucket_name=config.storage.application_bucket,
+        cache_manager=db.cache_manager,
+        moved_caches=moved_caches,
+    )
+
+    namespace_copier = providers.Singleton(
+        NamespaceCopier,
+        db_client=db.db_client,
+        cloud_storage_manager=common.cloud_storage_manager,
+        bucket_name=config.storage.application_bucket,
+        cache_manager=db.cache_manager,
+        moved_caches=moved_caches,
     )
 
 

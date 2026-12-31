@@ -23,6 +23,11 @@ CASES = {
     f'POST {V1}/namespaces': NAMESPACES,
     f'PATCH {V1}/namespaces/{{name}}': NAMESPACES,
     f'DELETE {V1}/namespaces/{{name}}': NAMESPACES,
+    f'GET {V1}/namespaces/{{name}}/resources': Case(
+        {'name': 'any'}, exempt=NAMESPACES.exempt
+    ),
+    f'POST {V1}/namespaces/{{name}}/resources': NAMESPACES,
+    f'POST {V1}/namespaces/{{name}}/copy': NAMESPACES,
     f'GET {V1}/access/resources': ACCESS,
     f'POST {V1}/access/resources': ACCESS,
     f'PATCH {V1}/access/resources/{{resource_id}}': ACCESS,

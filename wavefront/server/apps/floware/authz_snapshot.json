@@ -1092,6 +1092,19 @@
         "user_with_flags": 200
       }
     },
+    "GET /floware/v1/namespaces/{name}/resources": {
+      "resolves_to": [
+        "namespaces:ListResources"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
     "GET /floware/v1/notifications": {
       "resolves_to": [
         "notifications:ListNotifications"
@@ -2538,6 +2551,32 @@
     "POST /floware/v1/namespaces": {
       "resolves_to": [
         "namespaces:CreateNamespace"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
+    "POST /floware/v1/namespaces/{name}/copy": {
+      "resolves_to": [
+        "namespaces:CopyResources"
+      ],
+      "status": {
+        "admin": 200,
+        "anonymous": 401,
+        "console_user": 403,
+        "manager": 403,
+        "user": 403,
+        "user_with_flags": 403
+      }
+    },
+    "POST /floware/v1/namespaces/{name}/resources": {
+      "resolves_to": [
+        "namespaces:MoveResources"
       ],
       "status": {
         "admin": 200,
@@ -3995,6 +4034,13 @@
       "service": "models"
     },
     {
+      "action": "namespaces:CopyResources",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "namespace",
+      "service": "namespaces"
+    },
+    {
       "action": "namespaces:CreateNamespace",
       "description": "",
       "legacy": "ADMIN",
@@ -4003,6 +4049,20 @@
     },
     {
       "action": "namespaces:DeleteNamespace",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "namespace",
+      "service": "namespaces"
+    },
+    {
+      "action": "namespaces:ListResources",
+      "description": "",
+      "legacy": "ADMIN",
+      "resource_type": "namespace",
+      "service": "namespaces"
+    },
+    {
+      "action": "namespaces:MoveResources",
       "description": "",
       "legacy": "ADMIN",
       "resource_type": "namespace",
@@ -6544,6 +6604,48 @@
         "PATCH"
       ],
       "path": "/floware/v1/namespaces/{name}",
+      "public": false
+    },
+    {
+      "actions": [
+        "namespaces:CopyResources"
+      ],
+      "endpoint": "floware.controllers.namespace_resource_controller.copy_resources",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "POST"
+      ],
+      "path": "/floware/v1/namespaces/{name}/copy",
+      "public": false
+    },
+    {
+      "actions": [
+        "namespaces:ListResources"
+      ],
+      "endpoint": "floware.controllers.namespace_resource_controller.list_resources",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "GET"
+      ],
+      "path": "/floware/v1/namespaces/{name}/resources",
+      "public": false
+    },
+    {
+      "actions": [
+        "namespaces:MoveResources"
+      ],
+      "endpoint": "floware.controllers.namespace_resource_controller.move_resources",
+      "legacy": [
+        "ADMIN"
+      ],
+      "methods": [
+        "POST"
+      ],
+      "path": "/floware/v1/namespaces/{name}/resources",
       "public": false
     },
     {
