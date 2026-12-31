@@ -75,11 +75,16 @@ def named(things, ns=A):
     return [(kind, name_of(name, ns)) for kind, name in things]
 
 
-async def move(world, things, target=C, dry_run=False, status=200, headers=None):
+async def move(
+    world, things, target=C, dry_run=False, status=200, headers=None, ns=None
+):
     response = await world.client.post(
         f'{V1}/namespaces/{target}/resources',
         json={
-            'items': [{'kind': kind, 'id': id} for kind, id in named(things)],
+            'items': [
+                {'kind': kind, 'id': id} | ({'namespace': ns} if ns else {})
+                for kind, id in named(things)
+            ],
             'dry_run': dry_run,
         },
         headers=headers,
@@ -585,7 +590,7 @@ async def test_the_target_cannot_be_deleted_during_the_move(world, database):
     assert (await delete).status_code == 409
 
 
-async def test_a_name_is_taken_after_the_check(world, database, mover):
+async def test_a_name_is_taken_after_the_check(world, database, mover, caplog):
     # Others come before and after it, and have to go back.
     things = named(ALL)
     plan = await mover.check(things, C)
@@ -603,6 +608,10 @@ async def test_a_name_is_taken_after_the_check(world, database, mover):
     assert problems(plan.blockers) == {'changed_meanwhile'}
     now = await owners(database)
     assert {now[id] for _, id in things} == {A}
+    # Told apart from what trying again does not help with, and without the row.
+    (logged,) = [r.message for r in caplog.records if 'SQLSTATE' in r.message]
+    assert 'chatbots' in logged and '23505' in logged
+    assert f'{A} chatbot' not in caplog.text
 
 
 async def test_it_is_deleted_after_the_check(world, database, mover):
@@ -670,6 +679,52 @@ async def test_a_knowledge_base_takes_its_documents_along(world):
 
     (warning,) = [w for w in answer['warnings'] if w['problem'] == 'takes_along']
     assert warning['count'] == 1
+
+
+INDEX_STATUS = (
+    'UPDATE knowledge_base_documents SET index_status = :status '
+    'WHERE knowledge_base_id = :base'
+)
+
+
+@pytest.mark.parametrize('status', ['QUEUED', 'IN_PROGRESS'])
+async def test_documents_that_are_still_being_indexed(world, database, status):
+    base = name_of('kb', A)
+    await execute(database, INDEX_STATUS, status=status, base=uuid.UUID(base))
+
+    answer = await move(world, [('knowledge_base', 'kb')], status=409)
+
+    (blocker,) = answer['blockers']
+    assert (blocker['problem'], blocker['count']) == ('being_indexed', 1)
+    assert blocker['source']['id'] == base
+    assert (await owners(database))[base] == A
+
+
+@pytest.mark.parametrize('status', ['COMPLETE', 'FAILED', None])
+async def test_documents_that_are_done(world, database, status):
+    base = name_of('kb', A)
+    await execute(database, INDEX_STATUS, status=status, base=uuid.UUID(base))
+    # Those of others do not matter.
+    other = uuid.UUID(name_of('kb', B))
+    await execute(database, INDEX_STATUS, status='QUEUED', base=other)
+
+    await move(world, [('knowledge_base', 'kb')])
+
+    assert (await owners(database))[base] == C
+
+
+async def test_a_document_that_is_added_after_the_check(world, database, mover):
+    base = name_of('kb', A)
+    plan = await mover.check([('knowledge_base', base)], C)
+    assert plan.blockers == []
+    await execute(database, INDEX_STATUS, status='QUEUED', base=uuid.UUID(base))
+
+    await mover.apply(plan)
+
+    (blocker,) = plan.blockers
+    assert blocker['problem'] == 'changed_meanwhile'
+    assert blocker['message'].startswith('Knowledge base')
+    assert (await owners(database))[base] == A
 
 
 async def listed(world, ns):

@@ -29,10 +29,7 @@ from db_repo_module.copies import file_path
 from db_repo_module.models.agent_version import AgentVersion
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
 from db_repo_module.models.guardrail_policy import GuardrailPolicy
-from db_repo_module.models.knowledge_base_documents import (
-    IndexStatus,
-    KnowledgeBaseDocuments,
-)
+from db_repo_module.models.knowledge_base_documents import KnowledgeBaseDocuments
 from db_repo_module.models.knowledge_base_embeddings import KnowledgeBaseEmbeddings
 from db_repo_module.models.voice_agent_tool_association import (
     VoiceAgentToolAssociation,
@@ -45,14 +42,18 @@ from floware.namespace_move.caches import MovedCaches
 from floware.namespace_move.check import Plan, label
 from floware.namespace_move.copy_check import check_copy
 from floware.namespace_move.files import DefinitionFiles
-from floware.namespace_move.mover import FILES, changed_definition, was_saved
+from floware.namespace_move.mover import (
+    FILES,
+    NOT_INDEXED_YET,
+    changed_definition,
+    log_conflict,
+    was_saved,
+)
 from namespaces_module.errors import NamespaceNotFoundError
 from namespaces_module.services.namespace_service import lock_namespace
 
 # What runs with guardrails, those of its own namespace.
 _GUARDED = (AGENT, WORKFLOW, CHATBOT)
-# Without embeddings, or with only some of them.
-_NOT_INDEXED_YET = (IndexStatus.QUEUED.value, IndexStatus.IN_PROGRESS.value)
 # A copy has times of its own.
 _TIMES = ('created_at', 'updated_at')
 
@@ -181,7 +182,7 @@ class NamespaceCopier:
                     document.namespace_id,
                     func.count().label('all'),
                     func.count()
-                    .filter(document.index_status.in_(_NOT_INDEXED_YET))
+                    .filter(document.index_status.in_(NOT_INDEXED_YET))
                     .label('waiting'),
                 )
                 .where(document.knowledge_base_id.in_([uuid.UUID(e.id) for e in bases]))
@@ -238,7 +239,10 @@ class NamespaceCopier:
         except NamespaceNotFoundError as exc:
             plan.block('no_namespace', str(exc))
             return
-        except (IntegrityError, _Changed):
+        except IntegrityError as exc:
+            log_conflict(exc, plan)
+            changed = 'Something'
+        except _Changed:
             changed = 'Something'
         plan.block(
             'changed_meanwhile', f'{changed} changed since the check. Try again.'
@@ -492,7 +496,7 @@ async def _copy_documents(
         .where(
             document.knowledge_base_id == place[0],
             document.namespace_id == place[1],
-            func.coalesce(document.index_status, '').not_in(_NOT_INDEXED_YET),
+            func.coalesce(document.index_status, '').not_in(NOT_INDEXED_YET),
         )
         # Nobody deletes one while its embeddings are copied.
         .with_for_update(read=True)
