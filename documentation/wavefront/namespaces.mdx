@@ -143,7 +143,8 @@ Names of agents, workflows, chatbots, functions, configurations, knowledge bases
 - Ids stay the same. For agents and workflows, the requests that name them by namespace (`/v1/agents/<namespace>/<name>/inference`) change. Workflows that refer to them are updated for you.
 - To move a copy, name the namespace it is in: `"namespace": "payments"` in its item. Without that, the original is meant.
 - Past runs stay in the namespace they were made for.
-- **Configurations** cannot be moved, because the namespace is part of their name. [Copy](#copying-things) them, change what reads them, then delete the old ones.
+- **A knowledge base** cannot be moved while its documents are being indexed. Wait for them. If one never finishes, delete it and upload it again.
+- **Configurations** cannot be moved, because the namespace is part of their name. [Copy](#copying-things) them, change what reads them, then delete the old ones. Something that reads a configuration of the namespace it is in cannot be moved until it reads the one in the new namespace, even if the key is only known when it runs.
 - **Guardrail policies** cannot be moved: each namespace has its own. **Triggers** follow their agent or workflow.
 
 The check cannot see what calls your app from outside. Make sure those callers may use the new namespace.
@@ -205,7 +206,7 @@ These appear only with enforcement on:
 
 | Answer | What to do |
 |---|---|
-| `400` `No namespace was named. Send one in the X-Flo-Namespace header.` | You create something with `*`. Name the namespace it goes to |
+| `400` `No namespace was named. Send one in the X-Flo-Namespace header.` | You create something with `*`. Name the namespace it goes to. One of [Wavefront's own services](/operations/namespaces#settings) gets this whenever it leaves out the header |
 | `400` `Not found in its own namespace: …` | What you save uses something from another namespace, or something that does not exist. [Move](#moving-things) or [copy](#copying-things) it, or use another |
 | `403` `You cannot use this namespace` | Your deployment [decides who may use which](#who-may-use-a-namespace). Ask whoever runs it |
 | `403` `You cannot use every namespace` | Name one instead of `*`. If you did not send `*`: users, keys, namespaces and app settings are managed by an admin, not by a service or an HMAC client |

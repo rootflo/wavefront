@@ -20,15 +20,17 @@ Needs a release later than 1.1.20.
 | `report` | Everything works as with `off`. Most of what `enforce` would refuse or hide is written to the log |
 | `enforce` | Every run and every request is held to one namespace: the one it names, or `default` |
 
-**`NAMESPACE_PLATFORM_SERVICES`** is only for deployments whose services identify each other through a service mesh such as Istio. Set it on floware and call_processing. It lists the SPIFFE ids (mesh identities) of Wavefront's own services, separated by commas: the console's server, floware, the worker, call_processing and flo-hermes. For example:
+**`NAMESPACE_PLATFORM_SERVICES`** is only for deployments whose services identify each other through a service mesh such as Istio. Set it on floware and call_processing. It lists the SPIFFE ids (mesh identities) of Wavefront's own services, separated by commas: the console's server, floware, the worker, RAG ingestion, call_processing and flo-hermes. For example:
 
 ```bash
 NAMESPACE_PLATFORM_SERVICES=spiffe://cluster.local/ns/wavefront/sa/wavefront
 ```
 
-With `enforce`, floware holds every other caller on the mesh to one namespace at a time, and call_processing refuses it on its internal routes. If the list is empty, the console cannot show every namespace at once.
+With `enforce`, floware holds every other caller on the mesh to one namespace at a time, and call_processing refuses it on its internal routes. If the list is empty, the console cannot show every namespace at once. If RAG ingestion is not in it, documents are not indexed.
 
-With the Helm chart, set `namespaces.enforcement` and `namespaces.extraPlatformServices` instead. The chart lists its own service account as a platform service, unless its pods use the account called `default`.
+**Wavefront's own services must name a namespace too.** With `enforce`, floware answers `400` when one of them leaves out [the header](/wavefront/namespaces#working-in-one-namespace). This applies to every service on the list, and to whatever calls with the internal secret (`X-Passthrough`). The ones in this release send it. If you added a service of your own, or run flo-hermes, make sure that it does.
+
+With the Helm chart, set `namespaces.enforcement` and `namespaces.extraPlatformServices` instead. The chart lists its own service account as a platform service, unless its pods use the account called `default`. It does not run RAG ingestion: add the identity that yours has.
 
 ## Turning it on
 
@@ -46,17 +48,19 @@ Everything that had no namespace before the upgrade is in `default`. With enforc
     - Do not create, rename or delete namespaces, and do not move or copy things. Old pods do not know about copies, and would change every copy at once.
     - Do not edit or deploy anything. New pods may go on using the version from before an edit for up to 24 hours. If someone did edit something, save it again once the old pods are gone.
   </Step>
-  <Step title="Fill in the namespace of old runs">
-    Once every old pod is gone, run this in a floware container:
+  <Step title="Fill in the namespace of old runs and changes">
+    Once every old pod is gone, run these in a floware container. The first is for old runs, the second for the [history of datasource changes](/wavefront/audit-trail):
 
     ```bash
     kubectl exec deploy/<floware> -- \
       python -m floware.app_migrations upgrade --only f1d8b36a7c05
+    kubectl exec deploy/<floware> -- \
+      python -m floware.app_migrations upgrade --only a3c9e5d7f214
     ```
 
-    Add `--dry-run` to only count them. Until this is done, agents and workflows with old runs cannot be moved.
+    Add `--dry-run` to only count them. Until this is done, agents and workflows with old runs cannot be moved, and with `enforce`, whoever works in one namespace does not see datasource changes from before the upgrade.
 
-    If an old pod was still running after all, its later runs were missed, and running the command again answers `already applied`. Run `python -m floware.app_migrations downgrade f1d8b36a7c05` first, which changes no runs, and then the command above.
+    If an old pod was still running after all, what it wrote later was missed, and running a command again answers `already applied`. Run `python -m floware.app_migrations downgrade <revision>` first, which changes no data, and then the command above.
   </Step>
   <Step title="Audit">
     The audit lists what uses something in another namespace. It changes nothing.
@@ -106,7 +110,9 @@ Everything that had no namespace before the upgrade is in `default`. With enforc
     Run the audit again, and move or copy what is new.
   </Step>
   <Step title="Switch to enforce">
-    Set `NAMESPACE_ENFORCEMENT=enforce` on all three services and restart them. Run your [smoke test](/operations/upgrades#after-you-upgrade) with a user who is not an admin, and with the header, then allow deploys again.
+    Set `NAMESPACE_ENFORCEMENT=enforce` on all three services and restart them. Do it at a quiet time: until every pod has the new setting, some calls between the services can fail with a `400`.
+
+    Run your [smoke test](/operations/upgrades#after-you-upgrade) with a user who is not an admin, and with the header, then allow deploys again.
 
     call_processing keeps copies of voice agents for up to 24 hours. Until then, a voice agent may go on using something it can no longer reach. Saving the voice agent replaces its copy.
   </Step>

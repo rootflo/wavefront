@@ -46,6 +46,7 @@ Every resource now belongs to a [namespace](/wavefront/namespaces). Enforcing th
 - **New namespaces need a valid name:** letters, digits, `-` and `_`, at most 63 characters, and not the same as another except for case. Existing names stay.
 - **API services and model providers** no longer receive floware's internal secret (`X-Passthrough`).
 - **Bucket and container names** of file datasources must be valid names, for existing ones too.
+- **Azure file datasources** need an `account_url` of the form `https://<account>.blob.core.windows.net`. Existing ones with a custom domain, a port, a `-secondary` address or another cloud (such as Azure Government or China) stop working. This is not about `STORAGE_ACCOUNT_URL`, the server's own storage.
 - **Finish the rollout promptly.** An old floware that restarts after the database migration does not start. [What not to do meanwhile](/operations/namespaces#turning-it-on).
 - **Back up the database.** The migration cannot be undone once something was copied to another namespace.
 
