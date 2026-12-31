@@ -241,34 +241,52 @@ def _arium(
     tools: Mapping[str, Sequence[str]],
     found: Extraction,
 ) -> None:
-    for index, agent in _mappings(config.get('agents')):
-        agent_path = f'{path}.agents[{index}]'
-        name = agent.get('name')
-        if isinstance(name, str) and '/' in name:
-            _named(AGENT, name, f'{agent_path}.name', found)
-        if isinstance(agent.get('yaml_config'), str):
-            embedded_path = f'{agent_path}.yaml_config'
-            embedded = _load_yaml(agent['yaml_config'], embedded_path, found)
-            if embedded is not None:
-                _agent_document(embedded, embedded_path, tools, found)
-        _agent_tools(agent, agent_path, tools, found)
+    # No recursion, and each arium once: YAML aliases can repeat one without end,
+    # contain it in itself or nest it very deep.
+    stack = [(config, path)]
+    walked = set()
+    while stack:
+        current, current_path = stack.pop()
+        name = current.get('name')
+        # The config passed in is the root, never a reference.
+        if (
+            current_path != path
+            and isinstance(name, str)
+            and _is_subworkflow_reference(current)
+        ):
+            _named(WORKFLOW, name, f'{current_path}.name', found)
+            continue
+        if id(current) in walked:
+            continue
+        walked.add(id(current))
 
-    for index, node in _mappings(config.get('function_nodes')):
-        _tool_call(
-            node.get('function_name'),
-            node.get('prefilled_params'),
-            f'{path}.function_nodes[{index}]',
-            tools,
-            found,
-        )
+        for index, agent in _mappings(current.get('agents')):
+            agent_path = f'{current_path}.agents[{index}]'
+            name = agent.get('name')
+            if isinstance(name, str) and '/' in name:
+                _named(AGENT, name, f'{agent_path}.name', found)
+            if isinstance(agent.get('yaml_config'), str):
+                embedded_path = f'{agent_path}.yaml_config'
+                embedded = _load_yaml(agent['yaml_config'], embedded_path, found)
+                if embedded is not None:
+                    _agent_document(embedded, embedded_path, tools, found)
+            _agent_tools(agent, agent_path, tools, found)
 
-    for index, nested in _mappings(config.get('ariums')):
-        nested_path = f'{path}.ariums[{index}]'
-        name = nested.get('name')
-        if isinstance(name, str) and _is_subworkflow_reference(nested):
-            _named(WORKFLOW, name, f'{nested_path}.name', found)
-        else:
-            _arium(nested, nested_path, tools, found)
+        for index, node in _mappings(current.get('function_nodes')):
+            _tool_call(
+                node.get('function_name'),
+                node.get('prefilled_params'),
+                f'{current_path}.function_nodes[{index}]',
+                tools,
+                found,
+            )
+
+        nested = [
+            (item, f'{current_path}.ariums[{index}]')
+            for index, item in _mappings(current.get('ariums'))
+        ]
+        # Reversed, so that they come off the stack in document order.
+        stack.extend(reversed(nested))
 
 
 def _named(kind: str, reference: str, path: str, found: Extraction) -> None:
@@ -352,17 +370,34 @@ def _arguments(
 
 def _models(value: Any, path: str, found: Extraction) -> None:
     """Every ``provider: rootflo`` block, whose ``model_id`` is an LLM config."""
-    if isinstance(value, dict):
-        if value.get('provider') == 'rootflo':
-            where = f'{path}.model_id' if path else 'model_id'
-            found.references.append(
-                id_reference(where, LLM_CONFIG, value.get('model_id'))
-            )
-        for key, item in value.items():
-            _models(item, f'{path}.{key}' if path else str(key), found)
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            _models(item, f'{path}[{index}]', found)
+    # No recursion, and each container once: YAML aliases can repeat one without
+    # end, contain it in itself or nest it very deep.
+    stack = [(value, path)]
+    walked = set()
+    while stack:
+        value, path = stack.pop()
+        if not isinstance(value, (dict, list)) or id(value) in walked:
+            continue
+        walked.add(id(value))
+        if isinstance(value, dict):
+            if value.get('provider') == 'rootflo':
+                where = f'{path}.model_id' if path else 'model_id'
+                found.references.append(
+                    id_reference(where, LLM_CONFIG, value.get('model_id'))
+                )
+            children = [
+                (item, f'{path}.{key}' if path else str(key))
+                for key, item in value.items()
+                if isinstance(item, (dict, list))
+            ]
+        else:
+            children = [
+                (item, f'{path}[{index}]')
+                for index, item in enumerate(value)
+                if isinstance(item, (dict, list))
+            ]
+        # Reversed, so that they come off the stack in document order.
+        stack.extend(reversed(children))
 
 
 def _function_code(code: Any, found: Extraction) -> None:
