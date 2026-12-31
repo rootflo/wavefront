@@ -4,6 +4,7 @@ import { IApiResponse } from '@app/lib/axios';
 // write-only: the API never returns it, only whether one is stored.
 export interface Secret {
   id: string;
+  namespace?: string;
   name: string;
   description: string | null;
   has_value: boolean;

@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import ListHeader, { FilterSelect } from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -22,7 +23,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { useWorkflowUpdatedListener } from './useWorkflowDraftSave';
 import { parseUploadedWorkflow } from './workflow-utils';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const formatCreatedAt = (value?: string) => {
@@ -40,8 +41,11 @@ const WorkflowManagement: React.FC = () => {
   const [view, setView] = useListView('workflows');
   const queryClient = useQueryClient();
   const deleteWorkflow = useDeleteWorkflow(appId);
-  const deletion = useDeleteConfirm<WorkflowListItem>((item) => deleteWorkflow.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<WorkflowListItem>((item) =>
+    deleteWorkflow.mutateAsync({ workflowId: item.id, namespace: item.namespace })
+  );
   const { notifySuccess, notifyError } = useNotifyStore();
+  const { enforced, picked, inNamespace, forNewTab } = useNamespace();
   const [searchTerm, setSearchTerm] = useState('');
   const [namespace, setNamespace] = useState('');
   const [bulkDownloadOpen, setBulkDownloadOpen] = useState(false);
@@ -70,7 +74,7 @@ const WorkflowManagement: React.FC = () => {
   };
 
   const fetchWorkflowYaml = async (workflow: WorkflowListItem) => {
-    const response = await floConsoleService.workflowService.getWorkflow(workflow.id);
+    const response = await floConsoleService.in(workflow.namespace).workflowService.getWorkflow(workflow.id);
     const data = response.data?.data?.data;
     if (!data?.yaml_content) return null;
     return {
@@ -80,7 +84,7 @@ const WorkflowManagement: React.FC = () => {
   };
 
   const handleWorkflowDownload = async (workflow: WorkflowListItem) => {
-    setDownloadingId(workflow.id);
+    setDownloadingId(rowKey(workflow));
     try {
       const file = await fetchWorkflowYaml(workflow);
       if (!file) {
@@ -121,7 +125,7 @@ const WorkflowManagement: React.FC = () => {
   const handleWorkflowUploadMany = async (files: { name: string; content: string }[]) => {
     let created = 0;
     const failed: string[] = [];
-    const uploadNamespace = namespace || 'default';
+    const uploadNamespace = picked || namespace || 'default';
     for (const file of files) {
       try {
         const response = await floConsoleService.workflowService.createWorkflow(
@@ -156,8 +160,10 @@ const WorkflowManagement: React.FC = () => {
     }, [queryClient, appId, namespace])
   );
 
+  const handleUpload = inNamespace(() => setBulkUploadOpen(true));
+
   const handleCreateWorkflow = () => {
-    window.open(`/apps/${appId}/workflows/new`, '_blank', 'noopener');
+    window.open(forNewTab(`/apps/${appId}/workflows/new`), '_blank', 'noopener');
   };
 
   return (
@@ -166,16 +172,18 @@ const WorkflowManagement: React.FC = () => {
         extras={<ListViewToggle view={view} onChange={setView} />}
         search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search workflows' }}
         filters={
-          <FilterSelect
-            label="Namespace"
-            value={namespace || ALL_NAMESPACES}
-            onValueChange={(value) => setNamespace(value === ALL_NAMESPACES ? '' : value)}
-            allValue={ALL_NAMESPACES}
-            options={[
-              { value: ALL_NAMESPACES, label: 'All namespaces' },
-              ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
-            ]}
-          />
+          enforced ? undefined : (
+            <FilterSelect
+              label="Namespace"
+              value={namespace || ALL_NAMESPACES}
+              onValueChange={(value) => setNamespace(value === ALL_NAMESPACES ? '' : value)}
+              allValue={ALL_NAMESPACES}
+              options={[
+                { value: ALL_NAMESPACES, label: 'All namespaces' },
+                ...namespaces.map((ns) => ({ value: ns.name, label: ns.name })),
+              ]}
+            />
+          )
         }
         secondary={[
           {
@@ -184,7 +192,7 @@ const WorkflowManagement: React.FC = () => {
             onClick: () => setBulkDownloadOpen(true),
             disabled: workflows.length === 0,
           },
-          { label: 'Upload', icon: Upload, onClick: () => setBulkUploadOpen(true) },
+          { label: 'Upload', icon: Upload, onClick: handleUpload },
         ]}
         primary={{ label: 'Create workflow', onClick: handleCreateWorkflow }}
         className="md:justify-end"
@@ -210,7 +218,7 @@ const WorkflowManagement: React.FC = () => {
             <>
               {filteredWorkflows.map((workflow) => (
                 <ResourceCard
-                  key={workflow.id}
+                  key={rowKey(workflow)}
                   icon={Workflow}
                   title={workflow.name}
                   metadata={[
@@ -221,14 +229,14 @@ const WorkflowManagement: React.FC = () => {
                       : []),
                     { label: 'Created', value: formatCreatedAt(workflow.created_at) },
                   ]}
-                  onClick={() => navigate(`/apps/${appId}/workflows/${workflow.id}`)}
+                  onClick={() => navigate(itemPath(`/apps/${appId}/workflows/${workflow.id}`, workflow.namespace))}
                   onDeleteClick={() => deletion.ask(workflow)}
                   deleteTitle="Delete workflow"
                   extraActions={[
                     {
                       label: 'Download',
                       icon: Download,
-                      disabled: downloadingId === workflow.id,
+                      disabled: downloadingId === rowKey(workflow),
                       onClick: () => void handleWorkflowDownload(workflow),
                     },
                   ]}
@@ -251,9 +259,9 @@ const WorkflowManagement: React.FC = () => {
               <TableBody>
                 {filteredWorkflows.map((workflow) => (
                   <TableRow
-                    key={workflow.id}
+                    key={rowKey(workflow)}
                     className="cursor-pointer"
-                    onClick={() => navigate(`/apps/${appId}/workflows/${workflow.id}`)}
+                    onClick={() => navigate(itemPath(`/apps/${appId}/workflows/${workflow.id}`, workflow.namespace))}
                   >
                     <TableCell className="max-w-[220px] truncate font-medium" title={workflow.name}>
                       {workflow.name}
@@ -284,7 +292,7 @@ const WorkflowManagement: React.FC = () => {
                           variant="ghost"
                           size="sm"
                           title="Download"
-                          loading={downloadingId === workflow.id}
+                          loading={downloadingId === rowKey(workflow)}
                           onClick={() => void handleWorkflowDownload(workflow)}
                         >
                           <Download className="h-4 w-4" />
@@ -315,7 +323,7 @@ const WorkflowManagement: React.FC = () => {
         description="Select workflows to download. Each file is named after the workflow."
         emptyLabel="No workflows available"
         items={workflows}
-        getItemId={(workflow) => workflow.id}
+        getItemId={rowKey}
         getItemLabel={(workflow) => getYamlFilename(workflow.name)}
         onDownload={handleWorkflowDownloadMany}
       />

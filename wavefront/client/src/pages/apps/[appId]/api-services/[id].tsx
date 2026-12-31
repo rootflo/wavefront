@@ -1,3 +1,5 @@
+import { useItemNamespace } from '@app/hooks/use-namespace';
+import { onePerId } from '@app/lib/namespace';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
 import DetailActions from '@app/components/DetailActions';
 import MobileBackButton from '@app/components/MobileBackButton';
@@ -44,12 +46,16 @@ const ApiServiceDetail: React.FC = () => {
   const { app: appId, id } = useParams<{ app: string; id: string }>();
   const navigate = useNavigate();
   const { notifyError } = useNotifyStore();
+  // Of the service that was opened: a copy in another namespace has the same id
+  const namespace = useItemNamespace();
   const updateApiService = useUpdateApiService(appId);
   const deleteApiService = useDeleteApiService(appId);
 
-  const { data: service, isLoading: serviceLoading } = useGetApiService(appId, id);
+  const { data: service, isLoading: serviceLoading } = useGetApiService(appId, id, namespace);
   // Names only, for the secret pickers; fetched once editing starts.
-  const { data: secrets = [] } = useGetSecrets(appId, editing);
+  const { data: allSecrets = [] } = useGetSecrets(appId, editing);
+  // A service names a secret, so one choice per name: the one of its own namespace
+  const secrets = onePerId(allSecrets, namespace ?? service?.namespace, (secret) => secret.name);
 
   const form = useForm<ApiServiceForm>({
     resolver: zodResolver(apiServiceFormSchema),
@@ -129,7 +135,7 @@ const ApiServiceDetail: React.FC = () => {
     const finalYaml = view === 'form' ? generateYaml(formValues) : yamlContent;
 
     updateApiService.mutate(
-      { serviceId: id, yamlContent: finalYaml },
+      { serviceId: id, yamlContent: finalYaml, namespace },
       {
         onSuccess: () => {
           setYamlContent(finalYaml);
@@ -143,7 +149,7 @@ const ApiServiceDetail: React.FC = () => {
 
   const handleDelete = () => {
     if (!id || !appId) return;
-    deleteApiService.mutate(id, { onSuccess: () => navigate(`/apps/${appId}/api-services`) });
+    deleteApiService.mutate({ serviceId: id, namespace }, { onSuccess: () => navigate(`/apps/${appId}/api-services`) });
   };
 
   const handleAddHeader = () => {

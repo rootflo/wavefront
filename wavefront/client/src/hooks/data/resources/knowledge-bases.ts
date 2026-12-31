@@ -26,24 +26,27 @@ const getKnowledgeBasesQueryFn = async (): Promise<KbData[]> => {
   return [];
 };
 
-const getKnowledgeBaseQueryFn = async (kbId: string): Promise<KbData | null> => {
-  const response = await floConsoleService.knowledgeBaseService.getKnowledgeBase(kbId);
+const getKnowledgeBaseQueryFn = async (kbId: string, namespace?: string): Promise<KbData | null> => {
+  const response = await floConsoleService.in(namespace).knowledgeBaseService.getKnowledgeBase(kbId);
   if (response.data?.data) {
     return response.data.data;
   }
   return null;
 };
 
-const getKnowledgeBaseDocumentsQueryFn = async (kbId: string): Promise<DocumentData[]> => {
-  const response = await floConsoleService.knowledgeBaseService.listKnowledgeBaseDocuments(kbId);
+const getKnowledgeBaseDocumentsQueryFn = async (kbId: string, namespace?: string): Promise<DocumentData[]> => {
+  const response = await floConsoleService.in(namespace).knowledgeBaseService.listKnowledgeBaseDocuments(kbId);
   if (response.data?.data?.resources) {
     return response.data.data.resources;
   }
   return [];
 };
 
-const getKnowledgeBaseIndexStatusQueryFn = async (kbId: string): Promise<KnowledgeBaseIndexStatusData | null> => {
-  const response = await floConsoleService.knowledgeBaseService.getKnowledgeBaseIndexStatus(kbId);
+const getKnowledgeBaseIndexStatusQueryFn = async (
+  kbId: string,
+  namespace?: string
+): Promise<KnowledgeBaseIndexStatusData | null> => {
+  const response = await floConsoleService.in(namespace).knowledgeBaseService.getKnowledgeBaseIndexStatus(kbId);
   return response.data?.data ?? null;
 };
 
@@ -53,22 +56,24 @@ export const useGetKnowledgeBases = (appId: string | undefined): UseQueryResult<
 
 export const useGetKnowledgeBase = (
   appId: string | undefined,
-  kbId: string | undefined
+  kbId: string | undefined,
+  namespace?: string
 ): UseQueryResult<KbData | null, Error> => {
   return useQueryInit(
-    getKnowledgeBaseKey(appId || '', kbId || ''),
-    () => getKnowledgeBaseQueryFn(kbId!),
+    getKnowledgeBaseKey(appId || '', kbId || '', namespace),
+    () => getKnowledgeBaseQueryFn(kbId!, namespace),
     !!appId && !!kbId
   );
 };
 
 export const useGetKnowledgeBaseDocuments = (
   appId: string | undefined,
-  kbId: string | undefined
+  kbId: string | undefined,
+  namespace?: string
 ): UseQueryResult<DocumentData[], Error> => {
   return useQueryInit(
-    getKnowledgeBaseDocumentsKey(appId || '', kbId || ''),
-    () => getKnowledgeBaseDocumentsQueryFn(kbId!),
+    getKnowledgeBaseDocumentsKey(appId || '', kbId || '', namespace),
+    () => getKnowledgeBaseDocumentsQueryFn(kbId!, namespace),
     !!appId && !!kbId
   );
 };
@@ -79,11 +84,12 @@ const INDEX_STATUS_POLL_MS = 5000;
 
 export const useGetKnowledgeBaseIndexStatus = (
   appId: string | undefined,
-  kbId: string | undefined
+  kbId: string | undefined,
+  namespace?: string
 ): UseQueryResult<KnowledgeBaseIndexStatusData | null, Error> => {
   return useQuery({
-    queryKey: getKnowledgeBaseIndexStatusKey(appId || '', kbId || ''),
-    queryFn: () => getKnowledgeBaseIndexStatusQueryFn(kbId!),
+    queryKey: getKnowledgeBaseIndexStatusKey(appId || '', kbId || '', namespace),
+    queryFn: () => getKnowledgeBaseIndexStatusQueryFn(kbId!, namespace),
     enabled: !!appId && !!kbId,
     retry: false,
     refetchOnWindowFocus: false,
@@ -107,8 +113,15 @@ export const useCreateKnowledgeBase = (appId: string | undefined) =>
 
 export const useUpdateKnowledgeBase = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ kbId, payload }: { kbId: string; payload: UpdateKnowledgeBasePayload }) =>
-      floConsoleService.knowledgeBaseService.updateKnowledgeBase(kbId, payload),
+    mutationFn: ({
+      kbId,
+      payload,
+      namespace,
+    }: {
+      kbId: string;
+      payload: UpdateKnowledgeBasePayload;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).knowledgeBaseService.updateKnowledgeBase(kbId, payload),
     successMessage: (_, { payload }) => `Knowledge Base '${payload.name}' updated successfully`,
     errorMessage: 'Failed to update knowledge base',
     invalidate: ({ kbId }) => (appId ? [getKnowledgeBasesKey(appId), getKnowledgeBaseKey(appId, kbId)] : []),
@@ -116,7 +129,8 @@ export const useUpdateKnowledgeBase = (appId: string | undefined) =>
 
 export const useDeleteKnowledgeBase = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (kbId: string) => floConsoleService.knowledgeBaseService.deleteKnowledgeBase(kbId),
+    mutationFn: ({ kbId, namespace }: { kbId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).knowledgeBaseService.deleteKnowledgeBase(kbId),
     successMessage: 'Knowledge base deleted successfully',
     errorMessage: 'Failed to delete knowledge base',
     invalidate: () => [appId && getKnowledgeBasesKey(appId)],
@@ -128,8 +142,8 @@ const documentKeys = (appId: string | undefined, kbId: string) =>
 
 export const useUploadKnowledgeBaseDocument = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ kbId, file }: { kbId: string; file: File }) =>
-      floConsoleService.knowledgeBaseService.uploadDocument(kbId, file),
+    mutationFn: ({ kbId, file, namespace }: { kbId: string; file: File; namespace?: string }) =>
+      floConsoleService.in(namespace).knowledgeBaseService.uploadDocument(kbId, file),
     successMessage: (_, { file }) => `${file.name} uploaded successfully.`,
     errorMessage: 'Failed to upload the document.',
     invalidate: ({ kbId }) => documentKeys(appId, kbId),
@@ -137,8 +151,8 @@ export const useUploadKnowledgeBaseDocument = (appId: string | undefined) =>
 
 export const useDeleteKnowledgeBaseDocument = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ kbId, documentId }: { kbId: string; documentId: string }) =>
-      floConsoleService.knowledgeBaseService.deleteDocument(kbId, documentId),
+    mutationFn: ({ kbId, documentId, namespace }: { kbId: string; documentId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).knowledgeBaseService.deleteDocument(kbId, documentId),
     successMessage: 'Document deleted successfully.',
     errorMessage: 'Failed to delete document.',
     invalidate: ({ kbId }) => documentKeys(appId, kbId),

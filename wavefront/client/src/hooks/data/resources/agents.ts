@@ -16,8 +16,8 @@ const getAgentsQueryFn = async (namespace?: string): Promise<AgentListItem[]> =>
   return [];
 };
 
-const getAgentQueryFn = async (agentId: string, version?: number): Promise<AgentApi | null> => {
-  const response = await floConsoleService.agentService.getAgent(agentId, version);
+const getAgentQueryFn = async (agentId: string, version?: number, namespace?: string): Promise<AgentApi | null> => {
+  const response = await floConsoleService.in(namespace).agentService.getAgent(agentId, version);
   if (response.data?.data?.data) {
     return {
       id: response.data.data.data.id,
@@ -33,8 +33,8 @@ const getAgentQueryFn = async (agentId: string, version?: number): Promise<Agent
   return null;
 };
 
-const getAgentVersionsQueryFn = async (agentId: string): Promise<EntityVersion[]> => {
-  const response = await floConsoleService.agentService.listAgentVersions(agentId);
+const getAgentVersionsQueryFn = async (agentId: string, namespace?: string): Promise<EntityVersion[]> => {
+  const response = await floConsoleService.in(namespace).agentService.listAgentVersions(agentId);
   if (response.data?.meta?.status === 'success' && response.data.data?.data) {
     return response.data.data.data.versions;
   }
@@ -48,22 +48,24 @@ export const useGetAgents = (appId: string | undefined, namespace?: string): Use
 export const useGetAgent = (
   appId: string | undefined,
   agentId: string | undefined,
-  version?: number
+  version?: number,
+  namespace?: string
 ): UseQueryResult<AgentApi | null, Error> => {
   return useQueryInit(
-    getAgentKey(appId || '', agentId || '', version),
-    () => getAgentQueryFn(agentId!, version),
+    getAgentKey(appId || '', agentId || '', version, namespace),
+    () => getAgentQueryFn(agentId!, version, namespace),
     !!appId && !!agentId
   );
 };
 
 export const useGetAgentVersions = (
   appId: string | undefined,
-  agentId: string | undefined
+  agentId: string | undefined,
+  namespace?: string
 ): UseQueryResult<EntityVersion[], Error> => {
   return useQueryInit(
-    getAgentVersionsKey(appId || '', agentId || ''),
-    () => getAgentVersionsQueryFn(agentId!),
+    getAgentVersionsKey(appId || '', agentId || '', namespace),
+    () => getAgentVersionsQueryFn(agentId!, namespace),
     !!appId && !!agentId
   );
 };
@@ -72,26 +74,27 @@ export const useGetAgentVersions = (
 
 export const useDeleteAgent = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (agentId: string) => floConsoleService.agentService.deleteAgent(agentId),
+    mutationFn: ({ agentId, namespace }: { agentId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).agentService.deleteAgent(agentId),
     successMessage: 'Agent deleted successfully',
     errorMessage: 'Failed to delete agent',
     invalidate: () => [appId && getAgentsKey(appId)],
   });
 
-export const usePromoteAgentVersion = (appId: string | undefined, agentId: string | undefined) =>
+export const usePromoteAgentVersion = (appId: string | undefined, agentId: string | undefined, namespace?: string) =>
   useResourceMutation({
     mutationFn: ({ agentId, version }: { agentId: string; version: number }) =>
-      floConsoleService.agentService.promoteAgentVersion(agentId, version),
+      floConsoleService.in(namespace).agentService.promoteAgentVersion(agentId, version),
     successMessage: 'Version promoted successfully',
     errorMessage: 'Failed to promote version',
     invalidate: () =>
       appId && agentId ? [getAgentVersionsKey(appId, agentId), getAgentKey(appId, agentId), getAgentsKey(appId)] : [],
   });
 
-export const useDeleteAgentVersion = (appId: string | undefined, agentId: string | undefined) =>
+export const useDeleteAgentVersion = (appId: string | undefined, agentId: string | undefined, namespace?: string) =>
   useResourceMutation({
     mutationFn: ({ agentId, version }: { agentId: string; version: number }) =>
-      floConsoleService.agentService.deleteAgentVersion(agentId, version),
+      floConsoleService.in(namespace).agentService.deleteAgentVersion(agentId, version),
     successMessage: 'Version deleted successfully',
     errorMessage: 'Failed to delete version',
     invalidate: () => (appId && agentId ? [getAgentVersionsKey(appId, agentId), getAgentKey(appId, agentId)] : []),
@@ -116,8 +119,14 @@ export const useCreateAgent = (appId: string | undefined) =>
 
 export const useUpdateAgent = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ agentId, yamlContent, version, createNewVersion = false }: SavedYaml & { agentId: string }) =>
-      floConsoleService.agentService.updateAgent(agentId, yamlContent, version, createNewVersion),
+    mutationFn: ({
+      agentId,
+      yamlContent,
+      version,
+      createNewVersion = false,
+      namespace,
+    }: SavedYaml & { agentId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).agentService.updateAgent(agentId, yamlContent, version, createNewVersion),
     successMessage: (_, { createNewVersion }) => savedVersionMessage('Agent', createNewVersion),
     errorMessage: 'Failed to update agent',
     invalidate: ({ agentId }) =>

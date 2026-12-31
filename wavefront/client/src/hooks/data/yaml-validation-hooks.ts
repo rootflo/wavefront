@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { yamlValidationService } from '@app/api/yaml-validation-service';
+import floConsoleService from '@app/api';
 import { YamlValidationResponse, YamlValidationResult } from '@app/types/yaml-validation';
 
 export interface ValidateYamlVariables {
@@ -19,9 +19,12 @@ const unwrapResult = (response: YamlValidationResponse): YamlValidationResult =>
  * Resolves to `{ valid, errors: [{ path, message }] }`; invalid YAML is a result,
  * not an error, so no notification is raised here.
  */
-export const useValidateAgentYaml = () =>
+export const useValidateAgentYaml = (namespace?: string) =>
   useMutation<YamlValidationResult, Error, ValidateYamlVariables>({
-    mutationFn: async ({ yamlContent }) => unwrapResult(await yamlValidationService.validateAgentYaml(yamlContent)),
+    mutationFn: async ({ yamlContent }) => {
+      const service = floConsoleService.in(namespace).yamlValidationService;
+      return unwrapResult(await service.validateAgentYaml(yamlContent));
+    },
   });
 
 /**
@@ -29,7 +32,10 @@ export const useValidateAgentYaml = () =>
  * Resolves to `{ valid, errors: [{ path, message }] }`; invalid YAML is a result,
  * not an error, so no notification is raised here.
  */
-export const useValidateWorkflowYaml = () =>
+export const useValidateWorkflowYaml = (namespace?: string) =>
   useMutation<YamlValidationResult, Error, ValidateYamlVariables>({
-    mutationFn: async ({ yamlContent }) => unwrapResult(await yamlValidationService.validateWorkflowYaml(yamlContent)),
+    mutationFn: async ({ yamlContent }) => {
+      const service = floConsoleService.in(namespace).yamlValidationService;
+      return unwrapResult(await service.validateWorkflowYaml(yamlContent));
+    },
   });

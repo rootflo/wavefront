@@ -32,8 +32,8 @@ export const useCreateSecret = (appId: string | undefined) =>
 
 export const useUpdateSecret = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ secretId, data }: { secretId: string; data: UpdateSecretRequest }) =>
-      floConsoleService.secretService.updateSecret(secretId, data),
+    mutationFn: ({ secretId, data, namespace }: { secretId: string; data: UpdateSecretRequest; namespace?: string }) =>
+      floConsoleService.in(namespace).secretService.updateSecret(secretId, data),
     successMessage: (_, { data }) =>
       data.value !== undefined ? 'Secret value rotated' : 'Secret updated successfully',
     errorMessage: 'Failed to update secret',
@@ -43,7 +43,8 @@ export const useUpdateSecret = (appId: string | undefined) =>
 
 export const useDeleteSecret = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (secretId: string) => floConsoleService.secretService.deleteSecret(secretId),
+    mutationFn: ({ secretId, namespace }: { secretId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).secretService.deleteSecret(secretId),
     successMessage: 'Secret deleted successfully',
     // A 409 (still referenced) is shown by the page with the referencing services.
     errorMessage: false,

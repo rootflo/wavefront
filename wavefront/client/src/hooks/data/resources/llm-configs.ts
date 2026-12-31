@@ -15,8 +15,8 @@ const getLLMConfigsQueryFn = async (): Promise<LLMInferenceConfig[]> => {
   return [];
 };
 
-const getLLMConfigQueryFn = async (configId: string): Promise<LLMInferenceConfig | null> => {
-  const response = await floConsoleService.llmInferenceService.getLLMConfig(configId);
+const getLLMConfigQueryFn = async (configId: string, namespace?: string): Promise<LLMInferenceConfig | null> => {
+  const response = await floConsoleService.in(namespace).llmInferenceService.getLLMConfig(configId);
   if (response.data?.data) {
     return response.data.data;
   }
@@ -29,11 +29,12 @@ export const useGetLLMConfigs = (appId: string | undefined): UseQueryResult<LLMI
 
 export const useGetLLMConfig = (
   appId: string | undefined,
-  configId: string | undefined
+  configId: string | undefined,
+  namespace?: string
 ): UseQueryResult<LLMInferenceConfig | null, Error> => {
   return useQueryInit(
-    getLLMConfigKey(appId || '', configId || ''),
-    () => getLLMConfigQueryFn(configId!),
+    getLLMConfigKey(appId || '', configId || '', namespace),
+    () => getLLMConfigQueryFn(configId!, namespace),
     !!appId && !!configId
   );
 };
@@ -50,8 +51,15 @@ export const useCreateLLMConfig = (appId: string | undefined) =>
 
 export const useUpdateLLMConfig = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ configId, data }: { configId: string; data: UpdateLLMConfigRequest }) =>
-      floConsoleService.llmInferenceService.updateLLMConfig(configId, data),
+    mutationFn: ({
+      configId,
+      data,
+      namespace,
+    }: {
+      configId: string;
+      data: UpdateLLMConfigRequest;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).llmInferenceService.updateLLMConfig(configId, data),
     successMessage: 'Model updated successfully',
     errorMessage: 'Failed to update model',
     invalidate: ({ configId }) => (appId ? [getLLMConfigKey(appId, configId), getLLMConfigsKey(appId)] : []),
@@ -59,7 +67,8 @@ export const useUpdateLLMConfig = (appId: string | undefined) =>
 
 export const useDeleteLLMConfig = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (configId: string) => floConsoleService.llmInferenceService.deleteLLMConfig(configId),
+    mutationFn: ({ configId, namespace }: { configId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).llmInferenceService.deleteLLMConfig(configId),
     successMessage: 'Model deleted successfully',
     errorMessage: 'Failed to delete model',
     invalidate: () => [appId && getLLMConfigsKey(appId)],

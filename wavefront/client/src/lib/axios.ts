@@ -3,7 +3,7 @@ import { TOKEN_KEY } from '@app/lib/constants';
 import { getRouteAppId } from '@app/lib/current-app';
 import { clearSession } from '@app/lib/session';
 import { extractErrorMessage } from '@app/lib/errors';
-import { useAuthStore, useNotifyStore } from '@app/store';
+import { namespaceHeaders, useAuthStore, useNotifyStore } from '@app/store';
 import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 
 export interface Meta {
@@ -37,6 +37,11 @@ axiosInstance.interceptors.request.use(
         throw new Error(`${config.url} needs an app, but this page is not inside one`);
       }
       config.url = config.url.replace(':appId', encodeURIComponent(appId));
+    }
+
+    // A namespace the call names itself wins over the picked one
+    for (const [name, value] of Object.entries(namespaceHeaders(config.url ?? ''))) {
+      if (!config.headers.has(name)) config.headers.set(name, value);
     }
 
     return config;

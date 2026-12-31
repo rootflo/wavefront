@@ -20,8 +20,8 @@ const getVoiceAgentsQueryFn = async (): Promise<VoiceAgentListItem[]> => {
   return [];
 };
 
-const getVoiceAgentQueryFn = async (agentId: string): Promise<VoiceAgent | null> => {
-  const response = await floConsoleService.voiceAgentService.getVoiceAgent(agentId);
+const getVoiceAgentQueryFn = async (agentId: string, namespace?: string): Promise<VoiceAgent | null> => {
+  const response = await floConsoleService.in(namespace).voiceAgentService.getVoiceAgent(agentId);
   if (response.data?.data) {
     return response.data.data;
   }
@@ -34,11 +34,12 @@ export const useGetVoiceAgents = (appId: string | undefined): UseQueryResult<Voi
 
 export const useGetVoiceAgent = (
   appId: string | undefined,
-  agentId: string | undefined
+  agentId: string | undefined,
+  namespace?: string
 ): UseQueryResult<VoiceAgent | null, Error> => {
   return useQueryInit(
-    getVoiceAgentKey(appId || '', agentId || ''),
-    () => getVoiceAgentQueryFn(agentId!),
+    getVoiceAgentKey(appId || '', agentId || '', namespace),
+    () => getVoiceAgentQueryFn(agentId!, namespace),
     !!appId && !!agentId
   );
 };
@@ -82,8 +83,15 @@ export const useCreateVoiceAgent = (appId: string | undefined) =>
 
 export const useUpdateVoiceAgent = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ agentId, data }: { agentId: string; data: Partial<UpdateVoiceAgentRequest> }) =>
-      floConsoleService.voiceAgentService.updateVoiceAgent(agentId, data),
+    mutationFn: ({
+      agentId,
+      data,
+      namespace,
+    }: {
+      agentId: string;
+      data: Partial<UpdateVoiceAgentRequest>;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).voiceAgentService.updateVoiceAgent(agentId, data),
     successMessage: 'Voice agent updated successfully',
     errorMessage: 'Failed to update voice agent',
     invalidate: ({ agentId }) => (appId ? [getVoiceAgentsKey(appId), getVoiceAgentKey(appId, agentId)] : []),
@@ -91,7 +99,8 @@ export const useUpdateVoiceAgent = (appId: string | undefined) =>
 
 export const useDeleteVoiceAgent = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (agentId: string) => floConsoleService.voiceAgentService.deleteVoiceAgent(agentId),
+    mutationFn: ({ agentId, namespace }: { agentId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).voiceAgentService.deleteVoiceAgent(agentId),
     successMessage: 'Voice agent deleted successfully',
     errorMessage: 'Failed to delete voice agent',
     invalidate: () => [appId && getVoiceAgentsKey(appId)],

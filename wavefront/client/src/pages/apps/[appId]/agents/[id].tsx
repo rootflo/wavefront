@@ -11,6 +11,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
 import { ArrowLeft, MoreVertical } from 'lucide-react';
 import { useDeleteAgent, usePromoteAgentVersion, useDeleteAgentVersion, useUpdateAgent } from '@app/hooks';
+import { onePerId } from '@app/lib/namespace';
+import { useItemNamespace } from '@app/hooks/use-namespace';
 import { useGetAgent, useGetAgentVersions, useGetLLMConfigs, useGetTools } from '@app/hooks';
 import { useNotifyStore } from '@app/store';
 import { AgentStreamEvent } from '@app/types/agent';
@@ -29,6 +31,8 @@ const AgentDetail: React.FC = () => {
   const navigate = useNavigate();
   const { notifyError } = useNotifyStore();
   const updateAgent = useUpdateAgent(appId);
+  // Of the agent that was opened: a copy in another namespace has the same id
+  const namespace = useItemNamespace();
 
   const [showUploadMenu, setShowUploadMenu] = useState(false);
   // Images and documents attached to the next message
@@ -77,13 +81,17 @@ const AgentDetail: React.FC = () => {
   const pendingToolsHydrationRef = useRef(true);
 
   // Fetch data using hooks
-  const { data: agent, isLoading: agentLoading } = useGetAgent(appId, id, selectedVersion);
-  const { data: agentVersions = [], isLoading: versionsLoading } = useGetAgentVersions(appId, id);
-  const { data: llmConfigs = [], isLoading: loadingConfigs } = useGetLLMConfigs(appId);
+  const { data: agent, isLoading: agentLoading } = useGetAgent(appId, id, selectedVersion, namespace);
+  const { data: agentVersions = [], isLoading: versionsLoading } = useGetAgentVersions(appId, id, namespace);
+  const { data: allLLMConfigs = [], isLoading: loadingConfigs } = useGetLLMConfigs(appId);
+  const llmConfigs = useMemo(
+    () => onePerId(allLLMConfigs, namespace ?? agent?.namespace),
+    [allLLMConfigs, namespace, agent?.namespace]
+  );
   const { data: availableTools = [] } = useGetTools(appId);
   const deleteAgentMutation = useDeleteAgent(appId);
-  const promoteVersionMutation = usePromoteAgentVersion(appId, id);
-  const deleteVersionMutation = useDeleteAgentVersion(appId, id);
+  const promoteVersionMutation = usePromoteAgentVersion(appId, id, namespace);
+  const deleteVersionMutation = useDeleteAgentVersion(appId, id, namespace);
 
   // Version currently shown (falls back to the agent's current_version).
   const displayVersion = selectedVersion ?? agent?.current_version;
@@ -151,6 +159,7 @@ const AgentDetail: React.FC = () => {
       yamlContent,
       version: displayVersion,
       createNewVersion: options.createNewVersion,
+      namespace,
     });
   };
 
@@ -180,12 +189,15 @@ const AgentDetail: React.FC = () => {
 
   const handleDeleteConfirm = () => {
     if (!deleteItem) return;
-    deleteAgentMutation.mutate(deleteItem.id, {
-      onSuccess: () => {
-        setDeleteItem(null);
-        navigate(`/apps/${appId}/agents`);
-      },
-    });
+    deleteAgentMutation.mutate(
+      { agentId: deleteItem.id, namespace },
+      {
+        onSuccess: () => {
+          setDeleteItem(null);
+          navigate(`/apps/${appId}/agents`);
+        },
+      }
+    );
   };
 
   const handleRunInference = async () => {
@@ -290,14 +302,16 @@ const AgentDetail: React.FC = () => {
       if (listenEventsEnabled) {
         await handleStreamingInference(inputs, variables);
       } else {
-        const result = await floConsoleService.agentService.runInference(
-          id,
-          inputs,
-          variables,
-          selectedLLMConfigId || undefined,
-          selectedTools.length > 0 ? selectedTools.map((tool) => tool.value) : undefined,
-          selectedVersion
-        );
+        const result = await floConsoleService
+          .in(namespace)
+          .agentService.runInference(
+            id,
+            inputs,
+            variables,
+            selectedLLMConfigId || undefined,
+            selectedTools.length > 0 ? selectedTools.map((tool) => tool.value) : undefined,
+            selectedVersion
+          );
         const responseData = (result as { data?: { data?: { data?: { result?: string | object } } } }).data?.data?.data;
         const agentResponse =
           typeof responseData?.result === 'string'
@@ -354,7 +368,7 @@ const AgentDetail: React.FC = () => {
     };
 
     try {
-      await floConsoleService.agentService.streamInference(id, inputs, variables, {
+      await floConsoleService.in(namespace).agentService.streamInference(id, inputs, variables, {
         llmInferenceConfigId: selectedLLMConfigId || undefined,
         toolNames: selectedTools.length > 0 ? selectedTools.map((tool) => tool.value) : undefined,
         version: selectedVersion,
@@ -577,6 +591,7 @@ const AgentDetail: React.FC = () => {
               setSelectedTools(updatedSelectedTools);
             }}
             saving={updateAgent.isPending}
+            namespace={namespace}
           />
 
           {appId && id ? (

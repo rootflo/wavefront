@@ -15,8 +15,8 @@ const getOAuthAppsQueryFn = async (): Promise<OAuthApp[]> => {
   return [];
 };
 
-const getOAuthAppQueryFn = async (oauthAppId: string): Promise<OAuthApp | null> => {
-  const response = await floConsoleService.oauthAppService.getOAuthApp(oauthAppId);
+const getOAuthAppQueryFn = async (oauthAppId: string, namespace?: string): Promise<OAuthApp | null> => {
+  const response = await floConsoleService.in(namespace).oauthAppService.getOAuthApp(oauthAppId);
   return response.data?.data?.app ?? null;
 };
 
@@ -26,11 +26,12 @@ export const useGetOAuthApps = (appId: string | undefined): UseQueryResult<OAuth
 
 export const useGetOAuthApp = (
   appId: string | undefined,
-  oauthAppId: string | undefined
+  oauthAppId: string | undefined,
+  namespace?: string
 ): UseQueryResult<OAuthApp | null, Error> => {
   return useQueryInit(
-    getOAuthAppKey(appId || '', oauthAppId || ''),
-    () => getOAuthAppQueryFn(oauthAppId!),
+    getOAuthAppKey(appId || '', oauthAppId || '', namespace),
+    () => getOAuthAppQueryFn(oauthAppId!, namespace),
     !!appId && !!oauthAppId
   );
 };
@@ -47,8 +48,15 @@ export const useCreateOAuthApp = (appId: string | undefined) =>
 
 export const useUpdateOAuthApp = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ oauthAppId, data }: { oauthAppId: string; data: UpdateOAuthAppRequest }) =>
-      floConsoleService.oauthAppService.updateOAuthApp(oauthAppId, data),
+    mutationFn: ({
+      oauthAppId,
+      data,
+      namespace,
+    }: {
+      oauthAppId: string;
+      data: UpdateOAuthAppRequest;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).oauthAppService.updateOAuthApp(oauthAppId, data),
     successMessage: 'OAuth app updated successfully',
     errorMessage: 'Failed to update OAuth app',
     invalidate: ({ oauthAppId }) => (appId ? [getOAuthAppsKey(appId), getOAuthAppKey(appId, oauthAppId)] : []),
@@ -56,10 +64,19 @@ export const useUpdateOAuthApp = (appId: string | undefined) =>
 
 export const useSetOAuthAppEnabled = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ oauthAppId, enabled }: { oauthAppId: string; name: string; enabled: boolean }) =>
-      enabled
-        ? floConsoleService.oauthAppService.enableOAuthApp(oauthAppId)
-        : floConsoleService.oauthAppService.disableOAuthApp(oauthAppId),
+    mutationFn: ({
+      oauthAppId,
+      enabled,
+      namespace,
+    }: {
+      oauthAppId: string;
+      name: string;
+      enabled: boolean;
+      namespace?: string;
+    }) => {
+      const service = floConsoleService.in(namespace).oauthAppService;
+      return enabled ? service.enableOAuthApp(oauthAppId) : service.disableOAuthApp(oauthAppId);
+    },
     successMessage: (_, { name, enabled }) => `${name} ${enabled ? 'enabled' : 'disabled'}`,
     errorMessage: 'Failed to update OAuth app',
     invalidate: ({ oauthAppId }) => (appId ? [getOAuthAppsKey(appId), getOAuthAppKey(appId, oauthAppId)] : []),
@@ -67,7 +84,8 @@ export const useSetOAuthAppEnabled = (appId: string | undefined) =>
 
 export const useDeleteOAuthApp = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (oauthAppId: string) => floConsoleService.oauthAppService.deleteOAuthApp(oauthAppId),
+    mutationFn: ({ oauthAppId, namespace }: { oauthAppId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).oauthAppService.deleteOAuthApp(oauthAppId),
     successMessage: 'OAuth app deleted successfully',
     errorMessage: 'Failed to delete OAuth app',
     invalidate: () => [appId && getOAuthAppsKey(appId)],

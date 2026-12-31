@@ -12,6 +12,7 @@ import {
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@wavefront/ui/form';
 import { Popover, PopoverContent, PopoverTrigger } from '@wavefront/ui/popover';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@wavefront/ui/tabs';
+import { onePerId } from '@app/lib/namespace';
 import { cn } from '@app/lib/utils';
 import { ToolsDetailsData } from '@app/types/tool';
 import { useNotifyStore } from '@app/store';
@@ -51,6 +52,8 @@ interface EditAgentDialogProps {
   saving: boolean;
   /** The version currently being edited (for context in the header). */
   editingVersion?: number;
+  /** Of the agent being edited. */
+  namespace?: string;
 }
 
 const toToolOption = (tool: ToolsDetailsData): AgentToolOption => {
@@ -72,16 +75,18 @@ const EditAgentDialog: React.FC<EditAgentDialogProps> = ({
   onSave,
   saving,
   editingVersion,
+  namespace,
 }) => {
   const [toolsComboboxOpen, setToolsComboboxOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [submitAction, setSubmitAction] = useState<'save' | 'new' | null>(null);
   const { notifyError } = useNotifyStore();
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
-  const validateYaml = useValidateAgentYaml();
+  const validateYaml = useValidateAgentYaml(namespace);
   const validating = validateYaml.isPending;
 
-  const { data: llmConfigs = [] } = useGetLLMConfigs(appId);
+  const { data: allLLMConfigs = [] } = useGetLLMConfigs(appId);
+  const llmConfigs = useMemo(() => onePerId(allLLMConfigs, namespace), [allLLMConfigs, namespace]);
 
   const form = useForm<EditAgentInput>({
     resolver: zodResolver(editAgentSchema),

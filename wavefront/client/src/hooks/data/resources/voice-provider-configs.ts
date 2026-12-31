@@ -24,16 +24,16 @@ const getSttConfigsQueryFn = async (): Promise<SttConfig[]> => {
   return [];
 };
 
-const getTtsConfigQueryFn = async (configId: string): Promise<TtsConfig | null> => {
-  const response = await floConsoleService.ttsConfigService.getTtsConfig(configId);
+const getTtsConfigQueryFn = async (configId: string, namespace?: string): Promise<TtsConfig | null> => {
+  const response = await floConsoleService.in(namespace).ttsConfigService.getTtsConfig(configId);
   if (response.data?.data) {
     return response.data.data;
   }
   return null;
 };
 
-const getSttConfigQueryFn = async (configId: string): Promise<SttConfig | null> => {
-  const response = await floConsoleService.sttConfigService.getSttConfig(configId);
+const getSttConfigQueryFn = async (configId: string, namespace?: string): Promise<SttConfig | null> => {
+  const response = await floConsoleService.in(namespace).sttConfigService.getSttConfig(configId);
   if (response.data?.data) {
     return response.data.data;
   }
@@ -50,22 +50,24 @@ export const useGetSttConfigs = (appId: string | undefined): UseQueryResult<SttC
 
 export const useGetTtsConfig = (
   appId: string | undefined,
-  configId: string | undefined
+  configId: string | undefined,
+  namespace?: string
 ): UseQueryResult<TtsConfig | null, Error> => {
   return useQueryInit(
-    getTtsConfigKey(appId || '', configId || ''),
-    () => getTtsConfigQueryFn(configId!),
+    getTtsConfigKey(appId || '', configId || '', namespace),
+    () => getTtsConfigQueryFn(configId!, namespace),
     !!appId && !!configId
   );
 };
 
 export const useGetSttConfig = (
   appId: string | undefined,
-  configId: string | undefined
+  configId: string | undefined,
+  namespace?: string
 ): UseQueryResult<SttConfig | null, Error> => {
   return useQueryInit(
-    getSttConfigKey(appId || '', configId || ''),
-    () => getSttConfigQueryFn(configId!),
+    getSttConfigKey(appId || '', configId || '', namespace),
+    () => getSttConfigQueryFn(configId!, namespace),
     !!appId && !!configId
   );
 };
@@ -85,9 +87,9 @@ const api = {
     label: 'STT',
     create: (data: CreateVoiceProviderConfigRequest) =>
       floConsoleService.sttConfigService.createSttConfig(data as CreateSttConfigRequest),
-    update: (id: string, data: UpdateVoiceProviderConfigRequest) =>
-      floConsoleService.sttConfigService.updateSttConfig(id, data),
-    remove: (id: string) => floConsoleService.sttConfigService.deleteSttConfig(id),
+    update: (id: string, data: UpdateVoiceProviderConfigRequest, namespace?: string) =>
+      floConsoleService.in(namespace).sttConfigService.updateSttConfig(id, data),
+    remove: (id: string, namespace?: string) => floConsoleService.in(namespace).sttConfigService.deleteSttConfig(id),
     listKey: getSttConfigsKey,
     itemKey: getSttConfigKey,
   },
@@ -95,9 +97,9 @@ const api = {
     label: 'TTS',
     create: (data: CreateVoiceProviderConfigRequest) =>
       floConsoleService.ttsConfigService.createTtsConfig(data as CreateTtsConfigRequest),
-    update: (id: string, data: UpdateVoiceProviderConfigRequest) =>
-      floConsoleService.ttsConfigService.updateTtsConfig(id, data),
-    remove: (id: string) => floConsoleService.ttsConfigService.deleteTtsConfig(id),
+    update: (id: string, data: UpdateVoiceProviderConfigRequest, namespace?: string) =>
+      floConsoleService.in(namespace).ttsConfigService.updateTtsConfig(id, data),
+    remove: (id: string, namespace?: string) => floConsoleService.in(namespace).ttsConfigService.deleteTtsConfig(id),
     listKey: getTtsConfigsKey,
     itemKey: getTtsConfigKey,
   },
@@ -115,8 +117,16 @@ export const useCreateVoiceProviderConfig = (kind: VoiceProviderKind, appId: str
 
 export const useUpdateVoiceProviderConfig = (kind: VoiceProviderKind, appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: async ({ configId, data }: { configId: string; data: UpdateVoiceProviderConfigRequest }) => {
-      await api[kind].update(configId, data);
+    mutationFn: async ({
+      configId,
+      data,
+      namespace,
+    }: {
+      configId: string;
+      data: UpdateVoiceProviderConfigRequest;
+      namespace?: string;
+    }) => {
+      await api[kind].update(configId, data, namespace);
     },
     successMessage: `${api[kind].label} configuration updated successfully`,
     errorMessage: `Failed to update ${api[kind].label} configuration`,
@@ -125,8 +135,8 @@ export const useUpdateVoiceProviderConfig = (kind: VoiceProviderKind, appId: str
 
 export const useDeleteVoiceProviderConfig = (kind: VoiceProviderKind, appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: async (configId: string) => {
-      await api[kind].remove(configId);
+    mutationFn: async ({ configId, namespace }: { configId: string; namespace?: string }) => {
+      await api[kind].remove(configId, namespace);
     },
     successMessage: `${api[kind].label} configuration deleted successfully`,
     errorMessage: `Failed to delete ${api[kind].label} configuration`,

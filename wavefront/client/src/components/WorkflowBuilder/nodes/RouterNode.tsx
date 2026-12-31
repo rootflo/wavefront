@@ -4,6 +4,8 @@ import React from 'react';
 import { useParams } from 'react-router';
 import { Badge } from '@wavefront/ui/badge';
 import { useGetLLMConfigs } from '@app/hooks';
+import { useItemNamespace } from '@app/hooks/use-namespace';
+import { onePerId } from '@app/lib/namespace';
 import { getRouterStrategy } from '../graphUtils';
 import { useHandlePositions, useWorkflowActions } from '../hooks/useWorkflowActions';
 import { NodeCard } from './NodeCard';
@@ -18,7 +20,8 @@ export const RouterNode = React.memo(({ id, data, selected }: NodeProps) => {
   const isReflection = routerType === 'reflection';
 
   const { app: appId } = useParams<{ app: string }>();
-  const { data: rootfloConfigs = [] } = useGetLLMConfigs(appId || '');
+  const { data: allConfigs = [] } = useGetLLMConfigs(appId || '');
+  const rootfloConfigs = onePerId(allConfigs, useItemNamespace());
 
   let resolvedModel = data.model as string;
   if (!resolvedModel && data.model_id) {

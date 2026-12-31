@@ -19,8 +19,8 @@ const getTelephonyConfigsQueryFn = async (): Promise<TelephonyConfig[]> => {
   return [];
 };
 
-const getTelephonyConfigQueryFn = async (configId: string): Promise<TelephonyConfig | null> => {
-  const response = await floConsoleService.telephonyConfigService.getTelephonyConfig(configId);
+const getTelephonyConfigQueryFn = async (configId: string, namespace?: string): Promise<TelephonyConfig | null> => {
+  const response = await floConsoleService.in(namespace).telephonyConfigService.getTelephonyConfig(configId);
   if (response.data?.data) {
     return response.data.data;
   }
@@ -33,11 +33,12 @@ export const useGetTelephonyConfigs = (appId: string | undefined): UseQueryResul
 
 export const useGetTelephonyConfig = (
   appId: string | undefined,
-  configId: string | undefined
+  configId: string | undefined,
+  namespace?: string
 ): UseQueryResult<TelephonyConfig | null, Error> => {
   return useQueryInit(
-    getTelephonyConfigKey(appId || '', configId || ''),
-    () => getTelephonyConfigQueryFn(configId!),
+    getTelephonyConfigKey(appId || '', configId || '', namespace),
+    () => getTelephonyConfigQueryFn(configId!, namespace),
     !!appId && !!configId
   );
 };
@@ -55,8 +56,15 @@ export const useCreateTelephonyConfig = (appId: string | undefined) =>
 
 export const useUpdateTelephonyConfig = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ configId, data }: { configId: string; data: UpdateTelephonyConfigRequest }) =>
-      floConsoleService.telephonyConfigService.updateTelephonyConfig(configId, data),
+    mutationFn: ({
+      configId,
+      data,
+      namespace,
+    }: {
+      configId: string;
+      data: UpdateTelephonyConfigRequest;
+      namespace?: string;
+    }) => floConsoleService.in(namespace).telephonyConfigService.updateTelephonyConfig(configId, data),
     successMessage: 'Telephony configuration updated successfully',
     errorMessage: 'Failed to update telephony configuration',
     invalidate: ({ configId }) =>
@@ -65,7 +73,8 @@ export const useUpdateTelephonyConfig = (appId: string | undefined) =>
 
 export const useDeleteTelephonyConfig = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (configId: string) => floConsoleService.telephonyConfigService.deleteTelephonyConfig(configId),
+    mutationFn: ({ configId, namespace }: { configId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).telephonyConfigService.deleteTelephonyConfig(configId),
     successMessage: 'Telephony configuration deleted successfully',
     errorMessage: 'Failed to delete telephony configuration',
     invalidate: () => [appId && getTelephonyConfigsKey(appId)],

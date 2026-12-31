@@ -1,3 +1,4 @@
+import { rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import { toneClass } from '@app/lib/tones';
 import ResourceCard from '@app/components/ResourceCard';
@@ -15,14 +16,17 @@ import { Pencil, Trash2, Wrench } from 'lucide-react';
 import React, { useState } from 'react';
 import { useParams } from 'react-router';
 import ToolFormDialog from './ToolFormDialog';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const ToolsPage: React.FC = () => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace, showsAll } = useNamespace();
   const [view, setView] = useListView('voice-agent-tools');
   const deleteTool = useDeleteTool(app);
-  const deletion = useDeleteConfirm<VoiceAgentTool>((item) => deleteTool.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<VoiceAgentTool>((item) =>
+    deleteTool.mutateAsync({ toolId: item.id, namespace: item.namespace })
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -36,9 +40,9 @@ const ToolsPage: React.FC = () => {
     setEditItem(tool);
   };
 
-  const handleCreateTool = () => {
+  const handleCreateTool = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
   const filteredTools = tools.filter((tool) =>
     matchesSearch(searchQuery, tool.name, tool.display_name, tool.description, tool.tool_type)
@@ -102,10 +106,11 @@ const ToolsPage: React.FC = () => {
             <>
               {filteredTools.map((tool) => (
                 <ResourceCard
-                  key={tool.id}
+                  key={rowKey(tool)}
                   icon={Wrench}
                   title={tool.display_name}
                   description={tool.description || undefined}
+                  namespace={tool.namespace}
                   metadata={[
                     { label: 'Name', value: tool.name },
                     { label: 'Type', value: tool.tool_type.toUpperCase(), className: getToolTypeColor(tool.tool_type) },
@@ -125,6 +130,7 @@ const ToolsPage: React.FC = () => {
                 <TableRow>
                   <TableHead>Name</TableHead>
                   <TableHead>Display Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>Type</TableHead>
                   <TableHead>Method</TableHead>
                   <TableHead>URL</TableHead>
@@ -134,9 +140,10 @@ const ToolsPage: React.FC = () => {
               </TableHeader>
               <TableBody>
                 {filteredTools.map((tool) => (
-                  <TableRow key={tool.id}>
+                  <TableRow key={rowKey(tool)}>
                     <TableCell className="text-sm">{tool.name}</TableCell>
                     <TableCell className="font-medium">{tool.display_name}</TableCell>
+                    {showsAll && <TableCell>{tool.namespace}</TableCell>}
                     <TableCell>
                       <Badge className={getToolTypeColor(tool.tool_type)}>{tool.tool_type.toUpperCase()}</Badge>
                     </TableCell>

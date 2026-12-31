@@ -14,9 +14,14 @@ import { VersionListData, VersionListResponse } from '@app/types/version';
 import { consumeSSE } from '@app/utils/sse';
 import { AxiosInstance } from 'axios';
 import { getRouteAppId } from '@app/lib/current-app';
+import { itemHeaders } from '@app/lib/namespace';
+import { namespaceHeaders } from '@app/store';
 
 export class AgentService {
-  constructor(private http: AxiosInstance) {}
+  constructor(
+    private http: AxiosInstance,
+    private namespace?: string
+  ) {}
 
   async createAgent(name: string, yamlContent: string, namespace: string = 'default'): Promise<AgentResponse> {
     const response: IApiResponse<AgentData> = await this.http.post(
@@ -182,6 +187,9 @@ export class AgentService {
         Accept: 'text/event-stream',
         Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}`,
         'Cache-Control': 'no-cache',
+        ...namespaceHeaders(url),
+        // Of the agent that was opened, over the picked one
+        ...itemHeaders(this.namespace),
       },
       body: JSON.stringify(requestBody),
       signal: options.signal,

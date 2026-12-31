@@ -10,6 +10,7 @@ export type EmailConnectionStatus = 'pending_auth' | 'active' | 'error' | 'revok
 // consent actually returned.
 export interface EmailConnection {
   id: string;
+  namespace?: string;
   name: string;
   provider: EmailProviderType;
   oauth_app_id: string;

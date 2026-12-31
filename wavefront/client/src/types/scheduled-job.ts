@@ -17,6 +17,7 @@ export interface ColumnStyleConfig {
 
 export interface ScheduledJob {
   id: string;
+  namespace?: string;
   job_type: string;
   cron_expr: string;
   timezone: string;

@@ -23,13 +23,14 @@ import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 import { useGetLLMConfigs } from '@app/hooks';
 import { useValidateAgentYaml } from '@app/hooks/data/yaml-validation-hooks';
+import { itemPath, onePerId } from '@app/lib/namespace';
 import { useBeforeUnloadGuard } from '@app/hooks/use-before-unload-guard';
 import AgentFormFields, { type AgentFormSection } from './AgentFormFields';
 import { SECTION_OF_FIELD } from './agentFormSections';
 import { EMPTY_AGENT_FORM_VALUES, isSameYamlDocument, syncAgentIdentity } from './agentYamlMapper';
 import { createAgentSchema, type CreateAgentInput } from './schemas';
 import { useAgentYamlForm } from './useAgentYamlForm';
-import { useCreateAgent } from '@app/hooks';
+import { useCreateAgent, useNamespace } from '@app/hooks';
 
 // A skeleton without sample content: agent.name and metadata.name follow the agent name field, and the
 // model and system prompt are filled in from the builder.
@@ -56,6 +57,8 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
   const navigate = useNavigate();
   const createAgent = useCreateAgent(appId);
   const { selectedApp } = useDashboardStore();
+  const { picked } = useNamespace();
+  const initialNamespace = picked ?? DEFAULT_NAMESPACE;
   const previousAgentId = useRef('');
 
   const { data: llmConfigs = [] } = useGetLLMConfigs(appId);
@@ -65,7 +68,7 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
     defaultValues: {
       ...EMPTY_AGENT_FORM_VALUES,
       agentId: '',
-      namespace: DEFAULT_NAMESPACE,
+      namespace: initialNamespace,
       yamlContent: defaultYamlContent,
     },
   });
@@ -98,7 +101,7 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
   const watchedValues = form.watch();
   const isDirty =
     (watchedValues.agentId ?? '').trim() !== '' ||
-    watchedValues.namespace !== DEFAULT_NAMESPACE ||
+    watchedValues.namespace !== initialNamespace ||
     !isSameYamlDocument(watchedValues.yamlContent ?? '', defaultYamlContent);
 
   useBeforeUnloadGuard(isOpen && isDirty);
@@ -129,8 +132,8 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
       return;
     }
     previousAgentId.current = '';
-    resetFromYaml(defaultYamlContent, { agentId: '', namespace: DEFAULT_NAMESPACE });
-  }, [isOpen, resetFromYaml]);
+    resetFromYaml(defaultYamlContent, { agentId: '', namespace: initialNamespace });
+  }, [isOpen, resetFromYaml, initialNamespace]);
 
   // The agent name drives agent.name and metadata.name until the user customises them in the YAML.
   useEffect(() => {
@@ -160,7 +163,7 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
       });
       onOpenChange(false);
       const createdAgentId = response.data?.data?.data?.id;
-      if (createdAgentId) navigate(`/apps/${appId}/agents/${createdAgentId}`);
+      if (createdAgentId) navigate(itemPath(`/apps/${appId}/agents/${createdAgentId}`, data.namespace));
     } catch {
       // useCreateAgent has already shown the error
     }
@@ -190,7 +193,7 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
         render={({ field }) => (
           <FormItem>
             <FormLabel className="frost-text">Namespace</FormLabel>
-            <Select onValueChange={field.onChange} value={field.value}>
+            <Select onValueChange={field.onChange} value={field.value} disabled={!!picked}>
               <FormControl>
                 <SelectTrigger>
                   <SelectValue placeholder="Select namespace" />
@@ -266,7 +269,7 @@ const CreateAgentDialog: React.FC<CreateAgentDialogProps> = ({ isOpen, onOpenCha
                     <TabsContent key={id} value={id} className="m-0 space-y-8 outline-none">
                       <AgentFormFields
                         appId={appId}
-                        llmConfigs={llmConfigs}
+                        llmConfigs={onePerId(llmConfigs, watchedValues.namespace)}
                         identityFields={identityFields}
                         section={id}
                       />

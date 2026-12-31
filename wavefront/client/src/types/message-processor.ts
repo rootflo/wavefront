@@ -11,6 +11,7 @@ export interface MessageProcessor {
 
 export interface MessageProcessorListItem {
   id: string;
+  namespace?: string;
   name: string;
   description?: string;
   created_at?: string;

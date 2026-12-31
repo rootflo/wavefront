@@ -1,3 +1,4 @@
+import { rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ResourceCard from '@app/components/ResourceCard';
 import ResourceList, { ListViewToggle, ResourceListSkeleton } from '@app/components/ResourceList';
@@ -12,15 +13,18 @@ import React, { useState } from 'react';
 import { useParams } from 'react-router';
 import { VOICE_PROVIDER_KINDS } from './kinds';
 import VoiceProviderConfigFormDialog, { VoiceProviderConfig } from './VoiceProviderConfigFormDialog';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 /** The STT and TTS config list pages: identical apart from the provider kind. */
 const VoiceProviderConfigsPage: React.FC<{ kind: VoiceProviderKind }> = ({ kind }) => {
   const { app } = useParams<{ app: string }>();
+  const { inNamespace, showsAll } = useNamespace();
   const [view, setView] = useListView(`${kind}-configs`);
   const deleteConfig = useDeleteVoiceProviderConfig(kind, app);
-  const deletion = useDeleteConfirm<VoiceProviderConfig>((item) => deleteConfig.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<VoiceProviderConfig>((item) =>
+    deleteConfig.mutateAsync({ configId: item.id, namespace: item.namespace })
+  );
   const { label, icon } = VOICE_PROVIDER_KINDS[kind];
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -37,9 +41,9 @@ const VoiceProviderConfigsPage: React.FC<{ kind: VoiceProviderKind }> = ({ kind 
     setEditItem(config);
   };
 
-  const handleCreateConfig = () => {
+  const handleCreateConfig = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
   const filteredConfigs = configs.filter((config) =>
     matchesSearch(searchQuery, config.display_name, config.description, config.provider)
@@ -76,10 +80,11 @@ const VoiceProviderConfigsPage: React.FC<{ kind: VoiceProviderKind }> = ({ kind 
             <>
               {filteredConfigs.map((config) => (
                 <ResourceCard
-                  key={config.id}
+                  key={rowKey(config)}
                   icon={icon}
                   title={config.display_name}
                   description={config.description || undefined}
+                  namespace={config.namespace}
                   metadata={[
                     { label: 'Provider', value: config.provider },
                     { label: 'Created', value: new Date(config.created_at).toLocaleDateString() },
@@ -96,6 +101,7 @@ const VoiceProviderConfigsPage: React.FC<{ kind: VoiceProviderKind }> = ({ kind 
               <TableHeader>
                 <TableRow>
                   <TableHead>Display Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>Provider</TableHead>
                   <TableHead>Description</TableHead>
                   <TableHead>Created</TableHead>
@@ -104,8 +110,9 @@ const VoiceProviderConfigsPage: React.FC<{ kind: VoiceProviderKind }> = ({ kind 
               </TableHeader>
               <TableBody>
                 {filteredConfigs.map((config) => (
-                  <TableRow key={config.id}>
+                  <TableRow key={rowKey(config)}>
                     <TableCell className="font-medium">{config.display_name}</TableCell>
+                    {showsAll && <TableCell>{config.namespace}</TableCell>}
                     <TableCell>{config.provider}</TableCell>
                     <TableCell className="max-w-md truncate">{config.description || '-'}</TableCell>
                     <TableCell>{new Date(config.created_at).toLocaleDateString()}</TableCell>

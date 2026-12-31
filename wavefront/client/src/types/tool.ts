@@ -123,6 +123,7 @@ export interface AppToolConfig {
  */
 export interface VoiceAgentTool {
   id: string;
+  namespace?: string;
   name: string;
   display_name: string;
   description: string;

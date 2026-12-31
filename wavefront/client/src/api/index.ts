@@ -1,5 +1,6 @@
 import http from '@app/lib/axios';
-import { AxiosInstance } from 'axios';
+import { itemHeaders } from '@app/lib/namespace';
+import { AxiosInstance, AxiosRequestConfig } from 'axios';
 import { AgentService } from './agent-service';
 import { ApiServiceService } from './api-service-service';
 import { AppService } from './app-service';
@@ -27,16 +28,39 @@ import { TtsConfigService } from './tts-config-service';
 import { UserService } from './user-service';
 import { VoiceAgentService } from './voice-agent-service';
 import { WorkflowService } from './workflow-service';
+import { YamlValidationService } from './yaml-validation-service';
+
+/**
+ * The verbs of `instance` with every request naming the item's `namespace`, through the same interceptors. A call that
+ * names one itself wins.
+ */
+const naming = (instance: AxiosInstance, namespace: string) => {
+  const named = (config?: AxiosRequestConfig): AxiosRequestConfig => ({
+    ...config,
+    headers: { ...itemHeaders(namespace), ...config?.headers },
+  });
+  return {
+    get: (url: string, config?: AxiosRequestConfig) => instance.get(url, named(config)),
+    delete: (url: string, config?: AxiosRequestConfig) => instance.delete(url, named(config)),
+    post: (url: string, data?: unknown, config?: AxiosRequestConfig) => instance.post(url, data, named(config)),
+    put: (url: string, data?: unknown, config?: AxiosRequestConfig) => instance.put(url, data, named(config)),
+    patch: (url: string, data?: unknown, config?: AxiosRequestConfig) => instance.patch(url, data, named(config)),
+  } as AxiosInstance;
+};
 
 class FloConsoleService {
-  private http: AxiosInstance;
+  constructor(
+    private http: AxiosInstance,
+    private namespace?: string
+  ) {}
 
-  constructor() {
-    this.http = http;
+  /** The same services for an item of `namespace`; without one, these. */
+  in(namespace?: string): FloConsoleService {
+    return namespace ? new FloConsoleService(naming(http, namespace), namespace) : this;
   }
 
   get agentService() {
-    return new AgentService(this.http);
+    return new AgentService(this.http, this.namespace);
   }
 
   get apiServiceService() {
@@ -142,8 +166,12 @@ class FloConsoleService {
   get workflowService() {
     return new WorkflowService(this.http);
   }
+
+  get yamlValidationService() {
+    return new YamlValidationService(this.http);
+  }
 }
 
-const floConsoleService = new FloConsoleService();
+const floConsoleService = new FloConsoleService(http);
 
 export default floConsoleService;

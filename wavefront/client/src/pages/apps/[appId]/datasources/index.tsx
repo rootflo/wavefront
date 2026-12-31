@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import DatasourceCard from './DatasourceCard';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -10,11 +11,12 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import CreateDatasourceDialog from './CreateDatasourceDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const DatasourcesManagement: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -23,18 +25,20 @@ const DatasourcesManagement: React.FC = () => {
   const { selectedApp } = useDashboardStore();
   const navigate = useNavigate();
   const deleteDatasource = useDeleteDatasource(appId);
-  const deletion = useDeleteConfirm<Datasource>((item) => deleteDatasource.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<Datasource>((item) =>
+    deleteDatasource.mutateAsync({ datasourceId: item.id, namespace: item.namespace })
+  );
 
   const filteredDatasources = datasources.filter((datasource) =>
     matchesSearch(searchTerm, datasource.id, datasource.name, datasource.type)
   );
 
-  const handleCreateDatasource = () => {
+  const handleCreateDatasource = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
-  const handleDatasourceClick = (datasourceId: string) => {
-    navigate(`/apps/${appId}/datasources/${datasourceId}`);
+  const handleDatasourceClick = (datasource: Datasource) => {
+    navigate(itemPath(`/apps/${appId}/datasources/${datasource.id}`, datasource.namespace));
   };
 
   return (
@@ -68,7 +72,7 @@ const DatasourcesManagement: React.FC = () => {
           <>
             {filteredDatasources.map((datasource) => (
               <DatasourceCard
-                key={datasource.id}
+                key={rowKey(datasource)}
                 datasource={datasource}
                 onClick={handleDatasourceClick}
                 onDeleteClick={(e, item) => deletion.ask(item, e)}

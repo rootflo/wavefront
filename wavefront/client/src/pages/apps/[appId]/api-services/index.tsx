@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import ApiServiceCard from './ApiServiceCard';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -10,14 +11,17 @@ import { useNavigate, useParams } from 'react-router';
 import CreateApiServiceDialog from './CreateApiServiceDialog';
 import { EmptyStateCard } from '@app/components/EmptyCard';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const ApiServiceManagement: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const navigate = useNavigate();
   const deleteApiService = useDeleteApiService(appId);
-  const deletion = useDeleteConfirm<ApiServiceItem>((item) => deleteApiService.mutateAsync(item.service_id));
+  const deletion = useDeleteConfirm<ApiServiceItem>((item) =>
+    deleteApiService.mutateAsync({ serviceId: item.service_id, namespace: item.namespace })
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
@@ -29,12 +33,12 @@ const ApiServiceManagement: React.FC = () => {
     matchesSearch(searchTerm, service.name, service.service_id)
   );
 
-  const handleCreateApiService = () => {
+  const handleCreateApiService = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
-  const handleApiServiceClick = (serviceId: string) => {
-    navigate(`/apps/${appId}/api-services/${serviceId}`);
+  const handleApiServiceClick = (service: ApiServiceItem) => {
+    navigate(itemPath(`/apps/${appId}/api-services/${service.service_id}`, service.namespace));
   };
 
   return (
@@ -61,14 +65,14 @@ const ApiServiceManagement: React.FC = () => {
               title="No API services found"
               description="Get started by creating your first API service"
               actionText="Create Service"
-              onActionClick={() => setCreateDialogOpen(true)}
+              onActionClick={handleCreateApiService}
             />
           </div>
         ) : (
           <>
             {filteredApiServices.map((service) => (
               <ApiServiceCard
-                key={service.service_id}
+                key={rowKey({ id: service.service_id, namespace: service.namespace })}
                 service={service}
                 onClick={handleApiServiceClick}
                 onDeleteClick={(e, item) => deletion.ask(item, e)}

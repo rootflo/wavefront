@@ -20,12 +20,13 @@ const getAllDatasourcesQueryFn = async () => {
   return data.datasources;
 };
 
-const getDatasourceQueryFn = async (datasourceId: string): Promise<Datasource | null> => {
-  const response = await floConsoleService.datasourcesService.getDatasource(datasourceId);
+const getDatasourceQueryFn = async (datasourceId: string, namespace?: string): Promise<Datasource | null> => {
+  const response = await floConsoleService.in(namespace).datasourcesService.getDatasource(datasourceId);
   if (response.data?.data) {
     const responseData = response.data.data as {
       name?: string;
       type?: string;
+      namespace?: string;
       config?: string | Record<string, unknown>;
       description?: string;
       created_at?: string;
@@ -35,6 +36,7 @@ const getDatasourceQueryFn = async (datasourceId: string): Promise<Datasource | 
       id: datasourceId,
       name: responseData.name || 'Unknown',
       type: responseData.type || 'unknown',
+      namespace: responseData.namespace,
       config: typeof responseData.config === 'string' ? JSON.parse(responseData.config) : responseData.config || {},
       description: responseData.description || '',
       created_at: responseData.created_at,
@@ -47,14 +49,12 @@ const getDatasourceQueryFn = async (datasourceId: string): Promise<Datasource | 
 const DYNAMIC_QUERIES_PAGE_SIZE = 200;
 
 // Every page: search, bulk download and the upload duplicate check need the whole list.
-const getAllDynamicQueriesQueryFn = async (datasourceId: string): Promise<DynamicQuery[]> => {
+const getAllDynamicQueriesQueryFn = async (datasourceId: string, namespace?: string): Promise<DynamicQuery[]> => {
   const queries: DynamicQuery[] = [];
   for (let offset = 0; ; ) {
-    const response = await floConsoleService.datasourcesService.getAllDynamicQueries(
-      datasourceId,
-      DYNAMIC_QUERIES_PAGE_SIZE,
-      offset
-    );
+    const response = await floConsoleService
+      .in(namespace)
+      .datasourcesService.getAllDynamicQueries(datasourceId, DYNAMIC_QUERIES_PAGE_SIZE, offset);
     const yamls = response.data?.data?.yamls ?? [];
     queries.push(...yamls);
     offset += yamls.length;
@@ -62,16 +62,20 @@ const getAllDynamicQueriesQueryFn = async (datasourceId: string): Promise<Dynami
   }
 };
 
-const readDynamicQueryQueryFn = async (datasourceId: string, queryId: string): Promise<ReadDynamicQueryData | null> => {
-  const response = await floConsoleService.datasourcesService.readDynamicQuery(datasourceId, queryId);
+const readDynamicQueryQueryFn = async (
+  datasourceId: string,
+  queryId: string,
+  namespace?: string
+): Promise<ReadDynamicQueryData | null> => {
+  const response = await floConsoleService.in(namespace).datasourcesService.readDynamicQuery(datasourceId, queryId);
   if (response.data?.data) {
     return response.data.data;
   }
   return null;
 };
 
-const getDatasourceResourcesQueryFn = async (datasourceId: string): Promise<string[]> => {
-  const response = await floConsoleService.datasourcesService.getDatasourceResources(datasourceId);
+const getDatasourceResourcesQueryFn = async (datasourceId: string, namespace?: string): Promise<string[]> => {
+  const response = await floConsoleService.in(namespace).datasourcesService.getDatasourceResources(datasourceId);
   if (response.data?.data?.resources) {
     return response.data.data.resources;
   }
@@ -84,22 +88,24 @@ export const useGetAllDatasources = (appId: string | undefined): UseQueryResult<
 
 export const useGetDatasource = (
   appId: string | undefined,
-  datasourceId: string | undefined
+  datasourceId: string | undefined,
+  namespace?: string
 ): UseQueryResult<Datasource | null, Error> => {
   return useQueryInit(
-    getDatasourceKey(appId || '', datasourceId || ''),
-    () => getDatasourceQueryFn(datasourceId!),
+    getDatasourceKey(appId || '', datasourceId || '', namespace),
+    () => getDatasourceQueryFn(datasourceId!, namespace),
     !!appId && !!datasourceId
   );
 };
 
 export const useGetAllDynamicQueries = (
   appId: string | undefined,
-  datasourceId: string | undefined
+  datasourceId: string | undefined,
+  namespace?: string
 ): UseQueryResult<DynamicQuery[], Error> => {
   return useQueryInit(
-    getAllDynamicQueriesKey(appId || '', datasourceId || ''),
-    () => getAllDynamicQueriesQueryFn(datasourceId!),
+    getAllDynamicQueriesKey(appId || '', datasourceId || '', namespace),
+    () => getAllDynamicQueriesQueryFn(datasourceId!, namespace),
     !!appId && !!datasourceId
   );
 };
@@ -107,11 +113,12 @@ export const useGetAllDynamicQueries = (
 export const useReadDynamicQuery = (
   appId: string | undefined,
   datasourceId: string | undefined,
-  queryId: string | undefined
+  queryId: string | undefined,
+  namespace?: string
 ): UseQueryResult<ReadDynamicQueryData | null, Error> => {
   return useQueryInit(
-    readDynamicQueryKey(appId || '', datasourceId || '', queryId || ''),
-    () => readDynamicQueryQueryFn(datasourceId!, queryId!),
+    readDynamicQueryKey(appId || '', datasourceId || '', queryId || '', namespace),
+    () => readDynamicQueryQueryFn(datasourceId!, queryId!, namespace),
     !!appId && !!datasourceId && !!queryId
   );
 };
@@ -120,11 +127,12 @@ export const useReadDynamicQuery = (
 export const useGetDatasourceResources = (
   appId: string | undefined,
   datasourceId: string | undefined,
-  enabled = true
+  enabled = true,
+  namespace?: string
 ): UseQueryResult<string[], Error> => {
   return useQueryInit(
-    getDatasourceResourcesKey(appId || '', datasourceId || ''),
-    () => getDatasourceResourcesQueryFn(datasourceId!),
+    getDatasourceResourcesKey(appId || '', datasourceId || '', namespace),
+    () => getDatasourceResourcesQueryFn(datasourceId!, namespace),
     enabled && !!appId && !!datasourceId
   );
 };
@@ -144,8 +152,17 @@ export const useCreateDatasource = (appId: string | undefined) =>
 
 export const useUpdateDatasource = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: ({ datasourceId, name, type, config, description }: DatasourceFields & { datasourceId: string }) =>
-      floConsoleService.datasourcesService.updateDatasource(datasourceId, name, type, config, description),
+    mutationFn: ({
+      datasourceId,
+      name,
+      type,
+      config,
+      description,
+      namespace,
+    }: DatasourceFields & { datasourceId: string; namespace?: string }) =>
+      floConsoleService
+        .in(namespace)
+        .datasourcesService.updateDatasource(datasourceId, name, type, config, description),
     successMessage: 'Datasource updated successfully',
     errorMessage: 'Failed to update datasource',
     invalidate: ({ datasourceId }) =>
@@ -154,7 +171,8 @@ export const useUpdateDatasource = (appId: string | undefined) =>
 
 export const useDeleteDatasource = (appId: string | undefined) =>
   useResourceMutation({
-    mutationFn: (datasourceId: string) => floConsoleService.datasourcesService.deleteDatasource(datasourceId),
+    mutationFn: ({ datasourceId, namespace }: { datasourceId: string; namespace?: string }) =>
+      floConsoleService.in(namespace).datasourcesService.deleteDatasource(datasourceId),
     successMessage: 'Datasource deleted successfully',
     errorMessage: 'Failed to delete datasource',
     invalidate: () => [appId && getAllDatasourcesKey(appId)],
@@ -164,10 +182,11 @@ export const useDeleteDatasource = (appId: string | undefined) =>
 const SUCCESS_CODE = 1;
 
 /** Creates a dynamic query, or replaces one with the same id (the API has a single save endpoint). */
-export const useSaveDynamicQuery = (appId: string | undefined, datasourceId: string | undefined) =>
+export const useSaveDynamicQuery = (appId: string | undefined, datasourceId: string | undefined, namespace?: string) =>
   useResourceMutation({
     mutationFn: async ({ content, isUpdate }: { content: string; isUpdate?: boolean; queryId?: string }) => {
-      const response = await floConsoleService.datasourcesService.createDynamicQuery(datasourceId!, content);
+      const service = floConsoleService.in(namespace).datasourcesService;
+      const response = await service.createDynamicQuery(datasourceId!, content);
       if (response.data.meta?.code !== SUCCESS_CODE) {
         throw new Error(`Error while ${isUpdate ? 'updating' : 'creating'} dynamic query`);
       }
@@ -181,10 +200,15 @@ export const useSaveDynamicQuery = (appId: string | undefined, datasourceId: str
         : [],
   });
 
-export const useDeleteDynamicQuery = (appId: string | undefined, datasourceId: string | undefined) =>
+export const useDeleteDynamicQuery = (
+  appId: string | undefined,
+  datasourceId: string | undefined,
+  namespace?: string
+) =>
   useResourceMutation({
     mutationFn: async (queryId: string) => {
-      const response = await floConsoleService.datasourcesService.deleteDynamicQuery(datasourceId!, queryId);
+      const service = floConsoleService.in(namespace).datasourcesService;
+      const response = await service.deleteDynamicQuery(datasourceId!, queryId);
       if (response?.data.meta?.code !== SUCCESS_CODE) throw new Error('Error while deleting dynamic query');
       return response;
     },

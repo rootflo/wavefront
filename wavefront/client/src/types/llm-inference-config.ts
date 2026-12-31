@@ -12,6 +12,7 @@ export type InferenceEngineType =
 
 export interface LLMInferenceConfig {
   id: string;
+  namespace?: string;
   llm_model: string;
   display_name: string;
   type: InferenceEngineType;

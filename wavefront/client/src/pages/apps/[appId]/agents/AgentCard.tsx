@@ -6,7 +6,7 @@ import ResourceCard, { ResourceCardMetadata } from '@app/components/ResourceCard
 
 interface AgentCardProps {
   agent: AgentListItem;
-  onClick: (agentId: string) => void;
+  onClick: (agent: AgentListItem) => void;
   onDeleteClick: (e: React.MouseEvent, agent: AgentListItem) => void;
 }
 
@@ -45,7 +45,7 @@ const AgentCard: React.FC<AgentCardProps> = ({ agent, onClick, onDeleteClick }) 
       icon={Bot}
       title={agent.name}
       metadata={metadata}
-      onClick={() => onClick(agent.id)}
+      onClick={() => onClick(agent)}
       onDeleteClick={(e) => onDeleteClick(e, agent)}
       deleteTitle="Delete agent"
     />

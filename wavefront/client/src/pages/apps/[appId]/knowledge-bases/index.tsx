@@ -1,3 +1,4 @@
+import { itemPath, rowKey } from '@app/lib/namespace';
 import ListHeader from '@app/components/ListHeader';
 import { KbData } from '@app/types/knowledge-base';
 import DeleteConfirmationDialog from '@app/components/DeleteConfirmationDialog';
@@ -10,14 +11,17 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import KnowledgeBaseFormDialog from './KnowledgeBaseFormDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const KnowledgeBasesListPage: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
+  const { inNamespace } = useNamespace();
   const navigate = useNavigate();
   const deleteKnowledgeBase = useDeleteKnowledgeBase(appId);
-  const deletion = useDeleteConfirm<KbData>((item) => deleteKnowledgeBase.mutateAsync(item.id));
+  const deletion = useDeleteConfirm<KbData>((item) =>
+    deleteKnowledgeBase.mutateAsync({ kbId: item.id, namespace: item.namespace })
+  );
   const { selectedApp } = useDashboardStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -31,13 +35,13 @@ const KnowledgeBasesListPage: React.FC = () => {
     setEditItem(kb);
   };
 
-  const handleCardClick = (kbId: string) => {
-    navigate(`/apps/${appId}/knowledge-bases/${kbId}`);
+  const handleCardClick = (kb: KbData) => {
+    navigate(itemPath(`/apps/${appId}/knowledge-bases/${kb.id}`, kb.namespace));
   };
 
-  const handleCreateKnowledgeBase = () => {
+  const handleCreateKnowledgeBase = inNamespace(() => {
     setCreateDialogOpen(true);
-  };
+  });
 
   const filteredKnowledgeBases = knowledgeBases.filter((kb) => matchesSearch(searchTerm, kb.name, kb.id));
 
@@ -72,7 +76,7 @@ const KnowledgeBasesListPage: React.FC = () => {
           <>
             {filteredKnowledgeBases.map((kb) => (
               <KnowledgeBaseCard
-                key={kb.id}
+                key={rowKey(kb)}
                 kb={kb}
                 onClick={handleCardClick}
                 onDeleteClick={(e, item) => deletion.ask(item, e)}

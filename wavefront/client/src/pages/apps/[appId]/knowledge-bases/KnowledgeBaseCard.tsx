@@ -5,7 +5,7 @@ import ResourceCard, { ResourceCardMetadata } from '@app/components/ResourceCard
 
 interface KnowledgeBaseCardProps {
   kb: KbData;
-  onClick: (kbId: string) => void;
+  onClick: (kb: KbData) => void;
   onDeleteClick: (e: React.MouseEvent, kb: KbData) => void;
   onEditClick?: (e: React.MouseEvent, kb: KbData) => void;
 }
@@ -25,8 +25,9 @@ const KnowledgeBaseCard: React.FC<KnowledgeBaseCardProps> = ({ kb, onClick, onDe
       icon={BookOpen}
       title={kb.name}
       description={kb.description || 'No description provided.'}
+      namespace={kb.namespace}
       metadata={metadata}
-      onClick={() => onClick(kb.id)}
+      onClick={() => onClick(kb)}
       onDeleteClick={(e) => onDeleteClick(e, kb)}
       onEditClick={onEditClick ? (e) => onEditClick(e, kb) : undefined}
       deleteTitle="Delete knowledge base"
