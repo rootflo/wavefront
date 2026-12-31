@@ -1344,6 +1344,7 @@ dependencies = [
     { name = "db-repo-module" },
     { name = "flo-ai" },
     { name = "llm-inference-config-module" },
+    { name = "namespaces-module" },
     { name = "user-management-module" },
 ]
 
@@ -1354,6 +1355,7 @@ requires-dist = [
     { name = "db-repo-module", editable = "modules/db_repo_module" },
     { name = "flo-ai", specifier = "==1.1.23" },
     { name = "llm-inference-config-module", editable = "modules/llm_inference_config_module" },
+    { name = "namespaces-module", editable = "modules/namespaces_module" },
     { name = "user-management-module", editable = "modules/user_management_module" },
 ]
 
@@ -5160,6 +5162,7 @@ dependencies = [
     { name = "flo-cloud" },
     { name = "flo-lib" },
     { name = "mailer" },
+    { name = "namespaces-module" },
 ]
 
 [package.dev-dependencies]
@@ -5181,6 +5184,7 @@ requires-dist = [
     { name = "flo-cloud", editable = "packages/flo_cloud" },
     { name = "flo-lib", editable = "packages/flo_lib" },
     { name = "mailer", editable = "plugins/mailer" },
+    { name = "namespaces-module", editable = "modules/namespaces_module" },
 ]
 
 [package.metadata.requires-dev]

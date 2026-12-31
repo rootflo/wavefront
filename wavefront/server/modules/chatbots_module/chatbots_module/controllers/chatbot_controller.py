@@ -7,6 +7,11 @@ from common_module.response_formatter import ResponseFormatter
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
+from namespaces_module.names import namespace_for_new
 
 from chatbots_module.chatbots_container import ChatbotsContainer
 from chatbots_module.models.chatbot_schemas import (
@@ -58,7 +63,7 @@ async def create_chatbot(
     try:
         chatbot = await chatbot_service.create_chatbot(
             name=payload.name,
-            namespace=payload.namespace,
+            namespace=namespace_for_new(payload.namespace),
             description=payload.description,
             system_prompt=payload.system_prompt,
             welcome_message=payload.welcome_message,
@@ -75,7 +80,10 @@ async def create_chatbot(
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content=response_formatter.buildSuccessResponse(
-            {'message': 'Chatbot created successfully', 'chatbot': chatbot}
+            {
+                'message': 'Chatbot created successfully',
+                'chatbot': await with_namespace_name(chatbot),
+            }
         ),
     )
 
@@ -113,7 +121,9 @@ async def list_chatbots(
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'chatbots': chatbots}),
+        content=response_formatter.buildSuccessResponse(
+            {'chatbots': await with_namespace_names(chatbots)}
+        ),
     )
 
 
@@ -153,7 +163,9 @@ async def get_chatbot(
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse({'chatbot': chatbot.to_dict()}),
+        content=response_formatter.buildSuccessResponse(
+            {'chatbot': await with_namespace_name(chatbot.to_dict())}
+        ),
     )
 
 
@@ -213,7 +225,10 @@ async def update_chatbot(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'message': 'Chatbot updated successfully', 'chatbot': chatbot}
+            {
+                'message': 'Chatbot updated successfully',
+                'chatbot': await with_namespace_name(chatbot),
+            }
         ),
     )
 

@@ -91,8 +91,11 @@ def generate_cache_key(
     offset: int = None,
     params: dict[str, str] = None,
     query_content: list | None = None,
+    namespace_id: str | None = None,
 ) -> str:
     """Generate a unique cache key based on query parameters.
+
+    ``namespace_id`` is the datasource's: copies of it share the id.
 
     ``query_content`` is the query's parsed YAML: re-uploading a query with
     different SQL changes the key, so stale results are not served.
@@ -101,6 +104,7 @@ def generate_cache_key(
         'query_id': query_id,
         'query_content': query_content,
         'datasource_id': datasource_id,
+        'namespace_id': namespace_id,
         'filter': filter,
         'rls_filter': rls_filter_str,
         'limit': limit,

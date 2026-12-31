@@ -5,6 +5,7 @@ import json
 import time
 from typing import Any, Dict, List
 
+from authz_module.scope import system_scope
 from sqlalchemy import func
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
@@ -19,7 +20,7 @@ _CACHE_EXECUTOR = ThreadPoolExecutor(
 
 
 class GuardrailsService:
-    """Reads and writes per-namespace guardrail policy.
+    """Reads and writes per-namespace guardrail policy. Takes and gives ids.
 
     A policy is read on every guarded LLM call, so reads are cached; without
     that, enabling guardrails would add a Postgres round trip to each one.
@@ -35,7 +36,7 @@ class GuardrailsService:
         self.policy_cache_time = 300
 
     @staticmethod
-    def default_policy(namespace: str) -> Dict[str, Any]:
+    def default_policy(namespace_id: str) -> Dict[str, Any]:
         """What a namespace with no policy row gets.
 
         Disabled and in monitor mode: a namespace that has never been
@@ -43,7 +44,7 @@ class GuardrailsService:
         consent to enforce.
         """
         return {
-            'namespace': namespace,
+            'namespace_id': namespace_id,
             'is_enabled': False,
             'mode': 'MONITOR',
             'policy_config': {'adapters': []},
@@ -51,9 +52,9 @@ class GuardrailsService:
             'updated_at': None,
         }
 
-    async def get_policy(self, namespace: str) -> Dict[str, Any]:
+    async def get_policy(self, namespace_id: str) -> Dict[str, Any]:
         """Return the effective policy, falling back to a disabled default."""
-        cache_key = get_guardrail_policy_cache_key(namespace)
+        cache_key = get_guardrail_policy_cache_key(namespace_id)
 
         loop = asyncio.get_running_loop()
         try:
@@ -64,11 +65,13 @@ class GuardrailsService:
                 0.25,
             )
         except (TimeoutError, asyncio.TimeoutError):
-            logger.warning(f'Guardrails: Redis timeout fetching policy for {namespace}')
+            logger.warning(
+                f'Guardrails: Redis timeout fetching policy for {namespace_id}'
+            )
             cached = None
         except Exception as e:
             logger.warning(
-                f'Guardrails: Redis error fetching policy for {namespace}: {e}'
+                f'Guardrails: Redis error fetching policy for {namespace_id}: {e}'
             )
             cached = None
 
@@ -78,7 +81,7 @@ class GuardrailsService:
             except json.JSONDecodeError:
                 # A poisoned cache entry must not take the endpoint down.
                 logger.warning(
-                    f'Discarding unreadable guardrail policy cache for {namespace}'
+                    f'Discarding unreadable guardrail policy cache for {namespace_id}'
                 )
                 try:
                     await asyncio.wait_for(
@@ -90,8 +93,13 @@ class GuardrailsService:
                 except Exception:
                     pass
 
-        policy = await self.guardrail_policy_repository.find_one(namespace=namespace)
-        policy_dict = policy.to_dict() if policy else self.default_policy(namespace)
+        # Not checked against the caller's namespace: the engine takes any error
+        # here for "no guardrails". The policy routes check it.
+        with system_scope('filling a cache that everyone reads'):
+            policy = await self.guardrail_policy_repository.find_one(
+                namespace_id=namespace_id
+            )
+        policy_dict = policy.to_dict() if policy else self.default_policy(namespace_id)
 
         try:
             # functools.partial is needed because run_in_executor doesn't take **kwargs directly
@@ -115,7 +123,7 @@ class GuardrailsService:
 
     async def update_policy(
         self,
-        namespace: str,
+        namespace_id: str,
         is_enabled: bool,
         mode: str,
         adapters: List[Dict[str, Any]],
@@ -123,7 +131,7 @@ class GuardrailsService:
     ) -> Dict[str, Any]:
         """Create or replace a namespace's policy."""
         logger.info(
-            f'Updating guardrail policy for namespace {namespace} - '
+            f'Updating guardrail policy for namespace {namespace_id} - '
             f'enabled={is_enabled}, mode={mode}, adapters={len(adapters)}, '
             f'stream={stream}'
         )
@@ -131,7 +139,7 @@ class GuardrailsService:
         # policy_config is replaced wholesale, so every key it should carry
         # has to be written here. A caller that omits one silently reverts it.
         await self.guardrail_policy_repository.upsert(
-            {'namespace': namespace},
+            {'namespace_id': namespace_id},
             is_enabled=is_enabled,
             mode=mode,
             policy_config={'adapters': adapters, 'stream': stream},
@@ -140,10 +148,12 @@ class GuardrailsService:
 
         # Invalidate before re-reading so a concurrent reader cannot repopulate
         # the cache from the pre-update row.
-        self.cache_manager.remove(get_guardrail_policy_cache_key(namespace))
+        self.cache_manager.remove(get_guardrail_policy_cache_key(namespace_id))
 
-        policy = await self.guardrail_policy_repository.find_one(namespace=namespace)
-        return policy.to_dict() if policy else self.default_policy(namespace)
+        policy = await self.guardrail_policy_repository.find_one(
+            namespace_id=namespace_id
+        )
+        return policy.to_dict() if policy else self.default_policy(namespace_id)
 
     async def list_policies(self) -> List[Dict[str, Any]]:
         """Every configured policy. Not cached; an admin-console read."""
@@ -155,7 +165,7 @@ class GuardrailsService:
         """Flatten the stored shape into the API shape."""
         config = policy.get('policy_config') or {}
         return {
-            'namespace': policy['namespace'],
+            'namespace_id': policy['namespace_id'],
             'is_enabled': policy['is_enabled'],
             'mode': policy['mode'],
             'adapters': config.get('adapters', []),
@@ -166,13 +176,15 @@ class GuardrailsService:
             'updated_at': policy.get('updated_at'),
         }
 
-    async def get_policy_response(self, namespace: str) -> Dict[str, Any]:
-        return self.to_response(await self.get_policy(namespace))
+    async def get_policy_response(self, namespace_id: str) -> Dict[str, Any]:
+        return self.to_response(await self.get_policy(namespace_id))
 
-    async def delete_policy(self, namespace: str) -> bool:
+    async def delete_policy(self, namespace_id: str) -> bool:
         """Remove a policy, reverting the namespace to the disabled default."""
-        deleted = await self.guardrail_policy_repository.delete_all(namespace=namespace)
-        self.cache_manager.remove(get_guardrail_policy_cache_key(namespace))
+        deleted = await self.guardrail_policy_repository.delete_all(
+            namespace_id=namespace_id
+        )
+        self.cache_manager.remove(get_guardrail_policy_cache_key(namespace_id))
         return deleted
 
 

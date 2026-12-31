@@ -33,7 +33,10 @@ class CreateTriggerRequest(BaseModel):
             'through /v1/email-connections first.'
         ),
     )
-    namespace: Optional[str] = None
+    namespace: Optional[str] = Field(
+        default=None,
+        description="The target's namespace. May be left out; any other is refused.",
+    )
     filter_config: TriggerFilterConfig = Field(default_factory=TriggerFilterConfig)
     provider_config: Optional[Dict[str, Any]] = None
 
@@ -53,7 +56,7 @@ class TriggerResponse(BaseModel):
     provider: TriggerProviderLiteral
     entity_type: TriggerEntityTypeLiteral
     entity_id: UUID
-    namespace: Optional[str]
+    namespace_id: str
     status: TriggerStatusLiteral
     filter_config: Optional[Dict[str, Any]] = None
     provider_config: Optional[Dict[str, Any]] = None

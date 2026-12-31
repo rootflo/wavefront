@@ -1,14 +1,28 @@
 import json
 import uuid
+from functools import partial
 from typing import List, Optional, Dict, Any
 from uuid import UUID
 
+from authz_module.enforcement import (
+    check_references,
+    checking,
+    is_usable,
+    namespace_of_new_row,
+    sees_everything,
+)
+from authz_module.scope import narrowed_to, seen_from, system_scope, use_scope
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
+from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.copies import from_cache, leads_to, to_cache
+from db_repo_module.models.voice_agent import VoiceAgent
 from db_repo_module.models.voice_agent_tool import VoiceAgentTool
 from db_repo_module.models.voice_agent_tool_association import VoiceAgentToolAssociation
+from db_repo_module.namespace_owners import find_owners
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
+from sqlalchemy import select
 from voice_agents_module.models.tool_schemas import (
     CreateToolPayload,
     UpdateToolPayload,
@@ -20,6 +34,7 @@ from voice_agents_module.models.tool_schemas import (
     PythonToolConfig,
     UNSET,
 )
+from voice_agents_module.utils.cache_utils import get_voice_agent_cache_key
 
 
 class ToolService:
@@ -31,6 +46,7 @@ class ToolService:
         tool_association_repository: SQLAlchemyRepository[VoiceAgentToolAssociation],
         cache_manager: CacheManager,
         cache_invalidator: CallProcessingCacheInvalidator,
+        voice_agent_repository: Optional[SQLAlchemyRepository[VoiceAgent]] = None,
     ):
         """
         Initialize the tool service
@@ -40,24 +56,75 @@ class ToolService:
             tool_association_repository: Repository for voice agent tool associations
             cache_manager: Cache manager instance
             cache_invalidator: Invalidates call_processing's cached configs
+            voice_agent_repository: Repository for voice agents. An agent's tools
+                are those of its namespace
         """
         self.tool_repository = tool_repository
         self.tool_association_repository = tool_association_repository
         self.cache_manager = cache_manager
         self.cache_invalidator = cache_invalidator
+        self.voice_agent_repository = voice_agent_repository
         self.tool_cache_time = 3600 * 24  # 24 hours matching voice agent pattern
 
     def _get_tool_cache_key(self, tool_id: UUID) -> str:
         """Generate cache key for a single tool"""
-        return f'tool:{tool_id}'
+        return f'tool:copies:{tool_id}'
 
     def _get_tools_list_cache_key(self) -> str:
         """Generate cache key for tools list"""
-        return 'tools:list'
+        return 'tools:list:v2'
 
-    def _get_agent_tools_cache_key(self, agent_id: UUID) -> str:
+    def _get_agent_tools_cache_key(self, agent_id: UUID, namespace_id: str) -> str:
         """Generate cache key for agent's tools"""
-        return f'voice_agent:{agent_id}:tools'
+        return f'voice_agent:{agent_id}:tools:{namespace_id}'
+
+    @staticmethod
+    def _cached_form(tool: VoiceAgentTool) -> Dict[str, Any]:
+        """Unmasked, and with whose it is."""
+        return {
+            **tool.to_dict(exclude_sensitive=False),
+            'namespace_id': tool.namespace_id,
+            'is_original': tool.is_original,
+        }
+
+    async def _agent_namespace(self, agent_id: UUID) -> Optional[str]:
+        """Which copy of the agent is meant, from the cache VoiceAgentService reads.
+
+        The cache calls are sync like the others of this service.
+        """
+        cache_key = get_voice_agent_cache_key(agent_id)
+        entry = self.cache_manager.get_str(cache_key)  # concurrency: allowed
+        if not entry:
+            with system_scope('filling a cache that everyone reads'):
+                copies = await self.voice_agent_repository.find_copies(agent_id)
+            if not copies:
+                return None
+            entry = to_cache(copies, lambda agent: agent.to_dict())
+            self.cache_manager.add(  # concurrency: allowed
+                cache_key, entry, expiry=self.tool_cache_time
+            )
+
+        agent = from_cache(entry)
+        if agent:
+            return agent['namespace_id']
+        # Deleted, which still has its tools, or not for this caller.
+        with system_scope('looking up whose this is'):
+            row = await self.voice_agent_repository.find_one(id=agent_id)
+        return row.namespace_id if row else None
+
+    async def _agent_to_change(self, agent_id: UUID) -> Optional[VoiceAgent]:
+        return await self.voice_agent_repository.find_one(id=agent_id, changing=True)
+
+    async def _links_to(self, tool: VoiceAgentTool) -> list:
+        """The attachments that mean this copy of the tool."""
+        link = VoiceAgentToolAssociation
+        async with self.tool_association_repository.session() as session:
+            rows = await session.execute(
+                select(link.id, link.voice_agent_id, link.namespace_id).where(
+                    link.tool_id == tool.id, leads_to(link.namespace_id, tool)
+                )
+            )
+            return rows.all()
 
     async def create_tool(self, payload: CreateToolPayload) -> VoiceAgentTool:
         """
@@ -74,7 +141,10 @@ class ToolService:
         """
         try:
             # Check if tool with same name exists
-            existing = await self.tool_repository.find_one(name=payload.name)
+            # Names are unique within a namespace.
+            existing = await self.tool_repository.find_one(
+                name=payload.name, namespace_id=namespace_of_new_row()
+            )
             if existing:
                 raise ValueError(f'Tool with name "{payload.name}" already exists')
 
@@ -126,26 +196,26 @@ class ToolService:
             cache_key = self._get_tool_cache_key(tool_id)
 
             # Try to get from cache
-            cached_str = self.cache_manager.get_str(cache_key)
-            if cached_str:
+            entry = self.cache_manager.get_str(cache_key)
+            if entry:
                 logger.debug(f'Tool {tool_id} retrieved from cache')
-                # Reconstruct tool from cached dict
-                cached_data = json.loads(cached_str)
-                tool = VoiceAgentTool(**cached_data)
-                return tool
-
-            # Get from database
-            tool = await self.tool_repository.find_one(id=tool_id, is_deleted=False)
-
-            if tool:
-                # Cache the tool data
-                tool_dict = tool.to_dict(exclude_sensitive=False)  # Cache unmasked
-                self.cache_manager.add(
-                    cache_key, json.dumps(tool_dict), expiry=self.tool_cache_time
-                )
+            else:
+                # Get from database
+                with system_scope('filling a cache that everyone reads'):
+                    copies = await self.tool_repository.find_copies(tool_id)
+                if not copies:
+                    return None
+                entry = to_cache(copies, self._cached_form)
+                self.cache_manager.add(cache_key, entry, expiry=self.tool_cache_time)
                 logger.debug(f'Tool {tool_id} cached for {self.tool_cache_time}s')
 
-            return tool
+            cached_data = from_cache(entry)
+            if not cached_data or not is_usable(
+                cached_data['namespace_id'], 'voice_agent_tools', tool_id
+            ):
+                return None
+            # Reconstruct tool from cached dict
+            return VoiceAgentTool(**cached_data)
 
         except Exception as e:
             logger.error(f'Error getting tool {tool_id}: {str(e)}')
@@ -167,8 +237,10 @@ class ToolService:
         try:
             cache_key = self._get_tools_list_cache_key()
 
-            # Try to get from cache (only for non-deleted, all types)
-            if not include_deleted and tool_type is None:
+            # Try to get from cache (only for non-deleted, all types). It holds
+            # every namespace's, so not for someone who sees only some.
+            use_cache = not include_deleted and tool_type is None and sees_everything()
+            if use_cache:
                 cached_str = self.cache_manager.get_str(cache_key)
                 if cached_str:
                     logger.debug('Tools list retrieved from cache')
@@ -188,8 +260,8 @@ class ToolService:
             tools = await self.tool_repository.find(limit=1000, **filters)
 
             # Cache if appropriate
-            if not include_deleted and tool_type is None:
-                tools_data = [tool.to_dict(exclude_sensitive=False) for tool in tools]
+            if use_cache:
+                tools_data = [self._cached_form(tool) for tool in tools]
                 self.cache_manager.add(
                     cache_key, json.dumps(tools_data), expiry=self.tool_cache_time
                 )
@@ -219,9 +291,11 @@ class ToolService:
         """
         try:
             # Get existing tool
-            tool = await self.tool_repository.find_one(id=tool_id, is_deleted=False)
+            tool = await self.tool_repository.find_one(
+                id=tool_id, is_deleted=False, changing=True
+            )
             if not tool:
-                raise ValueError(f'Tool with ID {tool_id} not found')
+                raise ResourceNotFound(f'Tool with ID {tool_id} not found')
 
             # Prepare update data
             update_data = {}
@@ -297,7 +371,9 @@ class ToolService:
             # Check name uniqueness if name is being updated
             if 'name' in update_data and update_data['name'] != tool.name:
                 existing = await self.tool_repository.find_one(
-                    name=update_data['name'], is_deleted=False
+                    name=update_data['name'],
+                    namespace_id=tool.namespace_id,
+                    is_deleted=False,
                 )
                 if existing:
                     raise ValueError(
@@ -306,24 +382,22 @@ class ToolService:
 
             # Update tool
             updated_tool = await self.tool_repository.find_one_and_update(
-                filters={'id': tool_id}, refresh=True, **update_data
+                filters={'id': tool_id, 'namespace_id': tool.namespace_id},
+                refresh=True,
+                **update_data,
             )
 
             # Invalidate caches
-            self.cache_manager.remove(self._get_tool_cache_key(tool_id))
-            self.cache_manager.remove(self._get_tools_list_cache_key())
-
-            # Invalidate agent tools cache for all agents using this tool
-            associations = await self.tool_association_repository.find(
-                limit=1000, tool_id=tool_id
-            )
-            for assoc in associations:
-                self.cache_manager.remove(
-                    self._get_agent_tools_cache_key(assoc.voice_agent_id)
-                )
+            with system_scope('clear caches of agents using a tool'):
+                links = await self._links_to(tool)
+            await self.clear_cache(tool_id)
+            for link in links:
                 # Invalidate call processing cache
                 await self.cache_invalidator.invalidate(
-                    'voice_agent', assoc.voice_agent_id, 'update'
+                    'voice_agent',
+                    link.voice_agent_id,
+                    'update',
+                    namespace_id=link.namespace_id,
                 )
 
             logger.info(f'Updated tool: {updated_tool.name} (ID: {tool_id})')
@@ -332,6 +406,38 @@ class ToolService:
         except Exception as e:
             logger.error(f'Error updating tool {tool_id}: {str(e)}')
             raise
+
+    async def clear_cache(self, tool_id: UUID) -> List[UUID]:
+        """
+        Forget the cached copy of a tool, and every list it is in
+
+        Returns:
+            The agents using the tool, whose tools call_processing caches too
+        """
+        self.cache_manager.remove(self._get_tool_cache_key(tool_id))
+        self.cache_manager.remove(self._get_tools_list_cache_key())
+
+        with system_scope('clear caches of agents using a tool'):
+            associations = await self.tool_association_repository.find(
+                limit=1000, tool_id=tool_id
+            )
+        agent_ids = [association.voice_agent_id for association in associations]
+        for association in associations:
+            self.clear_agent_cache(association.voice_agent_id, association.namespace_id)
+        return agent_ids
+
+    def clear_agent_cache(
+        self, agent_id: UUID, namespace_id: Optional[str] = None
+    ) -> None:
+        """Forget the cached list of an agent's tools, or of every copy of it"""
+        if namespace_id:
+            self.cache_manager.remove(
+                self._get_agent_tools_cache_key(agent_id, namespace_id)
+            )
+        else:
+            self.cache_manager.invalidate_query(
+                self._get_agent_tools_cache_key(agent_id, '*')
+            )
 
     async def delete_tool(self, tool_id: UUID) -> bool:
         """
@@ -348,29 +454,36 @@ class ToolService:
         """
         try:
             # Get existing tool
-            tool = await self.tool_repository.find_one(id=tool_id, is_deleted=False)
+            tool = await self.tool_repository.find_one(
+                id=tool_id, is_deleted=False, changing=True
+            )
             if not tool:
-                raise ValueError(f'Tool with ID {tool_id} not found')
+                raise ResourceNotFound(f'Tool with ID {tool_id} not found')
 
             # Soft delete
             await self.tool_repository.find_one_and_update(
-                filters={'id': tool_id}, refresh=True, is_deleted=True
+                filters={'id': tool_id, 'namespace_id': tool.namespace_id},
+                refresh=True,
+                is_deleted=True,
             )
 
-            # Delete all associations for this tool
-            associations = await self.tool_association_repository.find(
-                limit=1000, tool_id=tool_id
-            )
-            for assoc in associations:
-                await self.tool_association_repository.delete_all(id=assoc.id)
-                # Invalidate agent cache
-                self.cache_manager.remove(
-                    self._get_agent_tools_cache_key(assoc.voice_agent_id)
-                )
-                # Invalidate call processing cache
-                await self.cache_invalidator.invalidate(
-                    'voice_agent', assoc.voice_agent_id, 'update'
-                )
+            # Delete the associations that mean this copy of the tool
+            with system_scope('detach a deleted tool'):
+                for assoc in await self._links_to(tool):
+                    await self.tool_association_repository.delete_all(id=assoc.id)
+                    # Invalidate agent cache
+                    self.cache_manager.remove(
+                        self._get_agent_tools_cache_key(
+                            assoc.voice_agent_id, assoc.namespace_id
+                        )
+                    )
+                    # Invalidate call processing cache
+                    await self.cache_invalidator.invalidate(
+                        'voice_agent',
+                        assoc.voice_agent_id,
+                        'update',
+                        namespace_id=assoc.namespace_id,
+                    )
 
             # Invalidate caches
             self.cache_manager.remove(self._get_tool_cache_key(tool_id))
@@ -400,14 +513,29 @@ class ToolService:
             ValueError: If tool not found or already attached
         """
         try:
+            agent = await self._agent_to_change(agent_id)
+            if not agent:
+                raise ResourceNotFound(f'Voice agent not found with id: {agent_id}')
+            namespace_id = agent.namespace_id
+            if checking():
+                await check_references(
+                    namespace_id,
+                    'voice_agent_tools',
+                    [('tool_id', 'voice_tool', str(payload.tool_id))],
+                    partial(find_owners, self.voice_agent_repository.session),
+                )
+
             # Check if tool exists
-            tool = await self.get_tool(payload.tool_id)
+            with seen_from(namespace_id):
+                tool = await self.get_tool(payload.tool_id)
             if not tool:
-                raise ValueError(f'Tool with ID {payload.tool_id} not found')
+                raise ResourceNotFound(f'Tool with ID {payload.tool_id} not found')
 
             # Check if already attached
             existing = await self.tool_association_repository.find_one(
-                voice_agent_id=agent_id, tool_id=payload.tool_id
+                voice_agent_id=agent_id,
+                tool_id=payload.tool_id,
+                namespace_id=namespace_id,
             )
             if existing:
                 raise ValueError(
@@ -418,6 +546,7 @@ class ToolService:
             created = await self.tool_association_repository.create(
                 id=uuid.uuid4(),
                 voice_agent_id=agent_id,
+                namespace_id=namespace_id,
                 tool_id=payload.tool_id,
                 is_enabled=payload.is_enabled,
                 config_overrides=payload.config_overrides,
@@ -425,9 +554,13 @@ class ToolService:
             )
 
             # Invalidate agent tools cache
-            self.cache_manager.remove(self._get_agent_tools_cache_key(agent_id))
+            self.cache_manager.remove(
+                self._get_agent_tools_cache_key(agent_id, namespace_id)
+            )
             # Invalidate call processing cache
-            await self.cache_invalidator.invalidate('voice_agent', agent_id, 'update')
+            await self.cache_invalidator.invalidate(
+                'voice_agent', agent_id, 'update', namespace_id=namespace_id
+            )
 
             logger.info(
                 f'Attached tool {payload.tool_id} to agent {agent_id} (priority: {payload.priority})'
@@ -454,19 +587,29 @@ class ToolService:
         """
         try:
             # Find association
-            association = await self.tool_association_repository.find_one(
-                voice_agent_id=agent_id, tool_id=tool_id
+            agent = await self._agent_to_change(agent_id)
+            association = agent and await self.tool_association_repository.find_one(
+                voice_agent_id=agent_id,
+                tool_id=tool_id,
+                namespace_id=agent.namespace_id,
             )
             if not association:
-                raise ValueError(f'Tool {tool_id} not attached to agent {agent_id}')
+                raise ResourceNotFound(
+                    f'Tool {tool_id} not attached to agent {agent_id}'
+                )
+            namespace_id = agent.namespace_id
 
             # Delete association
             await self.tool_association_repository.delete_all(id=association.id)
 
             # Invalidate agent tools cache
-            self.cache_manager.remove(self._get_agent_tools_cache_key(agent_id))
+            self.cache_manager.remove(
+                self._get_agent_tools_cache_key(agent_id, namespace_id)
+            )
             # Invalidate call processing cache
-            await self.cache_invalidator.invalidate('voice_agent', agent_id, 'update')
+            await self.cache_invalidator.invalidate(
+                'voice_agent', agent_id, 'update', namespace_id=namespace_id
+            )
 
             logger.info(f'Detached tool {tool_id} from agent {agent_id}')
             return True
@@ -485,8 +628,26 @@ class ToolService:
         Returns:
             List of tool dicts with association details
         """
+        namespace_id = await self._agent_namespace(agent_id)
+        if not namespace_id or not is_usable(namespace_id, 'voice_agents', agent_id):
+            return []
+        with system_scope('filling a cache that everyone reads'):
+            tools = await self._load_agent_tools(agent_id, namespace_id)
+        # What the agent may use, whoever asks. Filtered here and not in the
+        # cache, which may hold a list from before namespaces were checked.
+        with use_scope(narrowed_to(namespace_id)):
+            return [
+                {key: value for key, value in tool.items() if key != 'namespace_id'}
+                for tool in tools
+                if is_usable(tool['namespace_id'], 'voice_agent_tools', tool['id'])
+            ]
+
+    async def _load_agent_tools(
+        self, agent_id: UUID, namespace_id: str
+    ) -> List[Dict[str, Any]]:
+        """Every tool attached to an agent, whoever they belong to."""
         try:
-            cache_key = self._get_agent_tools_cache_key(agent_id)
+            cache_key = self._get_agent_tools_cache_key(agent_id, namespace_id)
 
             # Try to get from cache
             cached_str = self.cache_manager.get_str(cache_key)
@@ -497,7 +658,7 @@ class ToolService:
             # Get associations sorted by priority (descending)
             # Note: SQLAlchemyRepository.find() doesn't support order_by, results may not be sorted
             associations = await self.tool_association_repository.find(
-                limit=1000, voice_agent_id=agent_id
+                limit=1000, voice_agent_id=agent_id, namespace_id=namespace_id
             )
             # Sort in Python since repo doesn't support order_by
             associations = sorted(associations, key=lambda x: x.priority, reverse=True)
@@ -505,9 +666,10 @@ class ToolService:
             # Build result with tool details
             result = []
             for assoc in associations:
-                tool = await self.get_tool(assoc.tool_id, exclude_sensitive=False)
+                with seen_from(namespace_id):
+                    tool = await self.get_tool(assoc.tool_id, exclude_sensitive=False)
                 if tool and not tool.is_deleted:
-                    tool_data = tool.to_dict(exclude_sensitive=False)
+                    tool_data = self._cached_form(tool)
                     tool_data['association'] = {
                         'is_enabled': assoc.is_enabled,
                         'config_overrides': assoc.config_overrides,
@@ -548,11 +710,17 @@ class ToolService:
         """
         try:
             # Find association
-            association = await self.tool_association_repository.find_one(
-                voice_agent_id=agent_id, tool_id=tool_id
+            agent = await self._agent_to_change(agent_id)
+            association = agent and await self.tool_association_repository.find_one(
+                voice_agent_id=agent_id,
+                tool_id=tool_id,
+                namespace_id=agent.namespace_id,
             )
             if not association:
-                raise ValueError(f'Tool {tool_id} not attached to agent {agent_id}')
+                raise ResourceNotFound(
+                    f'Tool {tool_id} not attached to agent {agent_id}'
+                )
+            namespace_id = agent.namespace_id
 
             # Prepare update data
             update_data = {}
@@ -562,13 +730,19 @@ class ToolService:
 
             # Update association
             updated = await self.tool_association_repository.find_one_and_update(
-                filters={'id': association.id}, refresh=True, **update_data
+                filters={'id': association.id, 'namespace_id': namespace_id},
+                refresh=True,
+                **update_data,
             )
 
             # Invalidate agent tools cache
-            self.cache_manager.remove(self._get_agent_tools_cache_key(agent_id))
+            self.cache_manager.remove(
+                self._get_agent_tools_cache_key(agent_id, namespace_id)
+            )
             # Invalidate call processing cache
-            await self.cache_invalidator.invalidate('voice_agent', agent_id, 'update')
+            await self.cache_invalidator.invalidate(
+                'voice_agent', agent_id, 'update', namespace_id=namespace_id
+            )
 
             logger.info(f'Updated tool {tool_id} association for agent {agent_id}')
             return updated

@@ -1,6 +1,7 @@
 """Every table is in one ownership group, and its columns follow the group's rule."""
 
 from collections import Counter
+from datetime import datetime
 
 import db_repo_module.models  # noqa: F401  (registers every table)
 import pytest
@@ -23,6 +24,7 @@ from db_repo_module.ownership import (
 from flo_testing.db import insert_minimal_row
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     ForeignKeyConstraint,
     inspect,
     select,
@@ -222,3 +224,23 @@ def test_dicts_that_old_code_rebuilds_models_from_leave_the_namespace_out():
         tool.to_dict(exclude_sensitive=False),
     ):
         assert not {'namespace', 'namespace_id'} & stored.keys()
+
+
+DICTS = {
+    table: model
+    for table, model in MODELS.items()
+    if table in OWNED and hasattr(model, 'to_dict')
+}
+
+
+@pytest.mark.parametrize('table', sorted(DICTS))
+def test_dicts_never_pass_an_id_off_as_a_name(table):
+    row = DICTS[table](namespace_id='ns-a')
+    for attribute in inspect(DICTS[table]).column_attrs:
+        if isinstance(attribute.columns[0].type, DateTime):
+            setattr(row, attribute.key, datetime(2026, 1, 1))
+
+    found = row.to_dict()
+
+    assert 'namespace' not in found
+    assert found.get('namespace_id', 'ns-a') == 'ns-a'

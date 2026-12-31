@@ -41,7 +41,7 @@ class DatabaseAuditSink:
             ]
 
             await self.guardrail_audit_repository.create(
-                namespace=context.namespace or 'unknown',
+                namespace_id=context.namespace or 'unknown',
                 agent_id=context.agent_id,
                 user_id=context.user_id,
                 run_id=context.run_id,
