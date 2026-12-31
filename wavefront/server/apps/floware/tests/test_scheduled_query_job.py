@@ -8,6 +8,7 @@ from floware.services.scheduled_job_service import ScheduledJobService
 def _service(results_by_query_id):
     """A ScheduledJobService with only what the scheduled_query path touches."""
     service = ScheduledJobService.__new__(ScheduledJobService)
+    service.db_client = MagicMock()
     service.dynamic_query_service = MagicMock()
     service.dynamic_query_service.get_dynamic_yaml_query = AsyncMock(
         side_effect=lambda datasource_id, query_id: ([{'id': query_id}], query_id)
@@ -61,13 +62,16 @@ async def test_one_failing_query_fails_the_run_but_others_still_run():
 async def test_validate_payload_skips_email_checks_for_scheduled_query():
     service, _ = _service({})
     await service._validate_payload(
-        'scheduled_query', {'datasource_id': 'ds-1', 'queries': [{'query_id': 'a'}]}
+        'scheduled_query',
+        {'datasource_id': 'ds-1', 'queries': [{'query_id': 'a'}]},
+        'default',
     )
     service._validate_email_connection.assert_not_awaited()
 
     await service._validate_payload(
         'email_dynamic_query',
         {'datasource_id': 'ds-1', 'queries': [{'query_id': 'a'}]},
+        'default',
     )
     service._validate_email_connection.assert_awaited_once()
 
@@ -83,7 +87,7 @@ async def test_validate_payload_skips_email_checks_for_scheduled_query():
 async def test_validate_payload_rejects_bad_payloads(job_type, payload, message):
     service, _ = _service({})
     with pytest.raises(ValueError, match=message):
-        await service._validate_payload(job_type, payload)
+        await service._validate_payload(job_type, payload, 'default')
 
 
 async def test_unresolvable_queries_fail_the_run_but_others_still_run():

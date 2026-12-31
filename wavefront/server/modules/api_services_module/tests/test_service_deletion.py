@@ -1,9 +1,12 @@
 import asyncio
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from fastapi import FastAPI
+import flo_lib.http as httpx
+import pytest
+from fastapi import FastAPI, HTTPException
 from common_module.response_formatter import ResponseFormatter
 from api_services_module.core.router import ProxyRouter
 from api_services_module.core.proxy import ApiProxy
@@ -15,6 +18,7 @@ from api_services_module.models.service import (
     AuthType,
     HttpMethod,
 )
+from api_services_module.pipeline.stages import RequestSenderStage
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -25,6 +29,9 @@ async def test_service_deletion_cleanup():
 
     # Setup
     api_services_manager = AsyncMock()
+    api_services_manager.get_api_service.return_value = SimpleNamespace(
+        id='test-service', namespace_id=None, is_original=True
+    )
     service_registry = ServiceRegistry(api_services_manager)
     response_formatter = ResponseFormatter()
 
@@ -61,16 +68,12 @@ async def test_service_deletion_cleanup():
     assert (
         service_registry.get_service('test-service') is not None
     ), 'Service not in registry'
-    # Initialize auth manager manually since we didn't go through full init flow
-    proxy_router.proxy._initialize_auth_manager()
-    assert (
-        proxy_router.proxy.auth_manager.get_auth_handler('test-service') is not None
-    ), 'Auth handler not found'
-
-    # Cache a pipeline
-    pipeline = proxy_router.proxy._get_or_build_pipeline(
-        service_def, service_def.apis[0]
-    )
+    # A real call signs in, and caches a pipeline
+    send = AsyncMock(return_value=httpx.Response(200, json={}))
+    with patch.object(RequestSenderStage, '_send_with_retry', send):
+        await proxy_router.proxy.process_request('test-service', 'test-api')
+    sent = send.await_args.args[0]['headers']
+    assert sent['Authorization'] == 'Bearer token'
     assert (
         proxy_router.proxy.pipeline_cache.get_pipeline('test-service', 'test-api')
         is not None
@@ -105,12 +108,14 @@ async def test_service_deletion_cleanup():
     else:
         logger.info('PASS: Service removed from registry')
 
-    # 2. Auth Manager
-    auth = proxy_router.proxy.auth_manager.get_auth_handler('test-service')
-    if auth:
-        failures.append('FAIL: Auth handler still exists')
+    # 2. Calls
+    api_services_manager.get_api_service_copies.return_value = []
+    with pytest.raises(HTTPException) as gone:
+        await proxy_router.proxy.process_request('test-service', 'test-api')
+    if gone.value.status_code != 404:
+        failures.append('FAIL: Service can still be called')
     else:
-        logger.info('PASS: Auth handler removed')
+        logger.info('PASS: Service can no longer be called')
 
     # 3. Pipeline Cache
     pipeline = proxy_router.proxy.pipeline_cache.get_pipeline(

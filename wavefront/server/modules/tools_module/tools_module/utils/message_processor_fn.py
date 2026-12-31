@@ -59,7 +59,10 @@ async def execute_message_processor_fn(
     async with httpx.AsyncClient() as client:
         try:
             response = await client.post(
-                url, json={'input_data': processor_input}, timeout=60.0
+                url,
+                json={'input_data': processor_input},
+                headers=api.headers(),
+                timeout=60.0,
             )
         except httpx.RequestError as e:
             raise Exception(

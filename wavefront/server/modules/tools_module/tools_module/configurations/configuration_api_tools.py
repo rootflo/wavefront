@@ -44,7 +44,7 @@ async def fetch_configuration(
     )
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.get(url, timeout=30.0)
+            response = await client.get(url, headers=api.headers(), timeout=30.0)
         except httpx.RequestError as e:
             raise Exception(
                 f"Failed to reach configuration API for '{namespace}/{key}': {e}"

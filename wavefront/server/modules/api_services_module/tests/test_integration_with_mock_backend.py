@@ -660,6 +660,7 @@ class TestFastAPIIntegration:
         assert response.status_code == 200
         data = response.json()
         assert data['data']['service_id'] == 'crm-service'
+        assert data['data']['namespace'] == 'default'
 
     def test_proxy_endpoint_integration(self, test_client, mock_httpx_with_backend):
         """Test the main proxy endpoint with FastAPI client."""

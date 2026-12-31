@@ -13,23 +13,38 @@ class ApiChangeProcessor:
         try:
             update_message = UpdateMessage(**json.loads(message))
 
+            # None from a server that doesn't name one yet
+            namespace_id = (update_message.metadata or {}).get('namespace_id')
+
             if update_message.operation in ['update', 'create']:
+                # Every copy, so that a message that was missed is made up for.
                 logger.info(f'Reloading service: {update_message.service_id}')
-                await self.proxy_router.proxy.reload_service(
-                    service_id=update_message.service_id
-                )
-                self.proxy_router.reload_service_routes(
-                    service_id=update_message.service_id
-                )
+                try:
+                    await self.proxy_router.proxy.reload_service(
+                        service_id=update_message.service_id
+                    )
+                finally:
+                    # Also when one copy failed: the others have changed.
+                    self.proxy_router.reload_service_routes(
+                        service_id=update_message.service_id
+                    )
 
             elif update_message.operation == 'delete':
                 logger.info(f'Removing service: {update_message.service_id}')
-                self.proxy_router.proxy.remove_service(
-                    service_id=update_message.service_id
-                )
-                self.proxy_router.remove_service_routes(
-                    service_id=update_message.service_id
-                )
+                try:
+                    if namespace_id:
+                        self.proxy_router.proxy.remove_service(
+                            service_id=update_message.service_id,
+                            namespace_id=namespace_id,
+                        )
+                    else:
+                        await self.proxy_router.proxy.remove_deleted(
+                            update_message.service_id
+                        )
+                finally:
+                    self.proxy_router.reload_service_routes(
+                        service_id=update_message.service_id
+                    )
 
             else:
                 logger.error(f'Invalid operation: {update_message.operation}')

@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import jwt
 from authz_module import AuthzProvider, install, load_provider
 from authz_module.default import DefaultAuthorizer
-from authz_module.middleware import AuthzMiddleware
+from authz_module.middleware import AuthzMiddleware, FindScope
 from common_module.blocking_io import BlockingPoolBusyError, retry_after_seconds
 from common_module.log.logger import logger
 from common_module.middleware.request_id_middleware import get_current_request_id
@@ -59,6 +59,7 @@ class RequireAuthMiddleware(AuthzMiddleware):
         hmac_routes: Sequence[str] = (),
         mtls_allowed_namespaces: Sequence[str],
         provider: AuthzProvider | None = None,
+        find_scope: FindScope | None = None,
     ):
         """
         Args:
@@ -71,6 +72,7 @@ class RequireAuthMiddleware(AuthzMiddleware):
                 accepted for mTLS auth.
             provider: Use this provider instead of the one ``AUTHZ_PROVIDER``
                 selects.
+            find_scope: Which namespace a request is for.
         """
         self.authenticator = FlowareAuthenticator(
             app_env=app_env,
@@ -88,6 +90,7 @@ class RequireAuthMiddleware(AuthzMiddleware):
             provider=provider,
             render_error=render_error,
             public_paths=PUBLIC_PATHS,
+            find_scope=find_scope,
         )
 
     @property

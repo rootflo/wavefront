@@ -4,6 +4,7 @@ from tools_module.interfaces.tool_details_provider import ToolDetailsProvider
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from db_repo_module.models.message_processors import MessageProcessors
 from tools_module.models.tool_schemas import ToolExecutionDetails
+from tools_module.utils.one_of_each import one_of_each
 from flo_cloud.cloud_storage import CloudStorageManager
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.log.logger import logger
@@ -42,6 +43,8 @@ class MessageProcessorToolDetailsProvider(ToolDetailsProvider):
 
         # Fetch all message processors from database
         all_processors = await self.message_processor_repository.find()
+        # An agent names its tool by the function's name, and runs it by id.
+        all_processors = one_of_each(one_of_each(all_processors, 'id'), 'name')
 
         for processor in all_processors:
             try:

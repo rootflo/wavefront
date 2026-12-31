@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -24,6 +25,18 @@ def _require(value: Any, name: str) -> None:
         raise ValueError(f'{name} is required')
 
 
+# The clients put these into a URL as they are, so `other/o#` would open `other`.
+# S3's client checks its own, but leaves out a newline at the end.
+_STORAGE_NAME = re.compile(r'\$?[A-Za-z0-9][A-Za-z0-9._:-]*')
+_AZURE_ACCOUNT_URL = re.compile(r'https://[A-Za-z0-9]+\.blob\.core\.windows\.net/?')
+
+
+def _require_storage_name(value: Any, name: str) -> None:
+    _require(value, name)
+    if not _STORAGE_NAME.fullmatch(value):
+        raise ValueError(f'{name} is not a valid name: {value!r}')
+
+
 @dataclass
 class S3FileStorageConfig:
     bucket_name: str
@@ -34,6 +47,8 @@ class S3FileStorageConfig:
 
     def __post_init__(self):
         _require(self.bucket_name, 'bucket_name')
+        if self.bucket_name != self.bucket_name.strip():
+            raise ValueError(f'bucket_name is not a valid name: {self.bucket_name!r}')
         if bool(self.aws_access_key_id) != bool(self.aws_secret_access_key):
             raise ValueError(
                 'aws_access_key_id and aws_secret_access_key must be provided together'
@@ -49,7 +64,7 @@ class GCSFileStorageConfig:
     base_path: Optional[str] = None
 
     def __post_init__(self):
-        _require(self.bucket_name, 'bucket_name')
+        _require_storage_name(self.bucket_name, 'bucket_name')
         if isinstance(self.credentials_json, str):
             if not self.credentials_json.strip():
                 self.credentials_json = None
@@ -75,8 +90,13 @@ class AzureBlobStorageConfig:
     base_path: Optional[str] = None
 
     def __post_init__(self):
-        _require(self.container_name, 'container_name')
+        _require_storage_name(self.container_name, 'container_name')
         _require(self.account_url, 'account_url')
+        # The client sends this host a token, which may be the server's own.
+        if not _AZURE_ACCOUNT_URL.fullmatch(self.account_url):
+            raise ValueError(
+                'account_url must be https://<account>.blob.core.windows.net'
+            )
         credentials = [self.client_id, self.client_secret, self.tenant_id]
         if any(credentials) and not all(credentials):
             raise ValueError(

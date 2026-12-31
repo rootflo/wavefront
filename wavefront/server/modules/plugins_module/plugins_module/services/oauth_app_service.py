@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
+from authz_module.enforcement import namespace_of_new_row
 from common_module.log.logger import logger
 from db_repo_module.models.oauth_app import OAuthApp
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
@@ -16,6 +17,11 @@ from plugins_module.utils.email_helper import (
 
 class OAuthAppNotFound(Exception):
     pass
+
+
+def _provider_key(app: OAuthApp) -> str:
+    """Copies of an app share its id, but not its credentials."""
+    return f'{app.namespace_id}:{app.id}'
 
 
 class OAuthAppService:
@@ -47,7 +53,10 @@ class OAuthAppService:
         validate_oauth_app_config(provider, config)
         stored_config, client_secret = split_client_secret(config)
 
-        existing = await self._apps.find_one(name=name)
+        # Names are unique within a namespace.
+        existing = await self._apps.find_one(
+            name=name, namespace_id=namespace_of_new_row()
+        )
         if existing:
             raise ValueError(f'An OAuth app named {name!r} already exists')
 
@@ -61,7 +70,9 @@ class OAuthAppService:
             encrypted_client_secret=encrypted_secret,
         )
 
-        self._factory.update_provider(str(app.id), parse_provider(provider), config)
+        self._factory.update_provider(
+            _provider_key(app), parse_provider(provider), config
+        )
         logger.info(f'Created OAuth app {name!r} for provider {provider!r}')
         return app.to_dict(include_config=True)
 
@@ -72,13 +83,13 @@ class OAuthAppService:
         config: Optional[Dict[str, Any]] = None,
         description: Optional[str] = None,
     ) -> Dict[str, Any]:
-        app = await self._require_app(app_id)
+        app = await self._require_app(app_id, changing=True)
 
         updates: Dict[str, Any] = {}
         if name is not None:
             if ' ' in name:
                 raise ValueError('OAuth app name cannot contain spaces')
-            clash = await self._apps.find_one(name=name)
+            clash = await self._apps.find_one(name=name, namespace_id=app.namespace_id)
             if clash and clash.id != app.id:
                 raise ValueError(f'An OAuth app named {name!r} already exists')
             updates['name'] = name
@@ -106,38 +117,41 @@ class OAuthAppService:
             return app.to_dict(include_config=True)
 
         updated = await self._apps.find_one_and_update(
-            {'id': app_id}, refresh=True, **updates
+            {'id': app_id, 'namespace_id': app.namespace_id}, refresh=True, **updates
         )
 
         if full_config is not None:
             self._factory.update_provider(
-                str(app_id), parse_provider(app.provider), full_config
+                _provider_key(app), parse_provider(app.provider), full_config
             )
 
         return updated.to_dict(include_config=True)
 
     async def set_enabled(self, app_id: UUID, is_enabled: bool) -> Dict[str, Any]:
-        await self._require_app(app_id)
+        app = await self._require_app(app_id, changing=True)
+        key = _provider_key(app)
         updated = await self._apps.find_one_and_update(
-            {'id': app_id}, refresh=True, is_enabled=is_enabled
+            {'id': app_id, 'namespace_id': app.namespace_id},
+            refresh=True,
+            is_enabled=is_enabled,
         )
         if not is_enabled:
-            self._factory.remove_provider(str(app_id))
+            self._factory.remove_provider(key)
         return updated.to_dict()
 
     async def delete_app(self, app_id: UUID) -> None:
-        app = await self._require_app(app_id)
-        # Soft delete and free the unique name. Connections keep oauth_app_id;
-        # RESTRICT blocks a hard delete while they exist. Reconnect mailboxes to
-        # a new app if this one must stay deleted.
+        app = await self._require_app(app_id, changing=True)
+        # Soft delete and free the unique name. Connections keep oauth_app_id.
+        # Reconnect mailboxes to a new app if this one must stay deleted.
+        key = _provider_key(app)
         freed_name = f'{app.name}__deleted__{app.id.hex[:8]}'
         await self._apps.find_one_and_update(
-            {'id': app_id},
+            {'id': app_id, 'namespace_id': app.namespace_id},
             name=freed_name,
             is_deleted=True,
             is_enabled=False,
         )
-        self._factory.remove_provider(str(app_id))
+        self._factory.remove_provider(key)
 
     async def list_apps(self, provider: Optional[str] = None) -> List[Dict[str, Any]]:
         filters: Dict[str, Any] = {'is_deleted': False}
@@ -159,7 +173,7 @@ class OAuthAppService:
             app.encrypted_client_secret
         )
         return self._factory.get_provider(
-            str(app.id), parse_provider(app.provider), config
+            _provider_key(app), parse_provider(app.provider), config
         )
 
     async def find_enabled_apps(self, provider: str) -> List[OAuthApp]:
@@ -167,8 +181,8 @@ class OAuthAppService:
             await self._apps.find(provider=provider, is_enabled=True, is_deleted=False)
         )
 
-    async def _require_app(self, app_id: UUID) -> OAuthApp:
-        app = await self._apps.find_one(id=app_id, is_deleted=False)
+    async def _require_app(self, app_id: UUID, changing: bool = False) -> OAuthApp:
+        app = await self._apps.find_one(id=app_id, is_deleted=False, changing=changing)
         if not app:
             raise OAuthAppNotFound(f'OAuth app {app_id} not found')
         return app

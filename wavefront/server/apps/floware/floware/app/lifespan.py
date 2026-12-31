@@ -6,6 +6,7 @@ import asyncio
 from agents_module.services.async_agentic_execution_result_consumer import (
     AsyncAgenticExecutionResultConsumer,
 )
+from authz_module.scope import system_scope
 from common_module.blocking_io import configure_blocking_io, shutdown_blocking_io
 from common_module.error_reporting import (
     shutdown_error_reporting,
@@ -64,9 +65,10 @@ async def lifespan(app: FastAPI):
         db_client.run_migration()
         # App migrations run as a separate step (floware.app_migrations);
         # serving before a blocking one has run would fail on its data.
-        await check_app_migrations(
-            db_client, application_container.common.feature_flags()
-        )
+        with system_scope('check app migrations'):
+            await check_app_migrations(
+                db_client, application_container.common.feature_flags()
+            )
 
         # Load the safety providers' models before the first request needs
         # them. Presidio builds a spaCy model on first use, which takes longer
@@ -90,7 +92,8 @@ async def lifespan(app: FastAPI):
         scheduled_job_service = application_container.scheduled_job_service()
 
         # Run stale lock recovery once on startup before the scheduler ticks.
-        await scheduled_job_service.recover_stale_locks()
+        with system_scope('recover stale job locks'):
+            await scheduled_job_service.recover_stale_locks()
 
         scheduler_manager = application_container.scheduler_manager()
         scheduler_manager.start()
@@ -107,7 +110,8 @@ async def lifespan(app: FastAPI):
         service_registry = api_services.initialized_service_registry()
         if getattr(service_registry, 'api_service_manager', None):
             try:
-                await service_registry.load_from_db()
+                with system_scope('load API services'):
+                    await service_registry.load_from_db()
                 logger.info('API services loaded from database')
 
                 # Reload routes to include newly loaded services
@@ -127,12 +131,14 @@ async def lifespan(app: FastAPI):
         logger.info('API services router included in app')
 
         # Start background Redis listener for updates
-        asyncio.create_task(
-            start_redis_listener(
-                cache_manager=db.cache_manager(),
-                api_change_processor=api_services.api_change_processor(),
+        # (a task keeps a copy of the scope it is created in)
+        with system_scope('API service updates'):
+            asyncio.create_task(
+                start_redis_listener(
+                    cache_manager=db.cache_manager(),
+                    api_change_processor=api_services.api_change_processor(),
+                )
             )
-        )
 
         # Start Redis Stream consumer for async execution status updates
         streams = config['streams']
@@ -145,9 +151,10 @@ async def lifespan(app: FastAPI):
             poll_interval_s=float(streams['async_agentic_exec_poll_interval_s']),
             heartbeat_interval_s=int(streams['async_agentic_exec_heartbeat_s']),
         )
-        async_agentic_exec_consumer_task = asyncio.create_task(
-            async_agentic_exec_consumer.start()
-        )
+        with system_scope('execution results'):
+            async_agentic_exec_consumer_task = asyncio.create_task(
+                async_agentic_exec_consumer.start()
+            )
 
         # Start Redis Stream consumer for knowledge base document index statuses
         kb_index_status_consumer = KbIndexStatusConsumer(
@@ -160,9 +167,10 @@ async def lifespan(app: FastAPI):
             reclaim_min_idle_ms=int(streams['kb_index_status_reclaim_min_idle_ms']),
             max_deliveries=int(streams['kb_index_status_max_deliveries']),
         )
-        kb_index_status_consumer_task = asyncio.create_task(
-            kb_index_status_consumer.start()
-        )
+        with system_scope('knowledge base index statuses'):
+            kb_index_status_consumer_task = asyncio.create_task(
+                kb_index_status_consumer.start()
+            )
 
         # Set app reference in proxy router so new routes can be added dynamically
         proxy_router = api_services.proxy_router()

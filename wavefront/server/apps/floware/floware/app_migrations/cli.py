@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List
 
+from authz_module.scope import system_scope
 from floware.app_migrations.context import (
     DEFAULT_ENV_FILE,
     AppMigrationContext,
@@ -261,4 +262,5 @@ async def _run(args: argparse.Namespace) -> int:
 
 def main(argv: List[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
-    return asyncio.run(_run(args))
+    with system_scope('app migrations'):
+        return asyncio.run(_run(args))

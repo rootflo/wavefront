@@ -32,7 +32,13 @@ def fresh_pools():
 
 
 def make_provider(read_file):
-    processor = Mock(id='mp-1', source='echo.yaml', description='')
+    processor = Mock(
+        id='mp-1',
+        source='echo.yaml',
+        description='',
+        namespace_id='ns-a',
+        is_original=True,
+    )
     processor.name = 'echo'
     return MessageProcessorToolDetailsProvider(
         message_processor_repository=AsyncMock(

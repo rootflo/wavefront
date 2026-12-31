@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
+from authz_module.enforcement import enforcing
 from common_module.feature.feature_flag import (
     DATASOURCE_CHANGE_NOTIFICATION_FLAG,
     FeatureFlags,
@@ -127,12 +128,19 @@ class ChangeNotificationService:
             }
             for record in records
         ]
+        # Every user of the namespace reads this feed, whatever their role.
+        if enforcing():
+            for table in tables:
+                table.update(filter=None, filter_params=None, meta=None, changes=None)
+            patches = None
 
         total_rows = sum(record.rows_affected for record in records)
 
         data: Dict[str, Any] = {
             'source': NOTIFICATION_SOURCE,
             'batch_id': str(batch_id),
+            # Who the change was made for. Others do not see it in `enforce`.
+            'namespace_id': records[0].namespace_id,
             'datasource_id': str(datasource_id),
             'datasource_type': datasource_type,
             'operation': operation,

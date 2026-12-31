@@ -22,10 +22,14 @@ from floware.utils.config import csv
 from floware.di.wiring import wire_containers
 from floware.middleware.setup import add_middlewares
 from floware.router import include_routers
+from namespaces_module.enforcement import start_enforcement
 
 config = application_container.config()
 runtime = application_container.common.runtime_settings()
 environment = runtime.app_env
+
+# Before anything queries the database. A mistyped setting stops the start-up.
+start_enforcement(config['namespaces']['enforcement'])
 
 # The interactive docs and the OpenAPI schema are off everywhere except dev,
 # so a new/unknown APP_ENV value stays closed rather than exposing the surface.
@@ -47,6 +51,7 @@ add_middlewares(
     runtime=runtime,
     hmac_routes=csv(config['auth'].get('hmac_routes')),
     mtls_allowed_namespaces=csv(config['auth']['mtls_allowed_namespaces']),
+    platform_services=csv(config['namespaces']['platform_services']),
 )
 include_routers(app)
 register_exception_handlers(app, is_dev=is_dev)

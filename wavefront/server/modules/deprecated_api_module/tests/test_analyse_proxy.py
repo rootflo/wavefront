@@ -1,14 +1,16 @@
-"""/v1/image/analyse relays the caller's request unchanged to the audit
-API service and hands its response back as-is."""
+"""/v1/image/analyse relays the caller's request to the audit API service, all
+but the namespace header unchanged, and hands its response back as-is."""
 
 import httpx
 import pytest
+from authz_module.scope import narrowed_to, use_scope, whole_deployment
 from common_module.common_container import CommonContainer
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from deprecated_api_module.controllers.router import deprecated_api_router
 from deprecated_api_module.deprecated_api_container import DeprecatedApiContainer
 from deprecated_api_module.services import audit_service_proxy as proxy_module
+from deprecated_api_module.services.audit_service_proxy import AuditServiceProxy
 
 BASE_URL = 'http://floware.internal:8001'
 AUDIT_URL = f'{BASE_URL}/floware/v1/api-services/gold-audit-service/apis/v1/audit'
@@ -76,6 +78,20 @@ def test_forwards_exact_body_and_headers(client, upstream):
 
     assert response.status_code == 201
     assert response.json() == {'audit': 'ok'}
+
+
+@pytest.mark.parametrize(
+    'scope, sent',
+    [(narrowed_to('acme'), 'acme'), (whole_deployment(), '*'), (None, None)],
+)
+@pytest.mark.parametrize('name', ['X-Flo-Namespace', 'x-flo-namespace'])
+async def test_sends_the_callers_scope_not_their_header(upstream, scope, sent, name):
+    with use_scope(scope):
+        await AuditServiceProxy(BASE_URL).forward(b'{}', {name: 'other', 'X-A': 'b'})
+
+    headers = upstream['requests'][0].headers
+    assert headers.get_list('X-Flo-Namespace') == ([sent] if sent else [])
+    assert headers['X-A'] == 'b'
 
 
 AUDIT_RESULT = {

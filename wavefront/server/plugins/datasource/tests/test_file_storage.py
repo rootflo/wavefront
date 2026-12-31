@@ -103,6 +103,52 @@ class TestConfigValidation:
                 container_name='c', account_url=AZURE_URL, client_id='id'
             )
 
+    @pytest.mark.parametrize(
+        'name', ['b/o#x', 'b/o?prefix=a', 'b%2Fo', 'b\\x', '..', 'b\n', ' b', 'b/']
+    )
+    def test_a_name_that_would_change_the_url_is_refused(self, name):
+        with pytest.raises(ValueError, match='bucket_name is not a valid name'):
+            GCSFileStorageConfig(bucket_name=name)
+        with pytest.raises(ValueError, match='container_name is not a valid name'):
+            AzureBlobStorageConfig(container_name=name, account_url=AZURE_URL)
+
+    def test_s3_refuses_a_name_that_opens_another_bucket(self):
+        # Its client accepts a last newline and then leaves it out of the URL.
+        with pytest.raises(ValueError, match='bucket_name is not a valid name'):
+            S3FileStorageConfig(bucket_name='b\n')
+
+    def test_s3_access_points(self):
+        name = 'arn:aws:s3:us-east-1:123456789012:accesspoint/b'
+        assert S3FileStorageConfig(bucket_name=name).bucket_name == name
+
+    @pytest.mark.parametrize('name', ['my-bucket_1', 'files.example.com', 'a.com:b'])
+    def test_gcs_names(self, name):
+        assert GCSFileStorageConfig(bucket_name=name).bucket_name == name
+
+    @pytest.mark.parametrize('name', ['my-container', '$web', '$root'])
+    def test_azure_names(self, name):
+        config = AzureBlobStorageConfig(name, f'{AZURE_URL}/')
+        assert config.container_name == name
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'https://acct.blob.core.windows.net.evil.example',
+            'https://evil.example/acct.blob.core.windows.net',
+            'https://evil.example#.blob.core.windows.net',
+            'https://user@acct.blob.core.windows.net',
+            'https://acct.blob.core.windows.net:8443',
+            'https://acct.blob.core.windows.net/container',
+            'https://acct-secondary.blob.core.windows.net',
+            'https://acct.blob.core.windows.net\n',
+            'http://acct.blob.core.windows.net',
+        ],
+    )
+    def test_azure_account_url_is_an_account_and_nothing_else(self, url):
+        # It is sent a token, the server's own when the config has none.
+        with pytest.raises(ValueError, match='account_url must be'):
+            AzureBlobStorageConfig(container_name='c', account_url=url)
+
     def test_azure_requires_account_url(self):
         with pytest.raises(ValueError, match='account_url is required'):
             AzureBlobStorageConfig(container_name='c', account_url='')

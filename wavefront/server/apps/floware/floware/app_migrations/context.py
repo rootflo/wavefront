@@ -22,6 +22,7 @@ from db_repo_module.database.connection import DatabaseClient
 from db_repo_module.db_repo_container import DatabaseModuleContainer
 from flo_cloud.cloud_storage import CloudStorageManager
 from flo_utils.envelope import EnvelopeCipher
+from namespaces_module.enforcement import start_enforcement
 
 FLOWARE_DIR = Path(__file__).resolve().parents[1]
 CONFIG_INI = FLOWARE_DIR / 'config.ini'
@@ -42,6 +43,7 @@ class AppMigrationContainer(containers.DeclarativeContainer):
 def build_container() -> AppMigrationContainer:
     container = AppMigrationContainer()
     load_ini(container.config, CONFIG_INI)
+    start_enforcement(container.config.namespaces.enforcement())
     return container
 
 

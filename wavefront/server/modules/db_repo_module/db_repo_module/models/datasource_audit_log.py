@@ -40,8 +40,9 @@ class DatasourceAuditLog(Base):
     datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
 
     # The namespace the change was made for, or the datasource's if the caller
-    # named none. No foreign key, for the same reason. Null on rows from before
-    # this was recorded, and where it could not be looked up.
+    # named none. No foreign key, for the same reason. Null where it could
+    # not be looked up, and on rows from before this was recorded, until the app
+    # migration a3c9e5d7f214 has run.
     namespace_id: Mapped[Optional[str]] = mapped_column(
         'namespace', String(length=255), nullable=True
     )

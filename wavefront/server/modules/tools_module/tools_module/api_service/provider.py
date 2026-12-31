@@ -1,6 +1,7 @@
 from typing import List, Dict, Any
 from tools_module.interfaces.tool_details_provider import ToolDetailsProvider
 from tools_module.models.tool_schemas import ToolExecutionDetails
+from tools_module.utils.one_of_each import one_of_each
 from tools_module.utils.api_service_tool_loader import (
     build_tool_parameters,
     extract_required_params,
@@ -42,7 +43,7 @@ class ApiServiceToolDetailsProvider(ToolDetailsProvider):
             logger.info('No API services found in database')
             return tool_details
 
-        for service in all_services:
+        for service in one_of_each(all_services, 'id'):
             try:
                 # Skip inactive services
                 if not service.is_active:

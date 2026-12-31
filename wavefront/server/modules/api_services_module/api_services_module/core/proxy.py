@@ -1,14 +1,25 @@
 """Core proxy functionality for handling API requests."""
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 import yaml
+from authz_module import AccessDenied
+from authz_module.enforcement import (
+    check_usable,
+    checking,
+    enforcing,
+    is_usable,
+    looked_up_from,
+    namespace_of_new_row,
+)
+from authz_module.scope import narrowed_to, system_scope, use_scope
 from fastapi import HTTPException
 from fastapi.responses import Response
 from common_module.blocking_io import BlockingPoolBusyError
 from common_module.log.logger import logger
+from db_repo_module.copies import choose
 from ..models.pipeline import PipelineContext, PipelineException
 from ..models.service import ProxyResponse, ServiceDefinition, ApiConfig
-from ..config.registry import ServiceNotFoundError, ServiceRegistry
+from ..config.registry import ServiceCopy, ServiceNotFoundError, ServiceRegistry
 from ..pipeline.builder import PipelineBuilder, PipelineCache
 from ..auth.manager import AuthManager
 from .manager import ApiServicesManager
@@ -86,20 +97,77 @@ class ApiProxy:
         """
         if not getattr(self.service_registry, 'api_service_manager', None):
             return None
+        # Only a copy the caller may see. Loading the others would not help, and
+        # would drop their pipelines on every call.
+        _, only = looked_up_from()
         try:
-            await self.service_registry.load_service_from_db(service_id)
+            await self.service_registry.load_service_from_db(service_id, only)
         except ServiceNotFoundError:
             return None
+        except BaseException:
+            # Also if cancelled: other copies may have been replaced.
+            self._refresh_auth_and_pipelines(service_id)
+            raise
+        self._refresh_auth_and_pipelines(service_id)
         service_definition = self.service_registry.get_service(service_id)
         if service_definition:
-            self.auth_manager.register_service_auth(service_definition)
             logger.info(f'Loaded API service {service_id} on first use')
         return service_definition
 
+    def may_use(self, service_id: str) -> bool:
+        namespace = self.service_registry.namespace_of(service_id)
+        return is_usable(namespace, 'api_services', service_id)
+
+    def _usable_copies(self) -> List[ServiceCopy]:
+        """Every copy the caller may use that has a definition to show."""
+        return [
+            copy
+            for copy in self.service_registry.copies_of()
+            if copy.definition
+            and is_usable(copy.namespace_id, 'api_services', copy.definition.id)
+        ]
+
+    async def check_may_change(self, service_id: str) -> None:
+        """For a caller who wants to change a service or load it again. Not part of
+        ``reload_service``, which also brings in changes made on other pods."""
+        if not checking():
+            return
+        self._require_api_services_manager()
+        with system_scope('looking up whose this is'):
+            copies = await self.api_services_manager.get_api_service_copies(service_id)
+        # Chosen out here, where what the caller may see still counts.
+        meant = choose(copies, changing=True)
+        check_usable(meant.namespace_id if meant else None, 'api_services', service_id)
+
     def _initialize_auth_manager(self):
         """Initialize auth manager with all registered services."""
-        for service in self.service_registry.get_all_services().values():
-            self.auth_manager.register_service_auth(service)
+        for service_id in self.service_registry.get_all_services():
+            self._refresh_auth_and_pipelines(service_id)
+
+    def _refresh_auth_and_pipelines(
+        self, service_id: str, namespace_id: Optional[str] = None
+    ):
+        """Drop what was made from a service's copies, and make the sign-ins again.
+
+        A copy that can't sign in fails this only if it is ``namespace_id``'s, or
+        the one the id means here.
+        """
+        self.pipeline_cache.invalidate_service(service_id)
+        self.auth_manager.remove_service_auth(service_id)
+        for copy in self.service_registry.copies_of(service_id):
+            if not copy.execution:
+                continue
+            try:
+                self.auth_manager.register_service_auth(
+                    copy.execution, copy.namespace_id, copy.is_original
+                )
+            except ValueError as e:
+                meant = namespace_id or self.service_registry.namespace_of(service_id)
+                if copy.namespace_id == meant:
+                    raise
+                logger.error(
+                    f'Service {service_id} of {copy.namespace_id} cannot sign in: {e}'
+                )
 
     async def process_request(
         self,
@@ -165,7 +233,7 @@ class ApiProxy:
             service_definition = self.service_registry.get_service(service_id)
             if not service_definition:
                 service_definition = await self._load_missing_service(service_id)
-            if not service_definition:
+            if not service_definition or not self.may_use(service_id):
                 raise HTTPException(
                     status_code=404, detail=f'Service not found: {service_id}'
                 )
@@ -191,7 +259,11 @@ class ApiProxy:
             context.add_trace('proxy', 'Found service and API configuration')
 
             # Get or build pipeline
-            pipeline = self._get_or_build_pipeline(service_definition, api_config)
+            pipeline = self._get_or_build_pipeline(
+                service_definition,
+                api_config,
+                self.service_registry.namespace_of(service_id),
+            )
 
             # Execute pipeline
             context = await pipeline.execute(context)
@@ -246,7 +318,7 @@ class ApiProxy:
                 http_status_code=502,  # Bad Gateway for pipeline errors
             )
 
-        except BlockingPoolBusyError:
+        except (AccessDenied, BlockingPoolBusyError):
             raise  # retryable overload: the app answers 503 with Retry-After
         except Exception as e:
             logger.error(f'Exception: {str(e)}', exc_info=True)
@@ -259,12 +331,15 @@ class ApiProxy:
             )
 
     def _get_or_build_pipeline(
-        self, service_definition: ServiceDefinition, api_config: ApiConfig
+        self,
+        service_definition: ServiceDefinition,
+        api_config: ApiConfig,
+        namespace_id: Optional[str] = None,
     ):
         """Get cached pipeline or build new one."""
         # Try to get from cache first
         pipeline = self.pipeline_cache.get_pipeline(
-            service_definition.id, api_config.id, api_config.version
+            service_definition.id, api_config.id, api_config.version, namespace_id
         )
 
         if pipeline is None:
@@ -275,31 +350,32 @@ class ApiProxy:
 
             # Cache the pipeline
             self.pipeline_cache.cache_pipeline(
-                service_definition.id, api_config.id, pipeline, api_config.version
+                service_definition.id,
+                api_config.id,
+                pipeline,
+                api_config.version,
+                namespace_id,
             )
 
         return pipeline
 
-    async def reload_service(self, service_id: str):
+    async def reload_service(self, service_id: str, namespace_id: Optional[str] = None):
         """
         Reload a service configuration.
 
         Args:
             service_id: Service to reload
+            namespace_id: Whose copy. None reloads every copy
         """
         try:
-            # Reload service definition
-            await self.service_registry.reload_service(service_id)
+            try:
+                # Reload service definition
+                await self.service_registry.reload_service(service_id, namespace_id)
+            finally:
+                # Also after a failure: other copies may have been replaced.
+                self._refresh_auth_and_pipelines(service_id, namespace_id)
 
-            # Re-register auth
-            service_definition = self.service_registry.get_service(service_id)
-            if service_definition:
-                self.auth_manager.register_service_auth(service_definition)
-
-            # Invalidate cached pipelines
-            self.pipeline_cache.invalidate_service(service_id)
-
-        except BlockingPoolBusyError:
+        except (AccessDenied, BlockingPoolBusyError):
             raise  # overload: let the app handler answer 503
         except Exception as e:
             logger.error(f'Failed with error: {str(e)}', exc_info=True)
@@ -308,7 +384,30 @@ class ApiProxy:
                 detail=f'Failed to reload service {service_id}',
             )
 
-    def remove_service(self, service_id: str):
+    async def reload_everywhere(self, service_id: str):
+        """Reload a service that was changed outside this class, on every pod."""
+        try:
+            await self.reload_service(service_id)
+        finally:
+            self.api_change_publisher.publish_message(
+                UpdateMessage(service_id=service_id, operation='update', metadata={})
+            )
+
+    async def remove_deleted(self, service_id: str):
+        """After a deletion that doesn't say whose, as an older server sends it:
+        keep what still has a row."""
+        copies = []
+        if self.api_services_manager:
+            with system_scope('which copies of an API service are left'):
+                copies = await self.api_services_manager.get_api_service_copies(
+                    service_id
+                )
+        if copies:
+            await self.reload_service(service_id)
+        else:
+            self.remove_service(service_id)
+
+    def remove_service(self, service_id: str, namespace_id: Optional[str] = None):
         """
         Remove a service from in-memory state.
 
@@ -319,15 +418,16 @@ class ApiProxy:
 
         Args:
             service_id: Service to remove
+            namespace_id: Whose copy. None removes every copy
         """
         logger.info(f'Removing service from in-memory state: {service_id}')
 
         # Remove from registry
-        self.service_registry.deregister_service(service_id)
+        self.service_registry.deregister_service(service_id, namespace_id)
         logger.info(f'Removed service from registry: {service_id}')
 
         # Remove auth handler
-        self.auth_manager.remove_service_auth(service_id)
+        self.auth_manager.remove_service_auth(service_id, namespace_id=namespace_id)
         logger.info(f'Removed auth handler for service: {service_id}')
 
         # Invalidate cached pipelines
@@ -370,14 +470,22 @@ class ApiProxy:
             Service information dictionary
         """
         stored_definition = self.service_registry.get_service_definition(service_id)
-        if not stored_definition:
+        if not stored_definition or not self.may_use(service_id):
             raise HTTPException(
                 status_code=404, detail=f'Service not found: {service_id}'
             )
+        return self._service_info(
+            stored_definition, self.service_registry.namespace_of(service_id)
+        )
+
+    def _service_info(
+        self, stored_definition: ServiceDefinition, namespace_id: Optional[str]
+    ) -> Dict[str, Any]:
         service_definition = mask_definition(stored_definition)
 
         return {
             'service_id': service_definition.id,
+            'namespace_id': namespace_id,
             'base_url': service_definition.base_url,
             'auth': service_definition.auth,
             'apis': [
@@ -402,26 +510,30 @@ class ApiProxy:
 
     def get_all_services_info(self) -> Dict[str, Any]:
         """Get information about all registered services."""
-        services = []
-        for service_id in self.service_registry.get_definition_ids():
-            try:
-                services.append(self.get_service_info(service_id))
-            except HTTPException as e:
-                logger.error(f'Service Exception: {str(e)}', exc_info=True)
-                # Skip services that can't be loaded
-                continue
+        copies = self._usable_copies()
+        keys = {(copy.namespace_id, copy.definition.id) for copy in copies}
 
         return {
-            'services': services,
-            'stats': self.service_registry.get_stats(),
-            'cache_stats': self.pipeline_cache.get_stats(),
+            'services': [
+                {
+                    **self._service_info(copy.definition, copy.namespace_id),
+                    'is_original': copy.is_original,
+                }
+                for copy in copies
+            ],
+            'stats': self.service_registry.get_stats(keys),
+            'cache_stats': self.pipeline_cache.get_stats(keys),
         }
 
     def health_check(self) -> Dict[str, Any]:
         """Perform health check of the proxy."""
         try:
-            stats = self.service_registry.get_stats()
-            cache_stats = self.pipeline_cache.get_stats()
+            keys = {
+                (copy.namespace_id, copy.definition.id)
+                for copy in self._usable_copies()
+            }
+            stats = self.service_registry.get_stats(keys)
+            cache_stats = self.pipeline_cache.get_stats(keys)
 
             return {
                 'status': 'healthy',
@@ -434,13 +546,14 @@ class ApiProxy:
             return {'status': 'unhealthy', 'error': str(e)}
 
     async def _validate_secrets(
-        self, service_yaml: str, stored_yaml: Optional[str] = None
+        self, service_yaml: str, namespace: str, stored_yaml: Optional[str] = None
     ) -> str:
         """Check the secrets of an incoming definition; return the YAML to store.
 
         - A field sent back masked keeps its stored value.
-        - Every `${secrets.NAME}` must exist, and appear only where it is
-          resolved (auth credentials and headers).
+        - Every `${secrets.NAME}` must exist where the service, which belongs to
+          `namespace`, may use it, and appear only where it is resolved (auth
+          credentials and headers).
         - With envelope encryption on, secret fields and sensitive headers must
           use references, not literal values.
         """
@@ -472,7 +585,8 @@ class ApiProxy:
                 raise HTTPException(
                     status_code=500, detail='Secret store is not configured'
                 )
-            missing = await self.secret_store.missing(names)
+            with use_scope(narrowed_to(namespace)):
+                missing = await self.secret_store.missing(names)
             if missing:
                 raise HTTPException(
                     status_code=400, detail=f'Unknown secret: {", ".join(missing)}'
@@ -495,23 +609,34 @@ class ApiProxy:
             service_yaml
         )
         service_id = service_def.id
-        service = await self.api_services_manager.get_api_service(id=service_id)
-        if service:
-            await self.reload_service(service_id)
+        namespace_id = namespace_of_new_row()
+        with system_scope('which namespaces have this API service id'):
+            copies = await self.api_services_manager.get_api_service_copies(service_id)
+        # Without enforcement a call needs no namespace, so the id has to be enough.
+        taken = [
+            copy.namespace_id
+            for copy in copies
+            if copy.namespace_id == namespace_id or not enforcing()
+        ]
+        if taken:
+            await self.reload_service(service_id, taken[0])
             raise HTTPException(
                 status_code=400,
                 detail=f'Service already exists: {service_id}, reloaded again',
             )
-        service_yaml = await self._validate_secrets(service_yaml)
+        service_yaml = await self._validate_secrets(service_yaml, namespace_id)
         await self.api_services_manager.create_api_service(
-            id=service_id, service_def_yaml=service_yaml
+            id=service_id,
+            service_def_yaml=service_yaml,
+            namespace_id=namespace_id,
+            is_original=not any(copy.is_original for copy in copies),
         )
-        await self.reload_service(service_id)
+        await self.reload_service(service_id, namespace_id)
         self.api_change_publisher.publish_message(
             UpdateMessage(
                 service_id=service_id,
                 operation='create',
-                metadata={},
+                metadata={'namespace_id': namespace_id},
             )
         )
 
@@ -525,20 +650,25 @@ class ApiProxy:
             raise HTTPException(
                 status_code=400, detail=f'Service ids dont match: {service_id} vs {id}'
             )
-        service = await self.api_services_manager.get_api_service(id=service_id)
+        service = await self.api_services_manager.get_api_service(
+            id=service_id, changing=True
+        )
         if not service:
             raise HTTPException(
                 status_code=404, detail=f'Service not found: {service_id}'
             )
         stored_yaml = await self.api_services_manager.fetch_service_def(service)
         service_yaml = await self._validate_secrets(
-            service_yaml, stored_yaml=stored_yaml
+            service_yaml, service.namespace_id, stored_yaml=stored_yaml
         )
         # Resolve before saving, so a definition that can't run is never stored
         try:
             await self.service_registry.resolve_secrets(
-                ServiceDefinitionParser.parse_yaml_string(service_yaml)
+                ServiceDefinitionParser.parse_yaml_string(service_yaml),
+                service.namespace_id,
             )
+        except AccessDenied:
+            raise
         except Exception as e:
             logger.error(f'Failed to resolve secrets for {service_id}: {e}')
             raise HTTPException(
@@ -546,18 +676,18 @@ class ApiProxy:
                 detail=f'Failed to resolve secrets for service {service_id}',
             )
         await self.api_services_manager.update_api_service(
-            id=service_id, service_def_yaml=service_yaml
+            id=service_id, service_def_yaml=service_yaml, row=service
         )
         try:
-            await self.reload_service(service_id)
+            await self.reload_service(service_id, service.namespace_id)
         except (HTTPException, BlockingPoolBusyError):
             # Put the previous definition back, in storage and in memory, then
             # re-raise the original error (an overload stays a 503).
             await self.api_services_manager.update_api_service(
-                id=service_id, service_def_yaml=stored_yaml
+                id=service_id, service_def_yaml=stored_yaml, row=service
             )
             try:
-                await self.reload_service(service_id)
+                await self.reload_service(service_id, service.namespace_id)
             except (HTTPException, BlockingPoolBusyError):
                 logger.error(f'Failed to restore service {service_id}')
             raise
@@ -565,19 +695,28 @@ class ApiProxy:
             UpdateMessage(
                 service_id=service_id,
                 operation='update',
-                metadata={},
+                metadata={'namespace_id': service.namespace_id},
             )
         )
 
     async def delete_api_services(self, id: str):
         self._require_api_services_manager()
-        await self.api_services_manager.delete_api_service(id)
+        service = await self.api_services_manager.get_api_service(id=id, changing=True)
+        if service:
+            await self.api_services_manager.delete_api_service(id, row=service)
+        else:
+            await self.check_may_change(id)
+            with system_scope('does another namespace have this API service'):
+                copies = await self.api_services_manager.get_api_service_copies(id)
+            if copies:
+                raise HTTPException(status_code=404, detail=f'Service not found: {id}')
         # Clean up in-memory state
-        self.remove_service(id)
+        namespace_id = service.namespace_id if service else None
+        self.remove_service(id, namespace_id)
         self.api_change_publisher.publish_message(
             UpdateMessage(
                 service_id=id,
                 operation='delete',
-                metadata={},
+                metadata={'namespace_id': namespace_id},
             )
         )

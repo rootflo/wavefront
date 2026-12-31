@@ -10,6 +10,14 @@ declaration order — which is the same hazard the comment above
 """
 
 from authz_module import Legacy, from_path, requires
+from authz_module.enforcement import (
+    checking,
+    enforcing,
+    not_named,
+    not_visible,
+    refuse,
+)
+from authz_module.scope import current_scope
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
 
@@ -25,9 +33,12 @@ from common_module.feature.feature_flag import (
 from common_module.response_formatter import ResponseFormatter
 from common_module.utils.serializer import serialize_values
 from common_module.utils.validators import is_valid_uuid
+from db_repo_module.copies import choose, to_choose_from
+from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.datasource_audit_log import DatasourceAuditLog
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from plugins_module.plugins_container import PluginsContainer
+from sqlalchemy import select
 
 datasource_audit_router = APIRouter()
 
@@ -104,6 +115,33 @@ LIST_COLUMNS = (
 )
 
 
+def _visible_namespaces() -> Optional[List[str]]:
+    """Whose audit rows the caller may see. None is everyone's."""
+    if not checking():
+        return None
+    scope = current_scope()
+    if scope is None:
+        refuse(not_named(), 'datasource_audit_logs')
+        return None
+    return None if scope.namespace is None else [scope.namespace]
+
+
+async def _copy_meant(
+    repository: SQLAlchemyRepository[DatasourceAuditLog], datasource_id: str
+) -> Optional[str]:
+    """The namespace of the datasource that ``datasource_id`` means, if it is a
+    copy. None for the original, and for a datasource that is gone."""
+    async with repository.session() as session:
+        copies = await session.execute(
+            select(Datasource.namespace_id, Datasource.is_original).where(
+                Datasource.id == datasource_id
+            ),
+            execution_options=to_choose_from(),
+        )
+        meant = choose(copies.all())
+    return meant.namespace_id if meant and not meant.is_original else None
+
+
 def _build_where(filters: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Build the shared WHERE fragment and its bound parameters.
 
@@ -125,6 +163,22 @@ def _build_where(filters: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         if value is not None:
             predicates.append(f'{column} = :{column}')
             params[column] = value
+
+    # Copies of a datasource share its id. A copy has its own rows; the original
+    # has every other one, also those from before rows had a namespace.
+    if filters.get('copy_namespace') is not None:
+        predicates.append('namespace = :copy_namespace')
+        params['copy_namespace'] = filters['copy_namespace']
+    elif filters.get('datasource_id') is not None:
+        predicates.append(
+            '(namespace IS NULL OR namespace NOT IN (SELECT d.namespace FROM '
+            'datasource d WHERE d.id = :datasource_id AND NOT d.is_original))'
+        )
+
+    # None is no filter; an empty list matches nothing.
+    if filters.get('namespaces') is not None:
+        predicates.append('namespace = ANY(:namespaces)')
+        params['namespaces'] = filters['namespaces']
 
     if filters.get('filter') is not None:
         predicates.append('"filter" = :filter_exact')
@@ -260,8 +314,14 @@ async def list_datasource_audit_logs(
             ),
         )
 
+    # The queries below are raw SQL, so the namespace is checked here.
+    namespaces = _visible_namespaces()
     where, params = _build_where(
         {
+            'namespaces': namespaces if enforcing() else None,
+            'copy_namespace': await _copy_meant(audit_log_repository, datasource_id)
+            if datasource_id is not None
+            else None,
             'datasource_id': datasource_id,
             'batch_id': batch_id,
             'table_name': table_name,
@@ -281,8 +341,18 @@ async def list_datasource_audit_logs(
     total_rows = await audit_log_repository.execute_query(
         f'SELECT COUNT(*) AS total FROM datasource_audit_logs WHERE {where}',
         params,
+        namespace_checked=True,
     )
     total = total_rows[0]['total'] if total_rows else 0
+    if namespaces is not None and not enforcing():
+        visible = await audit_log_repository.execute_query(
+            'SELECT COUNT(*) AS total FROM datasource_audit_logs '
+            f'WHERE {where} AND namespace = ANY(:visible_namespaces)',
+            {**params, 'visible_namespaces': namespaces},
+            namespace_checked=True,
+        )
+        if visible[0]['total'] != total:
+            refuse(not_visible(), 'datasource_audit_logs')
 
     logs = await audit_log_repository.execute_query(
         f'SELECT {LIST_COLUMNS} FROM datasource_audit_logs WHERE {where} '
@@ -290,6 +360,7 @@ async def list_datasource_audit_logs(
         # an unstable sort makes offset pagination skip and repeat rows.
         'ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset',
         {**params, 'limit': limit, 'offset': offset},
+        namespace_checked=True,
     )
 
     return JSONResponse(

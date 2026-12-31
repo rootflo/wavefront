@@ -1,10 +1,14 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
 from typing import Optional
 from uuid import UUID
 
 from common_module.common_container import CommonContainer
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
@@ -58,7 +62,10 @@ async def create_oauth_app(
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
             content=response_formatter.buildSuccessResponse(
-                {'message': 'OAuth app created successfully', 'app': app}
+                {
+                    'message': 'OAuth app created successfully',
+                    'app': await with_namespace_name(app),
+                }
             ),
         )
     except ValueError as e:
@@ -74,6 +81,8 @@ async def create_oauth_app(
                 'Failed to store OAuth app credentials'
             ),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception('Failed to create OAuth app')
         return JSONResponse(
@@ -111,8 +120,12 @@ async def get_oauth_apps(
         apps = await oauth_app_service.list_apps(provider=provider)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse({'apps': apps}),
+            content=response_formatter.buildSuccessResponse(
+                {'apps': await with_namespace_names(apps)}
+            ),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception('Failed to list OAuth apps')
         return JSONResponse(
@@ -150,13 +163,17 @@ async def get_oauth_app(
         app = await oauth_app_service.get_app(app_id)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse({'app': app}),
+            content=response_formatter.buildSuccessResponse(
+                {'app': await with_namespace_name(app)}
+            ),
         )
     except OAuthAppNotFound as e:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content=response_formatter.buildErrorResponse(str(e)),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception(f'Failed to get OAuth app {app_id}')
         return JSONResponse(
@@ -201,7 +218,10 @@ async def update_oauth_app(
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
-                {'message': 'OAuth app updated successfully', 'app': app}
+                {
+                    'message': 'OAuth app updated successfully',
+                    'app': await with_namespace_name(app),
+                }
             ),
         )
     except OAuthAppNotFound as e:
@@ -222,6 +242,8 @@ async def update_oauth_app(
                 'Failed to store OAuth app credentials'
             ),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception(f'Failed to update OAuth app {app_id}')
         return JSONResponse(
@@ -327,6 +349,8 @@ async def delete_oauth_app(
             status_code=status.HTTP_404_NOT_FOUND,
             content=response_formatter.buildErrorResponse(str(e)),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception(f'Failed to delete OAuth app {app_id}')
         return JSONResponse(
@@ -348,7 +372,10 @@ async def _set_enabled(
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
-                {'message': f'OAuth app {action} successfully', 'app': app}
+                {
+                    'message': f'OAuth app {action} successfully',
+                    'app': await with_namespace_name(app),
+                }
             ),
         )
     except OAuthAppNotFound as e:
@@ -356,6 +383,8 @@ async def _set_enabled(
             status_code=status.HTTP_404_NOT_FOUND,
             content=response_formatter.buildErrorResponse(str(e)),
         )
+    except AccessDenied:
+        raise
     except Exception:
         logger.exception(f'Failed to set OAuth app {app_id} to {action}')
         return JSONResponse(

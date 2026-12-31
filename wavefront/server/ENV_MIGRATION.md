@@ -101,6 +101,8 @@ Provider implementations are split into cipher vs signer classes
 | `APP_ENV=test` (pgvector model columns)                                          | pytest: `db_repo_module.embedding_column_mode.enable_pgvector_test_standins()` in `flo_testing` plugin          |
 | `HMAC_AUTH_ROUTES`                                                               | `[auth] hmac_routes` (comma-separated; passed to `RequireAuthMiddleware`)                                       |
 | `MTLS_ALLOWED_NAMESPACES`                                                        | `[auth] mtls_allowed_namespaces` (comma-separated; passed to `RequireAuthMiddleware`)                           |
+| `NAMESPACE_ENFORCEMENT`                                                          | `[namespaces] enforcement` (floware, celery worker, call_processing; `off`, `report`, `enforce`)                |
+| `NAMESPACE_PLATFORM_SERVICES`                                                    | `[namespaces] platform_services` (floware, call_processing; comma-separated SPIFFE ids)                         |
 | `CELERY_BROKER_URL`                                                              | `[celery] broker_url` (floware + celery worker)                                                                 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `APP_VERSION` / `HOSTNAME` | `[telemetry] otlp_endpoint`, `service_name`, `app_version`, `instance_id`                                       |
 | `LOG_LEVEL`                                                                      | `[env_config] log_level` (floware, call_processing)                                                             |

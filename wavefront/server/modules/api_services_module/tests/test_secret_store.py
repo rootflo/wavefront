@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import flo_lib.http as flo_http
 import pytest
 import yaml
 from authz_module import Legacy, user_principal
@@ -18,6 +19,7 @@ from api_services_module.core.manager import ApiServicesManager
 from api_services_module.core.proxy import ApiProxy
 from api_services_module.models.pipeline import PipelineContext
 from api_services_module.pipeline.builder import PipelineBuilder
+from api_services_module.pipeline.stages import RequestSenderStage
 from api_services_module.secrets import secret_controller
 from api_services_module.secrets.secret_controller import (
     CreateSecretPayload,
@@ -33,6 +35,8 @@ from common_module.security.secret_cipher import SECRET_MASK, SecretCipher
 from db_repo_module.models.secret import Secret
 from flo_cloud._types import FloCipher
 from flo_utils.envelope import ENVELOPE_PREFIX, EnvelopeCipher
+
+pytestmark = pytest.mark.usefixtures('made_up_namespaces')
 
 
 class FakeKms(FloCipher):
@@ -66,11 +70,18 @@ class FakeSecretRepository:
 
     async def create(self, **kwargs):
         now = datetime(2026, 10, 28, 12, 0, 0)
-        secret = Secret(id=uuid.uuid4(), created_at=now, updated_at=now, **kwargs)
+        secret = Secret(
+            id=uuid.uuid4(),
+            created_at=now,
+            updated_at=now,
+            namespace_id='default',
+            is_original=True,
+            **kwargs,
+        )
         self.rows[secret.id] = secret
         return secret
 
-    async def find_one(self, **filters):
+    async def find_one(self, changing=False, **filters):
         for secret in self.rows.values():
             if all(getattr(secret, key) == value for key, value in filters.items()):
                 return secret
@@ -138,23 +149,30 @@ def _service_yaml(service_id='acme', auth=None, api_headers=None):
     )
 
 
+def _service_row(service_id):
+    return SimpleNamespace(id=service_id, namespace_id='default', is_original=True)
+
+
 class FakeApiServicesManager:
     def __init__(self, yaml_by_id):
         self.yaml_by_id = dict(yaml_by_id)
 
     async def get_all_api_services(self):
-        return [SimpleNamespace(id=service_id) for service_id in self.yaml_by_id]
+        return [_service_row(service_id) for service_id in self.yaml_by_id]
 
-    async def get_api_service(self, id):
-        return SimpleNamespace(id=id) if id in self.yaml_by_id else None
+    async def get_api_service(self, id, changing=False):
+        return _service_row(id) if id in self.yaml_by_id else None
+
+    async def get_api_service_copies(self, id):
+        return [_service_row(id)] if id in self.yaml_by_id else []
 
     async def fetch_service_def(self, service):
         return self.yaml_by_id[service.id]
 
-    async def create_api_service(self, id, service_def_yaml):
+    async def create_api_service(self, id, service_def_yaml, **_row):
         self.yaml_by_id[id] = service_def_yaml
 
-    async def update_api_service(self, id, service_def_yaml):
+    async def update_api_service(self, id, service_def_yaml, row=None):
         self.yaml_by_id[id] = service_def_yaml
         return True
 
@@ -317,7 +335,7 @@ async def test_registry_reverse_index_follows_reload_and_removal():
     assert registry.services_referencing('OTHER_TOKEN') == []
 
 
-async def test_registry_reload_picks_up_a_rotated_value():
+async def test_registry_reload_picks_up_a_rotated_value(monkeypatch):
     store, _ = _store(enabled=True)
     created = await store.create('ACME_TOKEN', 'old', None)
     manager = FakeApiServicesManager({'acme': _service_yaml()})
@@ -329,8 +347,11 @@ async def test_registry_reload_picks_up_a_rotated_value():
     await proxy.reload_service('acme')
 
     assert registry.get_service('acme').auth.token == 'new'
-    handler = proxy.auth_manager.get_auth_handler('acme')
-    assert handler.auth_config.token == 'new'
+    send = AsyncMock(return_value=flo_http.Response(200, json={}))
+    monkeypatch.setattr(RequestSenderStage, '_send_with_retry', send)
+    api = registry.get_service('acme').apis[0]
+    await proxy.process_request('acme', api.id, api.version)
+    assert send.await_args.args[0]['headers']['Authorization'] == 'Bearer new'
 
 
 # ---- validation on create / update -------------------------------------------------
@@ -480,11 +501,11 @@ async def test_update_restores_previous_definition_when_reload_fails(failure, ra
     real_reload = registry.reload_service
     calls = []
 
-    async def reload_failing_once(service_id):
+    async def reload_failing_once(service_id, namespace_id=None):
         calls.append(service_id)
         if len(calls) == 1:
             raise failure
-        await real_reload(service_id)
+        await real_reload(service_id, namespace_id)
 
     registry.reload_service = reload_failing_once
 
@@ -545,8 +566,10 @@ async def test_read_paths_show_references_and_mask_literals():
 
 async def test_delete_api_service_removes_cache_key():
     cache_manager = add_async_cache_methods(Mock())
+    repository = AsyncMock()
+    repository.find_one.return_value = _service_row('acme')
     manager = ApiServicesManager(
-        api_services_repository=AsyncMock(),
+        api_services_repository=repository,
         cloud_storage_manager=Mock(),
         cache_manager=cache_manager,
         config={'storage': {'application_bucket': 'bucket'}},

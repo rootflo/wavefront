@@ -10,6 +10,7 @@ from typing import Dict, Any, Optional, List
 from uuid import uuid4
 import flo_lib.http as http
 
+from authz_module.scope import scope_headers
 from common_module.blocking_io import Pool, run_in_pool
 from db_repo_module.cache.cache_manager import CacheManager
 from db_repo_module.models.message_processors import MessageProcessors
@@ -83,7 +84,11 @@ class HermesClient:
     ) -> Dict[str, Any]:
         payload = {'code': code, 'type': type, 'input': input}
         if self.surfboard is not None:
-            payload['surfboard'] = self.surfboard
+            # A copy: this client is shared, the namespace is this call's.
+            payload['surfboard'] = {
+                **self.surfboard,
+                'headers': {**self.surfboard['headers'], **scope_headers()},
+            }
         async with http.AsyncClient(timeout=HERMES_TIMEOUT_SECONDS) as client:
             resp = await client.post(f'{self.hermes_url}/execute', json=payload)
         resp_json = resp.json()
@@ -136,9 +141,8 @@ class MessageProcessorService:
     ) -> MessageProcessors:
         message_processor_id = uuid4()
         file_name = f'{message_processor_id}.yaml'
-        file_path = f'{self.prefix}/{file_name}'
         await self.save_message_processor_yaml(
-            yaml_content=yaml_content, file_path=file_path
+            yaml_content=yaml_content, file_path=f'{self.prefix}/{file_name}'
         )
         return await self.message_processor_repository.create(
             id=message_processor_id,
@@ -183,7 +187,7 @@ class MessageProcessorService:
     async def get_message_processor_yaml_content(
         self, processor: MessageProcessors
     ) -> str:
-        filepath = f'{self.prefix}/{processor.source}'
+        filepath = self._yaml_path(processor)
 
         async def load() -> str:
             yaml_bytes = await run_in_pool(
@@ -211,9 +215,8 @@ class MessageProcessorService:
         yaml_content: Optional[str] = None,
     ) -> Optional[MessageProcessors]:
         if yaml_content is not None:
-            file_path = f'{self.prefix}/{processor.source}'
             await self.save_message_processor_yaml(
-                yaml_content=yaml_content, file_path=file_path
+                yaml_content=yaml_content, file_path=self._yaml_path(processor)
             )
 
         for key, value in updates.items():
@@ -221,25 +224,29 @@ class MessageProcessorService:
                 setattr(processor, key, value)
 
         return await self.message_processor_repository.find_one_and_update(
-            filters={'id': processor.id}, refresh=True, **updates
+            filters={'id': processor.id, 'namespace_id': processor.namespace_id},
+            refresh=True,
+            **updates,
         )
 
     async def delete_message_processor(self, processor_id: str) -> bool:
-        processor = await self.get_message_processor(id=processor_id)
+        processor = await self.get_message_processor(id=processor_id, changing=True)
         if not processor:
             return False
 
-        file_path = f'{self.prefix}/{processor.source}'
-        async with self._invalidating(file_path):
+        yaml_path = self._yaml_path(processor)
+        async with self._invalidating(yaml_path):
             await run_in_pool(
                 Pool.STORAGE,
                 self.cloud_storage_manager.delete_file,
                 self.bucket_name,
-                file_path,
+                yaml_path,
             )
-        logger.info(f'Deleted YAML file at {self.bucket_name}/{file_path}')
+        logger.info(f'Deleted YAML file at {self.bucket_name}/{yaml_path}')
 
-        await self.message_processor_repository.delete_all(id=processor_id)
+        await self.message_processor_repository.delete_all(
+            id=processor_id, namespace_id=processor.namespace_id
+        )
         return True
 
     async def execute_message_processor(
@@ -249,6 +256,10 @@ class MessageProcessorService:
             code=code, type=type, input=input
         )
         return result
+
+    def _yaml_path(self, processor: MessageProcessors) -> str:
+        # Every copy of a function has a source of its own.
+        return f'{self.prefix}/{processor.source}'
 
     # YAML cache: generation-checked (CacheManager.read_through/invalidating),
     # so a read racing an update or delete can never put the old YAML back.

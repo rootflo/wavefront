@@ -3,7 +3,9 @@ Controller for message processor endpoints.
 Handles creation, execution, and management of functions stored in cloud storage.
 """
 
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
+from authz_module.enforcement import namespace_of_new_row
+from authz_module.scope import run_scope
 from dependency_injector.wiring import inject, Provide
 from fastapi import Depends, status, APIRouter
 from pydantic import BaseModel
@@ -13,6 +15,10 @@ import yaml
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from plugins_module.plugins_container import PluginsContainer
 from plugins_module.services.message_processor_service import MessageProcessorService
 
@@ -71,8 +77,9 @@ async def create_message_processor(
     The YAML will be stored directly in the cloud storage bucket,
     and the file URL will be saved in the database.
     """
+    # Names are unique within a namespace.
     existing_processor = await processor_service.get_message_processor(
-        name=payload.name
+        name=payload.name, namespace_id=namespace_of_new_row()
     )
     if existing_processor:
         return JSONResponse(
@@ -123,7 +130,9 @@ async def list_message_processors(
     """List message processors."""
     processors = await processor_service.list_message_processors()
 
-    processors_list = [processor.to_dict() for processor in processors]
+    processors_list = await with_namespace_names(
+        processor.to_dict() for processor in processors
+    )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -168,7 +177,7 @@ async def get_message_processor(
             ),
         )
 
-    processor_dict = processor.to_dict()
+    processor_dict = await with_namespace_name(processor.to_dict())
 
     yaml_content = await processor_service.get_message_processor_yaml_content(processor)
     processor_dict['yaml_content'] = yaml_content
@@ -207,7 +216,9 @@ async def update_message_processor(
     ),
 ):
     """Update a message processor."""
-    processor = await processor_service.get_message_processor(id=processor_id)
+    processor = await processor_service.get_message_processor(
+        id=processor_id, changing=True
+    )
 
     if not processor:
         return JSONResponse(
@@ -223,7 +234,7 @@ async def update_message_processor(
 
     if payload.name is not None:
         existing_processor = await processor_service.get_message_processor(
-            name=payload.name
+            name=payload.name, namespace_id=processor.namespace_id
         )
         if existing_processor and str(existing_processor.id) != processor_id:
             return JSONResponse(
@@ -244,7 +255,7 @@ async def update_message_processor(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
             {
-                'processor': updated_processor.to_dict(),
+                'processor': await with_namespace_name(updated_processor.to_dict()),
             }
         ),
     )
@@ -371,11 +382,12 @@ async def execute_message_processor(
     execution_inputs = payload.input_data
 
     try:
-        result = await processor_service.execute_message_processor(
-            code=execution_code,
-            type=execution_environment,
-            input=execution_inputs,
-        )
+        with run_scope(processor.namespace_id):
+            result = await processor_service.execute_message_processor(
+                code=execution_code,
+                type=execution_environment,
+                input=execution_inputs,
+            )
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
@@ -384,6 +396,8 @@ async def execute_message_processor(
                 }
             ),
         )
+    except AccessDenied:
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

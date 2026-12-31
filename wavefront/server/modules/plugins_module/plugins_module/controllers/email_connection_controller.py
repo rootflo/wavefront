@@ -1,4 +1,5 @@
 from authz_module import Legacy, from_path, principal_of, public_route, requires
+from authz_module.scope import system_scope
 from typing import Optional
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
@@ -6,6 +7,10 @@ from uuid import UUID
 from common_module.common_container import CommonContainer
 from common_module.log.logger import logger
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -83,11 +88,14 @@ async def email_oauth_callback(
     web_url = ((config.get('web') or {}).get('url') or '').strip()
 
     try:
-        (
-            connection,
-            success_redirect_url,
-            failure_redirect_url,
-        ) = await email_connection_service.complete_oauth(state=state, code=code)
+        # No caller to take a scope from. Everything this touches comes from the
+        # state floware stored.
+        with system_scope('email OAuth callback'):
+            (
+                connection,
+                success_redirect_url,
+                failure_redirect_url,
+            ) = await email_connection_service.complete_oauth(state=state, code=code)
     except ValueError as exc:
         logger.warning('Email OAuth callback rejected invalid state: %s', exc)
         return JSONResponse(
@@ -125,7 +133,10 @@ async def email_oauth_callback(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            {'message': 'Mailbox connected', 'connection': connection}
+            {
+                'message': 'Mailbox connected',
+                'connection': await with_namespace_name(connection),
+            }
         ),
     )
 
@@ -221,7 +232,7 @@ async def create_email_connection(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Email connection created; authorize it to finish',
-                'connection': connection,
+                'connection': await with_namespace_name(connection),
                 'authorization_url': consent_url,
             }
         ),
@@ -262,7 +273,7 @@ async def list_email_connections(
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content=response_formatter.buildSuccessResponse(
-                {'connections': connections}
+                {'connections': await with_namespace_names(connections)}
             ),
         )
     except Exception:
@@ -304,7 +315,9 @@ async def get_email_connection(
         connection = await email_connection_service.get_connection(connection_id)
         return JSONResponse(
             status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse({'connection': connection}),
+            content=response_formatter.buildSuccessResponse(
+                {'connection': await with_namespace_name(connection)}
+            ),
         )
     except ConnectionNotFound as exc:
         return JSONResponse(
@@ -448,7 +461,7 @@ async def verify_email_connection(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Email connection verified',
-                'connection': connection,
+                'connection': await with_namespace_name(connection),
             }
         ),
     )
@@ -503,7 +516,7 @@ async def set_primary_email_connection(
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Primary email connection updated',
-                'connection': connection,
+                'connection': await with_namespace_name(connection),
             }
         ),
     )
