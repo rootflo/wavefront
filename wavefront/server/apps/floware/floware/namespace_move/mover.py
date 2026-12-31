@@ -47,12 +47,14 @@ from floware.namespace_audit.loader import (
     COPYABLE_KINDS,
     ENTITIES,
     MOVABLE_KINDS,
+    load_row_uses,
     load_snapshot,
 )
 from floware.namespace_move.caches import MovedCaches
 from floware.namespace_move.check import (
     GUARDRAIL_POLICY,
     Plan,
+    block_unread,
     check_move,
     label,
 )
@@ -91,9 +93,10 @@ async def changed_definition(
     session: Any, files: DefinitionFiles, plan: Plan
 ) -> str | None:
     """An agent or workflow with other versions or files than the check saw, or a
-    function with another file.
+    function or API service with another file.
 
-    None can change from here on: a save waits for the locks.
+    No agent or workflow can change from here on: a save waits for the locks. That
+    of a function or API service writes its file first, so it still can.
     """
     for kind, model, version_model in _VERSIONS:
         # What moves is in the target by now, for this session.
@@ -194,8 +197,35 @@ async def _make_room(session: Any, row: Any, target_id: str) -> None:
     )
 
 
+def _touching(plan: Plan, snapshot: Snapshot) -> Dict[Tuple, Entity]:
+    """What rows use that touches what moves, and whose row says so. In a form that
+    can be compared between two reads: without names of namespaces, which can change,
+    and without the place in the document, where text can shift."""
+    moving = plan.following.union(plan.moving)
+    places = {(e.kind, e.id, plan.id_of(e.namespace)) for e in moving}
+    things = {(e.kind, e.id) for e in moving}
+    # Ids found in text are in lower case.
+    ids = {e.id.lower() for e in moving}
+    found = {}
+    for use in snapshot.row_uses:
+        source, reference = use.source, use.reference
+        if reference.key is None:
+            continue
+        namespace_id = snapshot.namespace_ids.get(source.namespace, source.namespace)
+        place = (source.kind, source.id, namespace_id)
+        if (
+            place in places
+            or (reference.kind, reference.key) in things
+            or (reference.kind is None and reference.key in ids)
+        ):
+            form = (*place, use.location.document, reference.kind, reference.key)
+            found[form] = source
+    return found
+
+
 def _check(snapshot: Snapshot, items: Iterable[Tuple[str, ...]], target: str) -> Plan:
     plan = check_move(snapshot, items, target)
+    plan.row_uses = set(_touching(plan, snapshot))
     plan_files(plan, snapshot)
     plan.cache_keys = cache_keys(plan, snapshot)
     return plan
@@ -314,7 +344,8 @@ class NamespaceMover:
             plan.warnings += await self._caches.clear(dict.fromkeys(moved))
 
     async def apply(self, plan: Plan) -> None:
-        """Save a checked move, or add a blocker if things changed since the check."""
+        """Save a checked move, or add a blocker if things changed since the check,
+        among them a row that uses something new and touches what moves."""
         try:
             async with (
                 # First, and until everything is saved: if Redis is down nothing
@@ -324,6 +355,22 @@ class NamespaceMover:
             ):
                 await lock_namespace(session, plan.id_of(plan.target))
                 changed = await self._move_rows(session, plan)
+                if changed is None:
+                    # With the locks held, and in another session, which does not
+                    # see the move: what was there before it, without waiting.
+                    now = await load_row_uses(self._db_client)
+                    if now.failed_queries:
+                        block_unread(plan, now)
+                        return
+                    # Only new ones: with fewer references nothing can break.
+                    changed = next(
+                        (
+                            label(source)
+                            for form, source in _touching(plan, now).items()
+                            if form not in plan.row_uses
+                        ),
+                        None,
+                    )
                 if changed is None:
                     changed = await changed_definition(session, self._files, plan)
                 if changed is None:

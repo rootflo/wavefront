@@ -133,6 +133,8 @@ class Snapshot:
     # By the trigger's id, the kind and id of what it starts.
     trigger_targets: Dict[str, Tuple[str, str]] = field(default_factory=dict)
     uses: List[Use] = field(default_factory=list)
+    # Those of ``uses`` that were found in rows, not in files.
+    row_uses: List[Use] = field(default_factory=list)
     # The tools that each voice agent has, by id, and when that last changed.
     tool_links: Dict[Entity, Dict[str, Any]] = field(
         default_factory=lambda: defaultdict(dict)
