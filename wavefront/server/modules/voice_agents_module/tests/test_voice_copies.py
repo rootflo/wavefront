@@ -6,6 +6,7 @@ What ``ns-a`` reads, changes and deletes is its copy, also after a call for
 
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from fnmatch import fnmatch
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -49,6 +50,7 @@ from voice_agents_module.services.voice_agent_service import VoiceAgentService
 
 A, B = narrowed_to('ns-a'), narrowed_to('ns-b')
 NUMBER = '+15550000002'
+OTHER_NUMBER = '+15550000003'
 CONFIGS = [
     (TtsConfig, TtsConfigService, 'tts_config'),
     (SttConfig, SttConfigService, 'stt_config'),
@@ -274,6 +276,54 @@ async def test_a_number_reaches_the_copy_that_has_it(services, ids):
 async def test_the_original_cannot_take_the_number_of_its_copy(services, ids):
     with use_scope(B), pytest.raises(ValueError, match='already assigned'):
         await services.voice.update_agent(ids.agent, inbound_numbers=[NUMBER])
+
+
+@pytest.fixture
+async def crowded(ids, test_session):
+    """An agent with OTHER_NUMBER, newer than more than 100 others."""
+    agent = uuid.uuid4()
+    async with test_session() as session:
+
+        async def add(id, namespace, created_at, **values):
+            await insert_minimal_row(
+                session,
+                VoiceAgent.__table__,
+                id=id,
+                namespace=namespace,
+                is_original=True,
+                status='active',
+                created_at=created_at,
+                **values,
+            )
+
+        for _ in range(101):
+            await add(uuid.uuid4(), 'ns-b', datetime(2020, 1, 1))
+        await add(agent, 'ns-a', datetime(2021, 1, 1), inbound_numbers=[OTHER_NUMBER])
+        await session.commit()
+    return agent
+
+
+async def test_a_number_is_found_past_the_first_hundred_agents(services, crowded):
+    with use_scope(whole_deployment()):
+        found = await services.voice.get_agent_by_inbound_number(OTHER_NUMBER)
+    assert found['id'] == str(crowded)
+
+
+async def test_a_number_is_taken_past_the_first_hundred_agents(services, ids, crowded):
+    with use_scope(B), pytest.raises(ValueError, match='already assigned'):
+        await services.voice.update_agent(ids.agent, inbound_numbers=[OTHER_NUMBER])
+
+
+async def test_a_deleted_agent_does_not_keep_its_number(services, ids):
+    with use_scope(A):
+        await services.voice.delete_agent(ids.agent)
+    with use_scope(whole_deployment()):
+        assert await services.voice.get_agent_by_inbound_number(NUMBER) is None
+
+
+async def test_part_of_a_number_does_not_match(services, ids):
+    with use_scope(whole_deployment()):
+        assert await services.voice.get_agent_by_inbound_number(NUMBER[:-1]) is None
 
 
 async def test_each_copy_has_a_welcome_message_file_of_its_own(services, ids):
