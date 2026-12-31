@@ -1,7 +1,6 @@
 import { IApiResponse } from '@app/lib/axios';
 import {
   AllDynamicQueriesResponse,
-  Datasource,
   DatasourceAuditLogsResponse,
   DatasourceRowsMutationResponse,
   DatasourceTableInsert,
@@ -19,6 +18,9 @@ import {
   DeleteDynamicQueryResponse,
   ExecuteDynamicQueryResponse,
   GetDatasourceResourceParams,
+  ListDatasourcesParams,
+  ListDynamicQueriesParams,
+  DatasourceListData,
   ReadDynamicQueryResponse,
   TestDatasourceData,
   TestDatasourceResponse,
@@ -31,6 +33,7 @@ import {
   UploadDatasourceFileResponse,
 } from '@app/types/datasource';
 import { AxiosInstance, AxiosResponse } from 'axios';
+import { cleanListParams } from '@app/lib/pagination';
 import { DynamicQueryRunOptions } from '@app/types/datasource';
 
 const dynamicQueryRunParams = ({ filter, limit, offset }: DynamicQueryRunOptions) => ({
@@ -163,8 +166,11 @@ export class DatasourcesService {
     });
   }
 
-  async getAllDatasources(): Promise<IApiResponse<{ datasources: Datasource[] }>> {
-    return this.http.get(`/v1/:appId/floware/v1/datasources`);
+  async getAllDatasources(params?: ListDatasourcesParams): Promise<IApiResponse<DatasourceListData>> {
+    const cleanParams = cleanListParams(params);
+    return this.http.get(`/v1/:appId/floware/v1/datasources`, {
+      params: cleanParams,
+    });
   }
 
   async getDatasourceResources(datasourceId: string): Promise<DatasourceResourcesResponse> {
@@ -274,11 +280,11 @@ export class DatasourcesService {
 
   async getAllDynamicQueries(
     dataSourceId: string,
-    limit: number = 100,
-    offset: number = 0
+    params?: ListDynamicQueriesParams
   ): Promise<AllDynamicQueriesResponse> {
+    const cleanParams = cleanListParams(params);
     const response = await this.http.get(`/v1/:appId/floware/v1/${dataSourceId}/dynamic-queries`, {
-      params: { limit, offset },
+      params: cleanParams,
     });
     return response;
   }
