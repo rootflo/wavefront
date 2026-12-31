@@ -300,6 +300,40 @@ async def test_unreadable_files_are_reported_and_the_rest_carries_on(
     assert 'INCOMPLETE' in printed
 
 
+async def test_yaml_that_contains_itself_does_not_stop_the_audit(save, bucket, audit):
+    llm = uuid4()
+    await save(
+        Namespace(id='ns-a', name='a'),
+        LlmInferenceConfig(
+            id=llm, llm_model='m', display_name='llm', api_key=SENTINEL, type='openai'
+        ),
+        Agent(name='looped', namespace_id='ns-a'),
+        Agent(name='fine', namespace_id='ns-a'),
+        MessageProcessors(name='score', source='score.yaml'),
+        MessageProcessors(name='rank', source='rank.yaml'),
+    )
+    bucket.files = {
+        'agents/ns-a/looped/1.yaml': f"""
+metadata: &loop {{self: *loop}}
+agent:
+  name: looped
+  model: {{provider: rootflo, model_id: {llm}}}
+  tools: [{{name: score}}]
+""",
+        'agents/ns-a/fine/1.yaml': 'agent: {name: fine, tools: [{name: rank}]}',
+        'message_processors/v1/score.yaml': 'function: {code: ""}',
+        'message_processors/v1/rank.yaml': 'function: {code: ""}',
+    }
+
+    code, report, _ = await audit()
+
+    assert (code, report['not_read']) == (COMPLETE, [])
+    found = suggestions(report)
+    assert found[('function', 'score')] == ('move', 'a')
+    assert found[('llm_config', 'llm')] == ('move', 'a')
+    assert found[('function', 'rank')] == ('move', 'a')
+
+
 async def test_a_namespace_is_known_by_its_old_name_and_its_id(save, bucket, audit):
     await save(
         Namespace(id='ns-a', name='a'),

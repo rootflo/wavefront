@@ -2,7 +2,8 @@
 
 A file's path holds the namespace, and a workflow's YAML names others as
 `namespace/name`. So a move writes every version to its new path, and changes the
-name in every workflow that uses it.
+name in every workflow that uses it. The files of functions and API services stay
+where they are, and only have to be as the check saw them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from agents_module.utils.agent_utils import get_agent_yaml_key
 from agents_module.utils.entity_model import (
     AGENT,
     API_SERVICE,
+    FUNCTION,
     WORKFLOW,
     Entity,
     Snapshot,
@@ -55,7 +57,8 @@ _UNUSABLE = (_MISSING, UnicodeDecodeError.__name__)
 
 @dataclass(frozen=True)
 class Write:
-    """One version's file. The texts are None if there is no such file."""
+    """One version's file. The texts are None if there is no such file, and
+    ``new_text`` also if it is not written."""
 
     owner: Entity
     old_key: str
@@ -70,6 +73,13 @@ class Write:
 
 def plan_files(plan: Plan, snapshot: Snapshot) -> None:
     """Fill in what is written, and block what can't be."""
+    for entity in plan.moving:
+        key = (entity, 'definition')
+        if entity.kind in (FUNCTION, API_SERVICE) and key in snapshot.texts:
+            # Never written, but it says what is used, so it must not change.
+            path = snapshot.paths[key]
+            text = snapshot.texts[key]
+            plan.writes.append(Write(entity, path, path, text, None))
     asked_for = {e for e in (*plan.moving, *plan.in_place) if e.kind in YAML_KEYS}
     if not asked_for:
         return

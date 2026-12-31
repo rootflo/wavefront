@@ -299,12 +299,33 @@ async def load_snapshot(db_client: Any, storage: Any, bucket: str) -> Snapshot:
         documents, files = await reader.read()
     snapshot = reader.snapshot
 
-    documents += await _read_files(files, storage, bucket, snapshot)
+    of_files = await _read_files(files, storage, bucket, snapshot)
     # Parsing takes seconds in a large deployment.
     await asyncio.to_thread(  # concurrency: allowed - computes only
-        _find_uses, documents, snapshot
+        _find_all_uses, documents, of_files, snapshot
     )
     return snapshot
+
+
+async def load_row_uses(db_client: Any) -> Snapshot:
+    """Only what rows use: no versions, no files and no bucket."""
+    async with read_only_session(db_client) as session:
+        # The bucket is only for which datasources are over it.
+        reader = _RowReader(session, '')
+        documents = await reader.read_rows()
+    await asyncio.to_thread(  # concurrency: allowed - computes only
+        _find_all_uses, documents, [], reader.snapshot
+    )
+    return reader.snapshot
+
+
+def _find_all_uses(
+    of_rows: Sequence[Document], of_files: Sequence[Document], snapshot: Snapshot
+) -> None:
+    _find_uses(of_rows, snapshot)
+    # With those of the columns that hold an id, which are there already.
+    snapshot.row_uses = list(snapshot.uses)
+    _find_uses(of_files, snapshot)
 
 
 def _find_uses(documents: Sequence[Document], snapshot: Snapshot) -> None:
@@ -352,6 +373,13 @@ class _RowReader:
         await self._read_own_bucket()
         await self._read_columns()
         return self._documents, self._files
+
+    async def read_rows(self) -> List[Document]:
+        """What says in a row what it uses."""
+        await self._read_namespaces()
+        await self._read_entities()
+        await self._read_columns()
+        return self._documents
 
     async def _read_namespaces(self) -> None:
         rows = await self._rows('namespaces', select(Namespace.id, Namespace.name))
