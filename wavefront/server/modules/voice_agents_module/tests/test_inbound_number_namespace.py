@@ -1,6 +1,7 @@
 """A phone number reaches one agent in the whole deployment."""
 
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -22,22 +23,23 @@ def off_afterwards():
     enforcement.configure('off')
 
 
-class Agent(SimpleNamespace):
-    def to_dict(self):
-        return {'inbound_numbers': [NUMBER], 'name': self.name}
-
-
 @pytest.mark.parametrize(
     'mode, owner, named',
     [('off', 'b', True), ('enforce', 'a', True), ('enforce', 'b', False)],
 )
 async def test_a_taken_number_does_not_name_a_hidden_agent(mode, owner, named):
-    async def find(**filters):
+    agent = SimpleNamespace(id=uuid.uuid4(), name='their agent', namespace_id=owner)
+
+    async def scalars(query):
         assert current_scope() == whole_deployment()
-        return [Agent(id=uuid.uuid4(), name='their agent', namespace_id=owner)]
+        return SimpleNamespace(all=lambda: [agent])
+
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(scalars=scalars)
 
     service = object.__new__(VoiceAgentService)
-    service.voice_agent_repository = SimpleNamespace(find=find)
+    service.voice_agent_repository = SimpleNamespace(session=session)
     enforcement.configure(mode)
 
     with use_scope(narrowed_to('a')):
