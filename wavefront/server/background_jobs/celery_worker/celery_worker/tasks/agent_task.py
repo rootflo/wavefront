@@ -15,7 +15,9 @@ from celery_worker.settings import MAX_RETRIES, RETRY_DELAY
 from celery_worker.tasks.helpers import (
     build_history,
     build_llm_config,
+    checked_run_scope,
     now_iso,
+    payload_scope,
     publish_failure,
     publish_result,
     reconstruct_inputs,
@@ -55,26 +57,28 @@ async def _run(task, payload: Dict) -> None:
         # Set up inside the try so a failure here still reports the run as
         # failed instead of leaving it pending.
         services = get_services()
+        scope = await checked_run_scope(services.executions, payload, 'agent')
 
-        inputs = await asyncio.to_thread(
-            reconstruct_inputs, payload, services.cloud_storage
-        )
-        llm_config = await _resolve_llm_config(services, payload)
+        with scope:
+            inputs = await asyncio.to_thread(
+                reconstruct_inputs, payload, services.cloud_storage
+            )
+            llm_config = await _resolve_llm_config(services, payload)
 
-        (
-            result,
-            exec_time,
-            _namespace,
-        ) = await services.agent_inference.perform_inference_v2(
-            agent_id=UUID(payload['entity_id']),
-            variables=payload.get('variables') or {},
-            inputs=inputs if isinstance(inputs, list) else [inputs],
-            llm_config=llm_config,
-            output_json_enabled=payload.get('output_json_enabled', True),
-            access_token=payload.get('access_token'),
-            app_key=payload.get('app_key'),
-            version=payload.get('version'),
-        )
+            (
+                result,
+                exec_time,
+                _namespace,
+            ) = await services.agent_inference.perform_inference_v2(
+                agent_id=UUID(payload['entity_id']),
+                variables=payload.get('variables') or {},
+                inputs=inputs if isinstance(inputs, list) else [inputs],
+                llm_config=llm_config,
+                output_json_enabled=payload.get('output_json_enabled', True),
+                access_token=payload.get('access_token'),
+                app_key=payload.get('app_key'),
+                version=payload.get('version'),
+            )
 
         final_result = result[-1].content if isinstance(result, list) else result
         trace = (
@@ -138,4 +142,5 @@ def execute_agent_task(self, payload: Dict) -> None:
     # Shared process-lifetime loop — see get_event_loop(). Pending client
     # finalizers stay scheduled on it and run during the next task instead of
     # being orphaned on a closed loop.
-    get_event_loop().run_until_complete(_run(self, payload))
+    with payload_scope(payload):
+        get_event_loop().run_until_complete(_run(self, payload))

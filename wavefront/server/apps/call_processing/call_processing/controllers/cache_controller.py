@@ -1,6 +1,7 @@
 """Cache management endpoints for voice agent configurations"""
 
 from authz_module import Legacy, requires
+from typing import Optional
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Depends, status
 from fastapi.responses import JSONResponse
@@ -11,7 +12,10 @@ from call_processing.services.common.voice_agent_cache_service import (
     CONFIG_CACHE_KEY_FUNCS,
     VoiceAgentCacheService,
 )
-from call_processing.cache.cache_utils import get_tools_config_cache_key
+from call_processing.cache.cache_utils import (
+    get_inbound_number_cache_key,
+    get_tools_config_cache_key,
+)
 from call_processing.constants.api_endpoints import VALID_CONFIG_TYPES
 from call_processing.di.application_container import ApplicationContainer
 from dependency_injector.wiring import inject, Provide
@@ -24,6 +28,8 @@ class InvalidateCacheRequest(BaseModel):
 
     config_type: str
     config_id: str  # Can be UUID string or phone number for inbound_number type
+    # Whose copy changed; not sent by older servers
+    namespace_id: Optional[str] = None
 
 
 @cache_router.post(
@@ -44,14 +50,14 @@ async def invalidate_cache(
     Invalidate and refresh a specific config in cache
 
     This endpoint implements the "refresh" pattern:
-    1. Remove the config from cache
+    1. Remove the config from cache, for every namespace
     2. Fetch fresh config from floware API
     3. Store the fresh config back in cache
 
     Authentication: Requires X-Passthrough header
 
     Args:
-        request: Contains config_type and config_id
+        request: Contains config_type, config_id and maybe namespace_id
 
     Returns:
         JSONResponse with success message
@@ -76,7 +82,7 @@ async def invalidate_cache(
     # Step 1: Handle inbound_number separately (simple string-based cache key)
     if config_type == 'inbound_number':
         # For inbound numbers, just remove the cache key
-        cache_key = f'inbound_number:{config_id_str}'
+        cache_key = get_inbound_number_cache_key(config_id_str)
         removed = voice_agent_cache_service.cache_manager.remove(cache_key)
 
         if removed:
@@ -142,13 +148,13 @@ async def invalidate_cache(
         if config_type == 'voice_agent':
             fresh_config = (
                 await voice_agent_cache_service.floware_http_client.fetch_voice_agent(
-                    config_id
+                    config_id, request.namespace_id
                 )
             )
         else:
             fresh_config = (
                 await voice_agent_cache_service.floware_http_client.fetch_config(
-                    config_type, config_id
+                    config_type, config_id, request.namespace_id
                 )
             )
 
@@ -171,7 +177,7 @@ async def invalidate_cache(
         # Step 4: Store fresh config back in cache (configs keep their secrets
         # out of Redis)
         success, _ = await voice_agent_cache_service.cache_config(
-            config_type, config_id, fresh_config
+            config_type, config_id, fresh_config, request.namespace_id
         )
 
         if not success:
@@ -186,27 +192,23 @@ async def invalidate_cache(
         # If voice_agent, also refresh the tools cache
         if config_type == 'voice_agent':
             try:
+                # Tools are kept under the agent's own namespace
+                namespace_id = fresh_config.get('namespace_id')
                 tools = (
                     await voice_agent_cache_service.floware_http_client.get_agent_tools(
-                        config_id
+                        config_id, namespace_id
                     )
                 )
-                tools_cache_key = get_tools_config_cache_key(config_id)
-                if tools:
-                    voice_agent_cache_service.cache_manager.set_json(
-                        tools_cache_key,
-                        tools,
-                        expiry=voice_agent_cache_service.cache_ttl,
-                    )
-                    logger.info(
-                        f'Successfully refreshed tools cache for voice agent {config_id} ({len(tools)} tools)'
-                    )
-                else:
-                    # Cache empty list
-                    voice_agent_cache_service.cache_manager.set_json(
-                        tools_cache_key, [], expiry=voice_agent_cache_service.cache_ttl
-                    )
-                    logger.info(f'Cached empty tools list for voice agent {config_id}')
+                await voice_agent_cache_service.cache_manager.aset_json_field(
+                    get_tools_config_cache_key(config_id),
+                    namespace_id or '',
+                    tools or [],
+                    expiry=voice_agent_cache_service.cache_ttl,
+                )
+                logger.info(
+                    f'Refreshed tools cache for voice agent {config_id} '
+                    f'({len(tools or [])} tools)'
+                )
             except Exception as e:
                 # Don't fail the whole invalidation if tools refresh fails
                 logger.warning(

@@ -2,10 +2,19 @@
 
 import base64
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, ContextManager, Dict, List, Optional
+from uuid import UUID
 
 from agents_module.utils.input_processing_utils import process_inference_inputs
+from authz_module.enforcement import NamespaceDenied, checking, refuse
+from authz_module.scope import (
+    narrowed_to,
+    system_scope,
+    use_scope,
+    whole_deployment,
+)
 from common_module.log.logger import logger
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 
@@ -14,6 +23,49 @@ from celery_worker.settings import STREAM_NAME
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def payload_scope(payload: Dict) -> ContextManager[None]:
+    """The scope of the run this task was queued for.
+
+    A payload queued before `namespace_id` existed starts with the whole
+    deployment. The run narrows itself once its agent or workflow is loaded.
+    """
+    namespace = payload.get('namespace_id')
+    return use_scope(narrowed_to(namespace) if namespace else whole_deployment())
+
+
+async def checked_run_scope(
+    executions, payload: Dict, entity_type: str
+) -> ContextManager[None]:
+    """The scope to run in, once the job is known to match its run's row.
+
+    The queue decides which namespace a run works for, so a changed or replayed
+    job could otherwise run anything as anyone. The row is what floware wrote. A
+    job that names no namespace gets the row's; a row from before runs had one
+    can't disagree with the job.
+    """
+    if not checking():
+        return nullcontext()
+    execution_id = payload['execution_id']
+    with system_scope('compare a job with the run it was queued for'):
+        run = await executions.find_one(id=UUID(execution_id))
+    named = payload.get('namespace_id')
+    recorded = run.namespace_id if run else None
+    if (
+        run is None
+        or run.entity_type != entity_type
+        or str(run.entity_id) != str(payload['entity_id'])
+        or (named and recorded and named != recorded)
+    ):
+        refuse(
+            NamespaceDenied('The job does not match the run it was queued for', 403),
+            'async_agentic_executions',
+            execution_id,
+        )
+    if named or not recorded:
+        return nullcontext()
+    return use_scope(narrowed_to(recorded))
 
 
 def build_llm_config(llm_config_dict: Optional[Dict]) -> Optional[LlmInferenceConfig]:
@@ -62,7 +114,10 @@ def reconstruct_inputs(payload: Dict, cloud_storage) -> Any:
 
         rebuilt.append({'role': 'user', 'content': content})
 
-    return process_inference_inputs(rebuilt)
+    # The request's own scope was checked before the run was queued. The run's is
+    # narrower, and would refuse an address the caller was allowed to give.
+    with system_scope('inputs were checked when the run was queued'):
+        return process_inference_inputs(rebuilt)
 
 
 def publish_result(cache, execution_id: str, fields: Dict) -> str:

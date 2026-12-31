@@ -1,4 +1,5 @@
 import json
+from typing import Optional
 
 import flo_lib.http as http
 from common_module.log.logger import logger
@@ -23,6 +24,7 @@ class ExotelService:
         api_token: str,
         account_sid: str,
         subdomain: str,
+        namespace_id: Optional[str] = None,
     ) -> dict:
         """
         Initiates an outbound call using Exotel v1 API
@@ -35,6 +37,7 @@ class ExotelService:
             api_token: Exotel API token
             account_sid: Exotel account SID
             subdomain: Exotel subdomain (e.g., api.exotel.com)
+            namespace_id: Whose copy of the agent it is
 
         Returns:
             dict: Call details including call_sid and status
@@ -59,6 +62,10 @@ class ExotelService:
                 f'http://my.exotel.com/{account_sid}/exoml/start_voice/{app_id}'
             )
 
+            custom_field = {'voice_agent_id': voice_agent_id}
+            if namespace_id:
+                custom_field['namespace_id'] = namespace_id
+
             # Build form data payload for v1 API
             payload = {
                 'From': to_number,  # customer number
@@ -69,7 +76,7 @@ class ExotelService:
                 # 'StatusCallback': status_callback_url,
                 # 'StatusCallbackEvents[0]': 'terminal',
                 # 'StatusCallbackEvents[1]': 'answered',
-                'CustomField': json.dumps({'voice_agent_id': voice_agent_id}),
+                'CustomField': json.dumps(custom_field),
             }
 
             masked_from = f'***{from_number[-4:]}'

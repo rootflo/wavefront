@@ -2,6 +2,7 @@
 
 import asyncio
 from typing import Dict
+from uuid import UUID
 
 from common_module.log.logger import logger
 
@@ -11,7 +12,9 @@ from celery_worker.services import get_result_cache, get_services
 from celery_worker.settings import MAX_RETRIES, RETRY_DELAY
 from celery_worker.tasks.helpers import (
     build_history,
+    checked_run_scope,
     now_iso,
+    payload_scope,
     publish_failure,
     publish_result,
     reconstruct_inputs,
@@ -39,31 +42,35 @@ async def _run(task, payload: Dict) -> None:
         # Set up inside the try so a failure here still reports the run as
         # failed instead of leaving it pending.
         services = get_services()
+        scope = await checked_run_scope(services.executions, payload, 'workflow')
 
-        inputs = await asyncio.to_thread(
-            reconstruct_inputs, payload, services.cloud_storage
-        )
+        with scope:
+            workflow = await services.workflow_inference.find_workflow(
+                UUID(payload['entity_id'])
+            )
+            inputs = await asyncio.to_thread(
+                reconstruct_inputs, payload, services.cloud_storage
+            )
 
-        (
-            result,
-            exec_time,
-            trace,
-        ) = await services.workflow_inference.perform_inference_v2(
-            workflow_data={
-                'id': payload['entity_id'],
-                'name': payload['workflow_name'],
-                # Only `namespace` in a job queued before `namespace_id` existed.
-                'namespace_id': payload.get('namespace_id') or payload['namespace'],
-                'version': payload.get('version'),
-            },
-            variables=payload.get('variables') or {},
-            inputs=inputs if isinstance(inputs, list) else [inputs],
-            output_json_enabled=payload.get('output_json_enabled', False),
-            event_callback=None,
-            events_filter=None,
-            access_token=payload.get('access_token'),
-            app_key=payload.get('app_key'),
-        )
+            (
+                result,
+                exec_time,
+                trace,
+            ) = await services.workflow_inference.perform_inference_v2(
+                workflow_data={
+                    'id': payload['entity_id'],
+                    'name': workflow.name,
+                    'namespace_id': workflow.namespace_id,
+                    'version': payload.get('version'),
+                },
+                variables=payload.get('variables') or {},
+                inputs=inputs if isinstance(inputs, list) else [inputs],
+                output_json_enabled=payload.get('output_json_enabled', False),
+                event_callback=None,
+                events_filter=None,
+                access_token=payload.get('access_token'),
+                app_key=payload.get('app_key'),
+            )
 
         output_key = f"{payload['output_prefix']}output.json"
         history_key = f"{payload['output_prefix']}history.json"
@@ -118,4 +125,5 @@ async def _run(task, payload: Dict) -> None:
 )
 def execute_workflow_task(self, payload: Dict) -> None:
     # Shared process-lifetime loop — see get_event_loop().
-    get_event_loop().run_until_complete(_run(self, payload))
+    with payload_scope(payload):
+        get_event_loop().run_until_complete(_run(self, payload))

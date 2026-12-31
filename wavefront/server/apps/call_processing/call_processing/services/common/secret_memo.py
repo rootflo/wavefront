@@ -4,7 +4,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
-MemoKey = Tuple[str, str]
+MemoKey = Tuple[str, ...]
 
 
 class SecretMemo:

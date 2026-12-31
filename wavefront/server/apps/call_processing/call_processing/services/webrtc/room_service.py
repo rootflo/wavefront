@@ -106,6 +106,7 @@ class WebRTCRoomService:
         allowed_agent_ids: Optional[List[str]] = None,
         room_context_handles_language: bool = False,
         carry_history_on_swap: bool = True,
+        namespace_id: Optional[str] = None,
     ) -> CreatedRoom:
         """Create a pending room and mint its one-time join token.
 
@@ -118,6 +119,9 @@ class WebRTCRoomService:
 
         ``carry_history_on_swap=False`` makes each swapped-in agent start with a
         clean context instead of the conversation so far.
+
+        ``namespace_id`` says which copy of the agent the room is for. The room
+        keeps it, so the browser can't choose one.
         """
         room_id = uuid.uuid4().hex
         join_token = secrets.token_urlsafe(32)
@@ -139,6 +143,8 @@ class WebRTCRoomService:
             'pc_id': None,
             'instance_id': None,
         }
+        if namespace_id:
+            record['namespace_id'] = namespace_id
         if not self.cache_manager.set_json(
             self._key(room_id), record, expiry=self.room_ttl_secs
         ):
@@ -196,6 +202,11 @@ class WebRTCRoomService:
         room = self.get_room(room_id) or {}
         allowed = room.get('allowed_agent_ids')
         return [str(a) for a in allowed] if isinstance(allowed, list) else []
+
+    def get_namespace_id(self, room_id: str) -> Optional[str]:
+        """Which copy of its agent the room is for (None if floware didn't say)."""
+        room = self.get_room(room_id) or {}
+        return room.get('namespace_id')
 
     def get_room_context_handles_language(self, room_id: str) -> bool:
         """Whether the app drives this room's language (False if unset/gone)."""

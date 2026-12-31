@@ -77,6 +77,8 @@ def verify_internal_caller(
 
 class PrepareCallRequest(BaseModel):
     agent_id: UUID
+    # Which copy of the agent is calling
+    namespace_id: Optional[str] = None
     # The provider's call id: the id the media stream reports
     call_ref: str = Field(..., min_length=1, max_length=128)
     customer_number: str = Field(..., min_length=1, max_length=32)
@@ -127,6 +129,7 @@ async def prepare_call(
         subject,
         call_context_store,
         request.context,
+        namespace_id=request.namespace_id,
     )
     logger.info(
         f'Prepared outbound call {request.call_ref} for agent {request.agent_id}: '

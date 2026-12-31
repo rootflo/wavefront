@@ -70,9 +70,13 @@ async def prefetch_for_agent(
     subject: CallSubject,
     store: CallContextStore,
     outbound: Optional[Dict[str, str]] = None,
+    namespace_id: Optional[str] = None,
 ) -> None:
     """Load the agent's configs (warming them for the stream) and prefetch."""
-    configs = await voice_agent_cache_service.get_all_agent_configs(UUID(agent_id))
+    namespace = {'namespace_id': namespace_id} if namespace_id else {}
+    configs = await voice_agent_cache_service.get_all_agent_configs(
+        UUID(agent_id), **namespace
+    )
     start_prefetch(configs.get('tools') or [], subject, agent_id, store, outbound)
 
 
@@ -82,6 +86,7 @@ async def prepare_outbound_call(
     subject: CallSubject,
     store: CallContextStore,
     context: Dict[str, str],
+    namespace_id: Optional[str] = None,
 ) -> bool:
     """An outbound call is ringing: keep the CRM's context, then prefetch.
 
@@ -93,7 +98,12 @@ async def prepare_outbound_call(
         saved = await store.save_outbound(agent_id, subject.call_ref, context)
     run_in_background(
         prefetch_for_agent(
-            voice_agent_cache_service, agent_id, subject, store, context
+            voice_agent_cache_service,
+            agent_id,
+            subject,
+            store,
+            context,
+            namespace_id=namespace_id,
         ),
         name=f'outbound call {subject.call_ref}',
     )

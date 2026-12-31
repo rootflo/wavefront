@@ -193,12 +193,19 @@ def agent(status='active'):
         'id': str(AGENT_ID),
         'name': 'Alpha',
         'status': status,
+        'namespace_id': 'ns-a',
         'outbound_numbers': [],
     }
 
 
 def other_agent(name='Other', status='active', **extra):
-    return {'id': str(uuid.uuid4()), 'name': name, 'status': status, **extra}
+    return {
+        'id': str(uuid.uuid4()),
+        'name': name,
+        'status': status,
+        'namespace_id': 'ns-a',
+        **extra,
+    }
 
 
 async def call_create(voice_agent_service, room_client, payload=None):
@@ -230,6 +237,7 @@ class TestCreateRoomEndpoint:
             allowed_agent_ids=[AGENT_ID],
             room_context_handles_language=False,
             carry_history_on_swap=True,
+            namespace_id='ns-a',
         )
         assert body['data']['agents'] == [{'id': str(AGENT_ID), 'name': 'Alpha'}]
 

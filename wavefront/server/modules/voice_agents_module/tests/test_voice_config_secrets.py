@@ -39,6 +39,8 @@ from voice_agents_module.services.telephony_config_service import (
 )
 from voice_agents_module.services.tts_config_service import TtsConfigService
 
+pytestmark = pytest.mark.usefixtures('made_up_namespaces')
+
 API_KEY = 'sk-live-123'
 TWILIO = {'account_sid': 'AC123', 'auth_token': 'tw-secret'}
 EXOTEL = {
@@ -70,8 +72,17 @@ class FakeRepository:
         self.record = None
 
     async def create(self, **fields):
-        self.record = self.model(id=uuid.uuid4(), is_deleted=False, **fields)
+        self.record = self.model(
+            id=uuid.uuid4(),
+            is_deleted=False,
+            namespace_id='default',
+            is_original=True,
+            **fields,
+        )
         return self.record
+
+    async def find_copies(self, id):
+        return [self.record] if self.record else []
 
     async def find_one(self, **filters):
         return self.record
@@ -210,7 +221,8 @@ class TestApiKeyConfigs:
         await service.create_config(display_name='x', provider='p', api_key=API_KEY)
 
         (cached,) = cache.values.values()
-        assert json.loads(cached)['api_key'] == repository.record.api_key
+        (copy,) = json.loads(cached)
+        assert copy['item']['api_key'] == repository.record.api_key
 
     async def test_public_responses_carry_no_api_key(self, api_key_case):
         service, repository, _, _ = api_key_case

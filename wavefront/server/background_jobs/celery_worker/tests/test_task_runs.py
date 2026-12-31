@@ -1,12 +1,16 @@
 """Agent / workflow task run paths with services mocked."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from agents_module.services.workflow_inference_service import (
-    WorkflowInferenceService,
+from authz_module.scope import (
+    current_scope,
+    narrowed_to,
+    whole_deployment,
 )
+from common_module.errors import ResourceNotFound
 
 from celery_worker.tasks import agent_task, workflow_task
 
@@ -38,6 +42,9 @@ def _services_mock():
     )
     services.workflow_inference.perform_inference_v2 = AsyncMock(
         return_value=('wf-out', 1.2, [])
+    )
+    services.workflow_inference.find_workflow = AsyncMock(
+        return_value=SimpleNamespace(name='wf-now', namespace_id='moved-to')
     )
     return services
 
@@ -206,45 +213,40 @@ async def test_workflow_run_publishes_completed():
 
     statuses = [c.args[1]['status'] for c in services.cache.xadd.call_args_list]
     assert statuses == ['in_progress', 'completed']
+    # Where it is now, not where it was when the run was queued.
+    run = services.workflow_inference.perform_inference_v2.await_args
+    asked = str(run)
+    assert "'name': 'wf-now'" in asked and "'namespace_id': 'moved-to'" in asked
+    services.workflow_inference.find_workflow.assert_awaited_once_with(
+        UUID(payload['entity_id'])
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'queued',
-    [
-        {'namespace': 'acme', 'namespace_id': 'acme-id'},
-        # Before `namespace_id`, when a namespace's name was its id.
-        {'namespace': 'acme-id'},
-    ],
-)
-async def test_a_workflow_runs_in_its_namespace(queued):
-    """In the real service: a mock takes any `workflow_data`, whatever it lacks."""
+async def test_a_workflow_that_is_gone_is_not_looked_for_by_name():
     services = _services_mock()
-    services.workflow_inference = WorkflowInferenceService(
-        MagicMock(), MagicMock(), 'app-bucket', namespace_service=MagicMock()
+    services.workflow_inference.find_workflow = AsyncMock(
+        side_effect=ResourceNotFound('gone')
     )
     payload = {
         'execution_id': str(uuid4()),
         'entity_type': 'workflow',
         'entity_id': str(uuid4()),
         'workflow_name': 'wf',
+        'namespace': 'default',
         'inputs': 'hello',
         'variables': {},
         'output_prefix': 'exec/',
         'execution_bucket': 'app-bucket',
-        **queued,
     }
-    fetched = AsyncMock(side_effect=RuntimeError('far enough'))
 
-    with (
-        patch.object(workflow_task, 'get_services', return_value=services),
-        patch.object(workflow_task, 'reconstruct_inputs', return_value='hello'),
-        patch.object(WorkflowInferenceService, 'fetch_workflow_yaml', fetched),
-        pytest.raises(RuntimeError, match='far enough'),
-    ):
-        await workflow_task._run(MagicMock(), payload)
+    with patch.object(workflow_task, 'get_services', return_value=services):
+        with pytest.raises(ResourceNotFound):
+            await workflow_task._run(MagicMock(), payload)
 
-    assert 'acme-id' in str(fetched.await_args)
+    services.workflow_inference.perform_inference_v2.assert_not_called()
+    statuses = [c.args[1]['status'] for c in services.cache.xadd.call_args_list]
+    assert statuses == ['in_progress', 'failed']
 
 
 @pytest.mark.asyncio
@@ -421,3 +423,57 @@ def test_execute_workflow_task_uses_shared_event_loop():
     ):
         workflow_task.execute_workflow_task.run(payload)
         loop.run_until_complete.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'task_module, task_name',
+    [
+        (agent_task, 'execute_agent_task'),
+        (workflow_task, 'execute_workflow_task'),
+    ],
+)
+def test_a_task_runs_in_the_scope_of_its_payload(task_module, task_name):
+    seen = []
+
+    async def run(task, payload):
+        seen.append(current_scope())
+
+    task = getattr(task_module, task_name)
+    with patch.object(task_module, '_run', run):
+        task.run({'execution_id': 'x', 'namespace_id': 'acme'})
+        # Queued before `namespace_id` existed
+        task.run({'execution_id': 'x', 'namespace': 'acme'})
+
+    assert seen == [narrowed_to('acme'), whole_deployment()]
+    assert current_scope() is None
+
+
+def test_the_llm_config_is_read_in_the_scope_of_the_run():
+    services = _services_mock()
+    seen = []
+
+    async def get_runtime_config(config_id):
+        seen.append(current_scope())
+        return {'llm_model': 'gpt-4o', 'api_key': 'sk-live'}
+
+    services.llm_config_client.get_runtime_config = get_runtime_config
+    payload = {
+        'execution_id': str(uuid4()),
+        'entity_type': 'agent',
+        'entity_id': str(uuid4()),
+        'inputs': 'hello',
+        'variables': {},
+        'output_prefix': 'exec/',
+        'execution_bucket': 'app-bucket',
+        'llm_inference_config_id': str(uuid4()),
+        'namespace_id': 'acme',
+    }
+
+    with (
+        patch.object(agent_task, 'get_services', return_value=services),
+        patch.object(agent_task, 'reconstruct_inputs', return_value='hello'),
+        patch.object(agent_task, 'save_json'),
+    ):
+        agent_task.execute_agent_task.run(payload)
+
+    assert seen == [narrowed_to('acme')]

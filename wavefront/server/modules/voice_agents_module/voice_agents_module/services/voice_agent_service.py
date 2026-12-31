@@ -1,16 +1,30 @@
 import json
 import uuid
+from functools import partial
+from types import SimpleNamespace
 from typing import List, Optional, Tuple
 from uuid import UUID
 
+from authz_module.enforcement import (
+    check_references,
+    enforcing,
+    is_usable,
+    namespace_of_new_row,
+    sees_everything,
+)
+from authz_module.scope import DEFAULT_NAMESPACE, seen_from, system_scope
 from common_module.blocking_io import BlockingPoolBusyError, Pool, run_in_pool
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
+from common_module.errors import ResourceNotFound
 from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
+from db_repo_module.copies import file_path, from_cache, to_cache
 from db_repo_module.models.voice_agent import VoiceAgent
 from db_repo_module.models.llm_inference_config import LlmInferenceConfig
+from db_repo_module.namespace_owners import find_owners
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
+from sqlalchemy import select
 from voice_agents_module.services.telephony_config_service import (
     TelephonyConfigService,
 )
@@ -18,6 +32,7 @@ from voice_agents_module.services.tts_config_service import TtsConfigService
 from voice_agents_module.services.stt_config_service import SttConfigService
 from voice_agents_module.services.tts_generator_service import TTSGeneratorService
 from voice_agents_module.utils.cache_utils import (
+    get_inbound_number_cache_key,
     get_voice_agent_cache_key,
     get_voice_agents_list_cache_key,
     get_welcome_message_url_cache_key,
@@ -80,6 +95,7 @@ class VoiceAgentService:
         tts_config_id: UUID,
         stt_config_id: UUID,
         telephony_config_id: UUID,
+        namespace: str,
     ) -> tuple[bool, Optional[str]]:
         """
         Validate that all foreign key IDs exist and are not deleted
@@ -89,36 +105,51 @@ class VoiceAgentService:
             tts_config_id: TTS config ID
             stt_config_id: STT config ID
             telephony_config_id: Telephony config ID
+            namespace: The voice agent's namespace
 
         Returns:
             Tuple of (is_valid, error_message)
         """
-        # Validate LLM config
-        llm_config = await self.llm_config_repository.find_one(
-            id=llm_config_id, is_deleted=False
+        await check_references(
+            namespace,
+            'voice_agents',
+            [
+                ('llm_config_id', 'llm_config', str(llm_config_id)),
+                ('tts_config_id', 'tts_config', str(tts_config_id)),
+                ('stt_config_id', 'stt_config', str(stt_config_id)),
+                ('telephony_config_id', 'telephony_config', str(telephony_config_id)),
+            ],
+            partial(find_owners, self.voice_agent_repository.session),
         )
-        if not llm_config:
-            return False, f'LLM config with ID {llm_config_id} not found or deleted'
 
-        # Validate TTS config
-        tts_config = await self.tts_config_service.get_config(tts_config_id)
-        if not tts_config:
-            return False, f'TTS config with ID {tts_config_id} not found or deleted'
-
-        # Validate STT config
-        stt_config = await self.stt_config_service.get_config(stt_config_id)
-        if not stt_config:
-            return False, f'STT config with ID {stt_config_id} not found or deleted'
-
-        # Validate Telephony config
-        telephony_config = await self.telephony_config_service.get_config(
-            telephony_config_id
-        )
-        if not telephony_config:
-            return (
-                False,
-                f'Telephony config with ID {telephony_config_id} not found or deleted',
+        with seen_from(namespace):
+            # Validate LLM config
+            llm_config = await self.llm_config_repository.find_one(
+                id=llm_config_id, is_deleted=False
             )
+            if not llm_config:
+                return False, f'LLM config with ID {llm_config_id} not found or deleted'
+
+            # Validate TTS config
+            tts_config = await self.tts_config_service.get_config(tts_config_id)
+            if not tts_config:
+                return False, f'TTS config with ID {tts_config_id} not found or deleted'
+
+            # Validate STT config
+            stt_config = await self.stt_config_service.get_config(stt_config_id)
+            if not stt_config:
+                return False, f'STT config with ID {stt_config_id} not found or deleted'
+
+            # Validate Telephony config
+            telephony_config = await self.telephony_config_service.get_config(
+                telephony_config_id
+            )
+            if not telephony_config:
+                return (
+                    False,
+                    f'Telephony config with ID {telephony_config_id} '
+                    'not found or deleted',
+                )
 
         return True, None
 
@@ -178,6 +209,20 @@ class VoiceAgentService:
 
         return True, None
 
+    async def _agents_with_inbound_number(self, phone_number: str) -> list[VoiceAgent]:
+        """The agents that have the number, the oldest first."""
+        query = (
+            select(VoiceAgent)
+            .where(
+                VoiceAgent.is_deleted.is_(False),
+                VoiceAgent.inbound_numbers.contains([phone_number]),
+            )
+            # A number assigned twice in the past still reaches the same agent.
+            .order_by(VoiceAgent.created_at, VoiceAgent.id, VoiceAgent.namespace_id)
+        )
+        async with self.voice_agent_repository.session() as session:
+            return (await session.scalars(query)).all()
+
     async def _validate_language_and_phone_config(
         self,
         inbound_numbers: List[str],
@@ -187,6 +232,7 @@ class VoiceAgentService:
         tts_config_id: UUID,
         stt_config_id: UUID,
         agent_id: Optional[UUID] = None,
+        namespace_id: Optional[str] = None,
     ) -> Tuple[bool, Optional[str]]:
         """
         Validate language and phone number configuration.
@@ -199,6 +245,7 @@ class VoiceAgentService:
             tts_config_id: TTS config ID
             stt_config_id: STT config ID
             agent_id: Agent ID (for update operations, to exclude self from uniqueness check)
+            namespace_id: The voice agent's namespace
 
         Returns:
             Tuple of (is_valid, error_message). error_message is None if valid.
@@ -214,19 +261,24 @@ class VoiceAgentService:
 
         # Validate inbound number uniqueness
         for number in inbound_numbers:
-            # Query all agents and check if number is already assigned
-            all_agents = await self.voice_agent_repository.find(is_deleted=False)
-            for agent in all_agents:
-                # Skip self when updating
-                if agent_id and agent.id == agent_id:
+            # A number reaches one agent in the whole deployment.
+            with system_scope('is the inbound number taken'):
+                agents = await self._agents_with_inbound_number(number)
+            for agent in agents:
+                # Skip self when updating, not a copy of it elsewhere
+                if (
+                    agent_id
+                    and agent.id == agent_id
+                    and namespace_id in (None, agent.namespace_id)
+                ):
                     continue
 
-                agent_dict = agent.to_dict()
-                if number in agent_dict.get('inbound_numbers', []):
-                    return (
-                        False,
-                        f"Inbound number {number} is already assigned to agent '{agent.name}' (ID: {agent.id})",
-                    )
+                if not is_usable(agent.namespace_id, 'voice_agents', agent.id):
+                    return False, f'Inbound number {number} is already assigned'
+                return (
+                    False,
+                    f"Inbound number {number} is already assigned to agent '{agent.name}' (ID: {agent.id})",
+                )
 
         # Validate default language in supported languages
         is_valid, error = validate_default_language(
@@ -236,11 +288,12 @@ class VoiceAgentService:
             return False, error
 
         # Fetch TTS and STT configs to get providers
-        tts_config = await self.tts_config_service.get_config(tts_config_id)
-        stt_config = await self.stt_config_service.get_config(stt_config_id)
+        with seen_from(namespace_id):
+            tts_config = await self.tts_config_service.get_config(tts_config_id)
+            stt_config = await self.stt_config_service.get_config(stt_config_id)
 
         if not tts_config or not stt_config:
-            return False, 'TTS or STT config not found'
+            raise ResourceNotFound('TTS or STT config not found')
 
         # Validate languages against provider capabilities
         is_valid, error = validate_languages_for_configs(
@@ -257,7 +310,7 @@ class VoiceAgentService:
         tts_config_id: UUID,
         tts_voice_ids: dict,
         tts_parameters: Optional[dict],
-        agent_id: UUID,
+        agent: VoiceAgent,
         supported_languages: List[str],
         default_language: str,
     ) -> None:
@@ -270,19 +323,21 @@ class VoiceAgentService:
             tts_config_id: TTS config ID to use for generation
             tts_voice_ids: Voice IDs dict (language -> voice_id)
             tts_parameters: Provider-specific TTS parameters
-            agent_id: Voice agent ID (used for generating storage key)
+            agent: Voice agent (used for generating storage key)
             supported_languages: List of supported language codes
             default_language: Default language code for audio generation
 
         Raises:
             Exception: If TTS generation or upload fails
         """
+        agent_id = agent.id
         logger.info(f'Generating welcome message audio for agent {agent_id}')
 
         # Fetch TTS config with the plaintext api_key (credentials only)
-        tts_config = await self.tts_config_service.get_runtime_config(tts_config_id)
+        with seen_from(agent.namespace_id):
+            tts_config = await self.tts_config_service.get_runtime_config(tts_config_id)
         if not tts_config:
-            raise ValueError(f'TTS config {tts_config_id} not found')
+            raise ResourceNotFound(f'TTS config {tts_config_id} not found')
 
         # Get voice ID for default language
         voice_id_for_default = tts_voice_ids.get(default_language)
@@ -327,7 +382,7 @@ class VoiceAgentService:
 
         # Upload to cloud storage
         try:
-            storage_key = generate_welcome_message_key(agent_id)
+            storage_key = file_path(agent, generate_welcome_message_key(agent_id))
             await run_in_pool(
                 Pool.STORAGE,
                 self.cloud_storage_manager.save_small_file,
@@ -344,7 +399,7 @@ class VoiceAgentService:
             raise Exception(f'Audio upload failed: {str(e)}')
 
         # Invalidate cached presigned URL since we uploaded new audio
-        url_cache_key = get_welcome_message_url_cache_key(agent_id)
+        url_cache_key = get_welcome_message_url_cache_key(agent_id, agent.namespace_id)
         self.cache_manager.remove(url_cache_key)
 
     async def create_agent(
@@ -403,13 +458,20 @@ class VoiceAgentService:
         outbound_numbers = outbound_numbers or []
         supported_languages = supported_languages or ['en']
 
+        # Only for the checks below: the database fills in the row's own.
+        namespace_id = namespace_of_new_row()
+
         # Validate all foreign keys
         is_valid, error_message = await self._validate_foreign_keys(
-            llm_config_id, tts_config_id, stt_config_id, telephony_config_id
+            llm_config_id,
+            tts_config_id,
+            stt_config_id,
+            telephony_config_id,
+            namespace_id,
         )
         if not is_valid:
             logger.error(f'FK validation failed: {error_message}')
-            raise ValueError(error_message)
+            raise ResourceNotFound(error_message)
 
         # Validate TTS/STT parameters
         is_valid, error_message = self._validate_tts_stt_parameters(
@@ -427,6 +489,7 @@ class VoiceAgentService:
             default_language,
             tts_config_id,
             stt_config_id,
+            namespace_id=namespace_id,
         )
         if not is_valid:
             logger.error(f'Language/phone validation failed: {error_message}')
@@ -478,7 +541,9 @@ class VoiceAgentService:
         # Cache the agent
         cache_key = get_voice_agent_cache_key(agent.id)
         self.cache_manager.add(
-            cache_key, json.dumps(agent_dict), expiry=self.voice_agent_cache_time
+            cache_key,
+            to_cache([agent], lambda _: agent_dict),
+            expiry=self.voice_agent_cache_time,
         )
 
         # Invalidate list cache
@@ -486,7 +551,9 @@ class VoiceAgentService:
         self.cache_manager.remove(list_cache_key)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate('voice_agent', agent.id, 'create')
+        await self.cache_invalidator.invalidate(
+            'voice_agent', agent.id, 'create', namespace_id=agent.namespace_id
+        )
 
         # Invalidate inbound number cache for each number
         for number in inbound_numbers:
@@ -508,26 +575,27 @@ class VoiceAgentService:
         cache_key = get_voice_agent_cache_key(agent_id)
 
         # Try cache first
-        cached_agent_str = self.cache_manager.get_str(cache_key)
-        if cached_agent_str:
+        entry = self.cache_manager.get_str(cache_key)
+        if entry:
             logger.info(f'Cache hit for voice agent: {agent_id}')
-            return json.loads(cached_agent_str)
+        else:
+            # Cache miss - fetch from DB
+            logger.info(f'Cache miss - fetching voice agent from DB: {agent_id}')
+            with system_scope('filling a cache that everyone reads'):
+                copies = await self.voice_agent_repository.find_copies(agent_id)
+            if not copies:
+                return None
+            entry = to_cache(copies, lambda agent: agent.to_dict())
+            self.cache_manager.add(cache_key, entry, expiry=self.voice_agent_cache_time)
 
-        # Cache miss - fetch from DB
-        logger.info(f'Cache miss - fetching voice agent from DB: {agent_id}')
-        agent = await self.voice_agent_repository.find_one(
-            id=agent_id, is_deleted=False
-        )
+        agent_dict = from_cache(entry)
+        return self._if_usable(agent_dict) if agent_dict else None
 
-        if agent:
-            # Convert to dict and cache
-            agent_dict = agent.to_dict()
-            self.cache_manager.add(
-                cache_key, json.dumps(agent_dict), expiry=self.voice_agent_cache_time
-            )
-            return agent_dict
-
-        return None
+    @staticmethod
+    def _if_usable(agent_dict: dict) -> Optional[dict]:
+        namespace = agent_dict.get('namespace_id')
+        usable = is_usable(namespace, 'voice_agents', agent_dict.get('id'))
+        return agent_dict if usable else None
 
     async def list_agents(self) -> List[dict]:
         """
@@ -539,7 +607,10 @@ class VoiceAgentService:
         list_cache_key = get_voice_agents_list_cache_key()
 
         # Try cache first
-        cached_list_str = self.cache_manager.get_str(list_cache_key)
+        use_cache = sees_everything()
+        cached_list_str = (
+            self.cache_manager.get_str(list_cache_key) if use_cache else None
+        )
         if cached_list_str:
             logger.info('Cache hit for voice agents list')
             return json.loads(cached_list_str)
@@ -551,10 +622,16 @@ class VoiceAgentService:
         )
 
         # Compact list payloads and cache
-        agents_dicts = [agent.to_list_dict() for agent in agents]
-        self.cache_manager.add(
-            list_cache_key, json.dumps(agents_dicts), expiry=self.voice_agent_cache_time
-        )
+        agents_dicts = [
+            {**agent.to_list_dict(), 'is_original': agent.is_original}
+            for agent in agents
+        ]
+        if use_cache:
+            self.cache_manager.add(
+                list_cache_key,
+                json.dumps(agents_dicts),
+                expiry=self.voice_agent_cache_time,
+            )
 
         return agents_dicts
 
@@ -576,10 +653,11 @@ class VoiceAgentService:
         logger.info(f'Updating voice agent: {agent_id}')
 
         existing_agent = await self.voice_agent_repository.find_one(
-            id=agent_id, is_deleted=False
+            id=agent_id, is_deleted=False, changing=True
         )
         if not existing_agent:
             return None
+        namespace_id = existing_agent.namespace_id
 
         existing_dict = existing_agent.to_dict()
 
@@ -622,6 +700,7 @@ class VoiceAgentService:
                 tts_config_id,
                 stt_config_id,
                 agent_id=agent_id,
+                namespace_id=namespace_id,
             )
             if not is_valid:
                 logger.error(f'Language/phone validation failed: {error_message}')
@@ -712,11 +791,15 @@ class VoiceAgentService:
             )
 
             is_valid, error_message = await self._validate_foreign_keys(
-                llm_config_id, tts_config_id, stt_config_id, telephony_config_id
+                llm_config_id,
+                tts_config_id,
+                stt_config_id,
+                telephony_config_id,
+                namespace_id,
             )
             if not is_valid:
                 logger.error(f'FK validation failed: {error_message}')
-                raise ValueError(error_message)
+                raise ResourceNotFound(error_message)
 
         # Welcome audio regeneration disabled - pipecat handles welcome message now.
         # if audio_regeneration_needed:
@@ -758,18 +841,18 @@ class VoiceAgentService:
         #         raise e
 
         updated_agent = await self.voice_agent_repository.find_one_and_update(
-            {'id': agent_id}, refresh=True, **update_data
+            {'id': agent_id, 'namespace_id': namespace_id},
+            refresh=True,
+            **update_data,
         )
 
         # Invalidate caches
-        cache_key = get_voice_agent_cache_key(agent_id)
-        self.cache_manager.remove(cache_key)
-
-        list_cache_key = get_voice_agents_list_cache_key()
-        self.cache_manager.remove(list_cache_key)
+        await self.clear_cache(agent_id)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate('voice_agent', agent_id, 'update')
+        await self.cache_invalidator.invalidate(
+            'voice_agent', agent_id, 'update', namespace_id=namespace_id
+        )
 
         # Invalidate inbound number cache if numbers changed
         if old_inbound_numbers != new_inbound_numbers:
@@ -795,9 +878,20 @@ class VoiceAgentService:
             str: Presigned HTTPS URL (2-hour expiration) or empty string if no welcome message
 
         Raises:
+            ResourceNotFound: If the agent does not exist or cannot be read
             Exception: If presigned URL generation fails
         """
-        url_cache_key = get_welcome_message_url_cache_key(agent_id)
+        # Each copy of an agent has a file of its own, so ask which one is meant.
+        agent = await self.get_agent(agent_id)
+        if not agent and enforcing():
+            raise ResourceNotFound(f'Voice agent not found with id: {agent_id}')
+        # With none, as before: the original's file.
+        row = SimpleNamespace(
+            namespace_id=agent['namespace_id'] if agent else DEFAULT_NAMESPACE,
+            is_original=agent['is_original'] if agent else True,
+        )
+
+        url_cache_key = get_welcome_message_url_cache_key(agent_id, row.namespace_id)
 
         # Try cache first
         cached_url = self.cache_manager.get_str(url_cache_key)
@@ -807,7 +901,7 @@ class VoiceAgentService:
 
         try:
             # Generate storage key from agent ID
-            storage_key = generate_welcome_message_key(agent_id)
+            storage_key = file_path(row, generate_welcome_message_key(agent_id))
 
             # Generate presigned URL with 2-hour expiration
             presigned_url = await run_in_pool(
@@ -846,32 +940,36 @@ class VoiceAgentService:
         logger.info(f'Deleting voice agent: {agent_id}')
 
         existing_agent = await self.voice_agent_repository.find_one(
-            id=agent_id, is_deleted=False
+            id=agent_id, is_deleted=False, changing=True
         )
         if not existing_agent:
             return False
+        namespace_id = existing_agent.namespace_id
 
         await self.voice_agent_repository.find_one_and_update(
-            {'id': agent_id}, is_deleted=True
+            {'id': agent_id, 'namespace_id': namespace_id}, is_deleted=True
         )
 
         # Invalidate caches
-        cache_key = get_voice_agent_cache_key(agent_id)
-        self.cache_manager.remove(cache_key)
-
-        list_cache_key = get_voice_agents_list_cache_key()
-        self.cache_manager.remove(list_cache_key)
+        await self.clear_cache(agent_id)
 
         # Invalidate cache in call_processing
-        await self.cache_invalidator.invalidate('voice_agent', agent_id, 'delete')
+        await self.cache_invalidator.invalidate(
+            'voice_agent', agent_id, 'delete', namespace_id=namespace_id
+        )
 
         logger.info(f'Successfully deleted voice agent: {agent_id}')
         return True
 
+    async def clear_cache(self, agent_id: UUID) -> None:
+        """Forget the cached copy of an agent, and the list it is in"""
+        self.cache_manager.remove(get_voice_agent_cache_key(agent_id))
+        self.cache_manager.remove(get_voice_agents_list_cache_key())
+
     async def _invalidate_inbound_number_cache(self, phone_number: str):
         """Invalidate cache for inbound number lookup in call_processing"""
         # Invalidate local cache
-        cache_key = f'inbound_number:{phone_number}'
+        cache_key = get_inbound_number_cache_key(phone_number)
         self.cache_manager.remove(cache_key)
 
         # Also invalidate in call_processing
@@ -889,25 +987,37 @@ class VoiceAgentService:
         Returns:
             Voice agent dict or None if not found
         """
-        cache_key = f'inbound_number:{phone_number}'
+        cache_key = get_inbound_number_cache_key(phone_number)
 
         # Try cache first
-        cached_agent_id = self.cache_manager.get_str(cache_key)
-        if cached_agent_id:
+        cached_owner = self.cache_manager.get_str(cache_key)
+        if cached_owner:
             logger.info(f'Cache hit for inbound number: {phone_number}')
-            return await self.get_agent(UUID(cached_agent_id))
+            owner = json.loads(cached_owner)
+            namespace_id = owner['namespace_id']
+            if not is_usable(namespace_id, 'voice_agents', owner['agent_id']):
+                return None
+            with seen_from(namespace_id):
+                agent_dict = await self.get_agent(UUID(owner['agent_id']))
+            # Another copy of the agent does not have the number.
+            if agent_dict and agent_dict['namespace_id'] == namespace_id:
+                return agent_dict
 
         # Cache miss - query database
         logger.info(f'Cache miss - fetching agent by inbound number: {phone_number}')
-        all_agents = await self.voice_agent_repository.find(is_deleted=False)
+        with system_scope('filling a cache that everyone reads'):
+            agents = await self._agents_with_inbound_number(phone_number)
 
-        for agent in all_agents:
-            agent_dict = agent.to_dict()
-            if phone_number in agent_dict.get('inbound_numbers', []):
-                # Cache the mapping
-                self.cache_manager.add(
-                    cache_key, str(agent.id), expiry=self.voice_agent_cache_time
-                )
-                return agent_dict
+        if not agents:
+            return None
 
-        return None
+        agent = agents[0]
+        # Cache the mapping
+        owner = {
+            'namespace_id': agent.namespace_id,
+            'agent_id': str(agent.id),
+        }
+        self.cache_manager.add(
+            cache_key, json.dumps(owner), expiry=self.voice_agent_cache_time
+        )
+        return self._if_usable(agent.to_dict())

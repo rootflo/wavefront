@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from common_module.common_container import CommonContainer
 from common_module.response_formatter import ResponseFormatter
+from db_repo_module.namespace_names import with_namespace_names
 from voice_agents_module.models.tool_schemas import (
     CreateToolPayload,
     UpdateToolPayload,
@@ -92,7 +93,14 @@ async def list_tools(
     tools = await tool_service.list_tools(
         include_deleted=include_deleted, tool_type=tool_type
     )
-    tools_data = [tool.to_dict(exclude_sensitive=True) for tool in tools]
+    tools_data = await with_namespace_names(
+        {
+            **tool.to_dict(exclude_sensitive=True),
+            'namespace_id': tool.namespace_id,
+            'is_original': tool.is_original,
+        }
+        for tool in tools
+    )
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
