@@ -2,11 +2,13 @@ import floConsoleService from '@app/api';
 import {
   MessageProcessor,
   MessageProcessorListItem,
+  MessageProcessorListPage,
+  ListMessageProcessorsParams,
   CreateMessageProcessorRequest,
   UpdateMessageProcessorRequest,
 } from '@app/types/message-processor';
 import { useQueryInit } from '@app/lib/react-query';
-import { UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, UseQueryResult } from '@tanstack/react-query';
 import { useResourceMutation } from './use-resource-mutation';
 import { getMessageProcessorsKey, getMessageProcessorKey } from '../query-keys';
 
@@ -20,6 +22,20 @@ const getMessageProcessorsQueryFn = async (): Promise<MessageProcessorListItem[]
   return [];
 };
 
+const getMessageProcessorsPageQueryFn = async (
+  params: ListMessageProcessorsParams
+): Promise<MessageProcessorListPage> => {
+  const response = await floConsoleService.messageProcessorService.listMessageProcessors(params);
+  const data = response.data?.data;
+  const processors = Array.isArray(data?.processors) ? data.processors : [];
+  return {
+    processors,
+    total: data?.total ?? data?.count ?? processors.length,
+    offset: data?.offset ?? params.offset ?? 0,
+    limit: data?.limit ?? params.limit ?? processors.length,
+  };
+};
+
 const getMessageProcessorQueryFn = async (processorId: string): Promise<MessageProcessor | null> => {
   const response = await floConsoleService.messageProcessorService.getMessageProcessor(processorId);
   if (response.data?.data?.processor) {
@@ -29,9 +45,25 @@ const getMessageProcessorQueryFn = async (processorId: string): Promise<MessageP
 };
 
 export const useGetMessageProcessors = (
-  appId: string | undefined
+  appId: string | undefined,
+  enabled: boolean = true
 ): UseQueryResult<MessageProcessorListItem[], Error> => {
-  return useQueryInit(getMessageProcessorsKey(appId || ''), getMessageProcessorsQueryFn, !!appId);
+  return useQueryInit(getMessageProcessorsKey(appId || ''), getMessageProcessorsQueryFn, !!appId && enabled);
+};
+
+export const useGetMessageProcessorsPage = (
+  appId: string | undefined,
+  params: { search?: string; limit: number; offset: number }
+): UseQueryResult<MessageProcessorListPage, Error> => {
+  const { search, limit, offset } = params;
+  return useQuery<MessageProcessorListPage>({
+    queryKey: getMessageProcessorsKey(appId || '', { search, limit, offset }),
+    queryFn: () => getMessageProcessorsPageQueryFn({ search, limit, offset }),
+    enabled: !!appId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+  });
 };
 
 export const useGetMessageProcessor = (
