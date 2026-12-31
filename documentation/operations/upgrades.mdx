@@ -32,9 +32,22 @@ Keep these as a script, together with a few business test cases with known outco
 
 ## Things that have changed between releases
 
-Behaviour does change. Two examples from recent releases:
+Behaviour does change. Examples from recent releases:
 
 - Curly braces in agent instructions used to make workflow creation fail; they now work.
 - The default Celery queue became configurable (`CELERY_QUEUE_NAME`).
+
+### After 1.1.20: namespaces
+
+Every resource now belongs to a [namespace](/wavefront/namespaces). Enforcing that is off by default, but these apply to everyone:
+
+- **Everything that had no namespace goes to `default`.** Without enforcement it can be used as before.
+- **The header `X-Flo-Namespace` has an effect,** also without enforcement: a client that sends it creates things in that namespace, and can only change what is in it. See [Working in one namespace](/wavefront/namespaces#working-in-one-namespace).
+- **New namespaces need a valid name:** letters, digits, `-` and `_`, at most 63 characters, and not the same as another except for case. Existing names stay.
+- **API services and model providers** no longer receive floware's internal secret (`X-Passthrough`).
+- **Bucket and container names** of file datasources must be valid names, for existing ones too.
+- **Azure file datasources** need an `account_url` of the form `https://<account>.blob.core.windows.net`. Existing ones with a custom domain, a port, a `-secondary` address or another cloud (such as Azure Government or China) stop working. This is not about `STORAGE_ACCOUNT_URL`, the server's own storage.
+- **Finish the rollout promptly.** An old floware that restarts after the database migration does not start. [What not to do meanwhile](/operations/namespaces#turning-it-on).
+- **Back up the database.** The migration cannot be undone once something was copied to another namespace.
 
 When a release changes behaviour you rely on, add a case to your smoke test so the next upgrade checks it.

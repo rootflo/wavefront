@@ -56,7 +56,11 @@ const VoiceAgentOperationsDialog: React.FC<VoiceAgentOperationsDialogProps> = ({
   appId,
 }) => {
   const [tab, setTab] = useState<'browser' | 'phone'>('phone');
-  const { data: agentDetail, isLoading } = useGetVoiceAgent(appId, isOpen ? agentSummary.id : undefined);
+  const { data: agentDetail, isLoading } = useGetVoiceAgent(
+    appId,
+    isOpen ? agentSummary.id : undefined,
+    agentSummary.namespace
+  );
   const detailReady = !!agentDetail && !isLoading;
 
   const agent: VoiceAgent = useMemo(
@@ -64,6 +68,7 @@ const VoiceAgentOperationsDialog: React.FC<VoiceAgentOperationsDialogProps> = ({
       ...EMPTY_DETAIL_FIELDS,
       ...agentSummary,
       ...(agentDetail || {}),
+      namespace: agentSummary.namespace,
     }),
     [agentSummary, agentDetail]
   );

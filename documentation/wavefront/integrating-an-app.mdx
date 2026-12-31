@@ -112,6 +112,10 @@ export async function runWorkflow(workflowId: string, variables: Record<string, 
 }
 ```
 
+## Namespaces
+
+Send `X-Flo-Namespace: <name>` to work in one [namespace](/wavefront/namespaces). What you create then goes there, and you can only change what is in it. Where namespaces are enforced, you also only see what is in it. Then send it on every call: a request without it is for the namespace `default`. The few [exceptions](/wavefront/namespaces#working-in-one-namespace) are addresses that name the namespace themselves.
+
 ## Files in the browser
 
 Files in [file storage](/wavefront/file-storage) have no public URL. Download them with the user's token and show them from a `blob:` URL:

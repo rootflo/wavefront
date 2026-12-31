@@ -47,7 +47,7 @@ curl "$APP/floware/v1/datasource-audit-logs?datasource_id=<id>&table_name=orders
 | `from_date`, `to_date` | Time range |
 | `offset`, `limit` | Paging; `limit` up to 200 |
 
-Results are newest first, with `changes` included, plus a `total` count. `GET /floware/v1/datasource-audit-logs/<id>` returns one entry. Reading the trail needs an admin user, unless the deployment allows all users to read data.
+Results are newest first, with `changes` included, plus a `total` count. `GET /floware/v1/datasource-audit-logs/<id>` returns one entry. Reading the trail needs an admin user, unless the deployment allows all users to read data. Where [namespaces](/wavefront/namespaces) are enforced, you only get entries of namespaces you may use.
 
 ## Building a record's history
 
@@ -66,4 +66,4 @@ Combine them, sort by `created_at`, and present them as a timeline. Two tips:
 
 Audit entries contain the data that was written, so they can hold personal information. Restrict who can read the trail, mask sensitive fields when you display it, and include the trail in your data-retention policy.
 
-A related flag, `DATASOURCE_CHANGE_NOTIFICATION_FLAG`, turns recorded changes into a notification feed (`GET /floware/v1/notifications`).
+A related flag, `DATASOURCE_CHANGE_NOTIFICATION_FLAG`, turns recorded changes into a notification feed (`GET /floware/v1/notifications`). Where namespaces are enforced, everyone in a namespace reads its feed, so it says what changed where, but not the filter or the values.

@@ -19,6 +19,7 @@ import {
   useGetGuardrailPiiEntities,
   useGetGuardrailPolicy,
   useGetNamespaces,
+  useNamespace,
   useSaveGuardrailPolicy,
 } from '@app/hooks';
 import { useDashboardStore } from '@app/store';
@@ -65,7 +66,8 @@ const GuardrailsManagement: React.FC = () => {
   const { app: appId } = useParams<{ app: string }>();
   const { selectedApp } = useDashboardStore();
 
-  const [namespace, setNamespace] = useState<string>('default');
+  const { picked } = useNamespace();
+  const [namespace, setNamespace] = useState<string>(picked ?? 'default');
   const [isEnabled, setIsEnabled] = useState(false);
   const [mode, setMode] = useState<EnforcementMode>('MONITOR');
   const [adapters, setAdapters] = useState<GuardrailAdapterConfig[]>([]);
@@ -187,12 +189,14 @@ const GuardrailsManagement: React.FC = () => {
         subtitle={<>AI safety policy for {selectedApp?.app_name}</>}
         filters={
           <>
-            <FilterSelect
-              label="Namespace"
-              value={namespace}
-              onValueChange={setNamespace}
-              options={namespaceOptions.map((name) => ({ value: name, label: name }))}
-            />
+            {picked ? null : (
+              <FilterSelect
+                label="Namespace"
+                value={namespace}
+                onValueChange={setNamespace}
+                options={namespaceOptions.map((name) => ({ value: name, label: name }))}
+              />
+            )}
             {/*
               Next to Save, not near the edit that caused it: the test panel runs
               the draft, so a policy can be built, verified and left unsaved

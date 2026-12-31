@@ -1,5 +1,6 @@
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@wavefront/ui/form';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@wavefront/ui/select';
+import { onePerId } from '@app/lib/namespace';
 import { useGetLLMConfigs, useGetSttConfigs, useGetTelephonyConfigs, useGetTtsConfigs } from '@app/hooks';
 import FieldHelp from '@app/components/FieldHelp';
 import { VoiceIdsSection } from '../VoiceIdsSection';
@@ -13,6 +14,8 @@ import { ParamKeyGroups } from '@app/config/voice-providers';
 
 interface ConfigurationsSectionProps {
   appId: string;
+  /** Of the agent being edited or created. */
+  namespace?: string;
   /** The selected TTS and STT providers' settings, and how to change them. */
   parameters: Record<ParameterKind, ParameterState>;
   ttsParamGroups: ParamKeyGroups | null;
@@ -26,6 +29,7 @@ interface ConfigurationsSectionProps {
 /** The models, speech providers, voices and phone line the agent uses. */
 const ConfigurationsSection = ({
   appId,
+  namespace,
   parameters,
   ttsParamGroups,
   sttParamGroups,
@@ -35,10 +39,15 @@ const ConfigurationsSection = ({
   setCustomizeVoicesPerLanguage,
 }: ConfigurationsSectionProps) => {
   const form = useFormContext<VoiceAgentInput>();
-  const { data: llmConfigs = [] } = useGetLLMConfigs(appId);
-  const { data: ttsConfigs = [] } = useGetTtsConfigs(appId);
-  const { data: sttConfigs = [] } = useGetSttConfigs(appId);
-  const { data: telephonyConfigs = [] } = useGetTelephonyConfigs(appId);
+  const { data: allLLMConfigs = [] } = useGetLLMConfigs(appId);
+  const { data: allTtsConfigs = [] } = useGetTtsConfigs(appId);
+  const { data: allSttConfigs = [] } = useGetSttConfigs(appId);
+  const { data: allTelephonyConfigs = [] } = useGetTelephonyConfigs(appId);
+  // One choice per id: a copy in another namespace has the same one
+  const llmConfigs = onePerId(allLLMConfigs, namespace);
+  const ttsConfigs = onePerId(allTtsConfigs, namespace);
+  const sttConfigs = onePerId(allSttConfigs, namespace);
+  const telephonyConfigs = onePerId(allTelephonyConfigs, namespace);
   const watchedSupportedLanguages = form.watch('supported_languages');
   const selectedTtsProvider = parameters.tts.provider;
   const ttsParameters = parameters.tts.values;

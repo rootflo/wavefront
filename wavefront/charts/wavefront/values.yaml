@@ -59,6 +59,19 @@ serviceAuth:
     strictMtls: true
 
 # ---------------------------------------------------------------------------
+# Namespaces
+# ---------------------------------------------------------------------------
+namespaces:
+  # off, report (log what enforce would hide or refuse) or enforce. Keep the
+  # quotes: YAML reads a bare off as false.
+  enforcement: "off"
+  # mesh mode only: SPIFFE ids of other services that may use every namespace,
+  # e.g. spiffe://cluster.local/ns/tools/sa/hermes. This release's own service
+  # account is always one, unless it is `default`, which other workloads share.
+  # Any other mesh caller works in one namespace at a time.
+  extraPlatformServices: []
+
+# ---------------------------------------------------------------------------
 # Secrets
 # ---------------------------------------------------------------------------
 secrets:

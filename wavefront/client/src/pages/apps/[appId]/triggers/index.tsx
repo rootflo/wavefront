@@ -1,3 +1,4 @@
+import { onePerId } from '@app/lib/namespace';
 import ListHeader, { FilterSelect } from '@app/components/ListHeader';
 import { ResourceListSkeleton } from '@app/components/ResourceList';
 import ResourceCard from '@app/components/ResourceCard';
@@ -20,11 +21,11 @@ import {
 import { cn } from '@app/lib/utils';
 import { useDashboardStore } from '@app/store';
 import { Trigger } from '@app/types/trigger';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import CreateTriggerDialog from './CreateTriggerDialog';
 import PageBreadcrumb from '@app/components/PageBreadcrumb';
-import { useDeleteConfirm } from '@app/hooks';
+import { useDeleteConfirm, useNamespace } from '@app/hooks';
 import { matchesSearch } from '@app/utils/search';
 
 const formatDateTime = (value: string | null | undefined) => {
@@ -55,6 +56,7 @@ const TriggersPage: React.FC = () => {
   const deleteTriggerMutation = useDeleteTrigger(appId);
   const deletion = useDeleteConfirm<Trigger>((item) => deleteTriggerMutation.mutateAsync(item.id));
   const { selectedApp } = useDashboardStore();
+  const { showsAll } = useNamespace();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -73,16 +75,14 @@ const TriggersPage: React.FC = () => {
     return map;
   }, [emailConnections]);
 
-  const entityLabelById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const agent of agents) {
-      map.set(agent.id, agent.name);
-    }
-    for (const workflow of workflows) {
-      map.set(workflow.id, workflow.name);
-    }
-    return map;
-  }, [agents, workflows]);
+  // Of the copy in the trigger's namespace
+  const entityLabel = useCallback(
+    ({ entity_id, namespace }: Trigger) => {
+      const entities: { id: string; name: string; namespace?: string }[] = [...agents, ...workflows];
+      return onePerId(entities, namespace ?? undefined).find((entity) => entity.id === entity_id)?.name || entity_id;
+    },
+    [agents, workflows]
+  );
 
   const filteredTriggers = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -91,7 +91,7 @@ const TriggersPage: React.FC = () => {
       if (!term) return true;
       const mailbox =
         getMailboxEmail(trigger) || connectionLabelById.get(trigger.connection_id) || trigger.connection_id;
-      const entityName = entityLabelById.get(trigger.entity_id) || trigger.entity_id;
+      const entityName = entityLabel(trigger);
       return matchesSearch(
         term,
         trigger.name,
@@ -104,7 +104,7 @@ const TriggersPage: React.FC = () => {
         getSubjectRegex(trigger)
       );
     });
-  }, [triggers, searchTerm, statusFilter, connectionLabelById, entityLabelById]);
+  }, [triggers, searchTerm, statusFilter, connectionLabelById, entityLabel]);
 
   const handlePauseResume = (trigger: Trigger) => {
     setTriggerPaused.mutate({ triggerId: trigger.id, paused: trigger.status !== 'paused' });
@@ -157,7 +157,7 @@ const TriggersPage: React.FC = () => {
             {filteredTriggers.map((trigger) => {
               const mailbox =
                 getMailboxEmail(trigger) || connectionLabelById.get(trigger.connection_id) || trigger.connection_id;
-              const entityName = entityLabelById.get(trigger.entity_id) || trigger.entity_id;
+              const entityName = entityLabel(trigger);
               const subjectRegex = getSubjectRegex(trigger);
               const canPauseResume = trigger.status === 'active' || trigger.status === 'paused';
               const canRetry = trigger.status === 'error';
@@ -167,6 +167,7 @@ const TriggersPage: React.FC = () => {
                   icon={Zap}
                   title={trigger.name}
                   description={trigger.last_error || `Runs ${entityName} (${trigger.entity_type})`}
+                  namespace={trigger.namespace || undefined}
                   metadata={[
                     {
                       label: 'Status',
@@ -211,6 +212,7 @@ const TriggersPage: React.FC = () => {
                 <TableRow>
                   <TableHead>Status</TableHead>
                   <TableHead>Name</TableHead>
+                  {showsAll && <TableHead>Namespace</TableHead>}
                   <TableHead>Mailbox</TableHead>
                   <TableHead>Target</TableHead>
                   <TableHead>Filter</TableHead>
@@ -222,7 +224,7 @@ const TriggersPage: React.FC = () => {
                 {filteredTriggers.map((trigger) => {
                   const mailbox =
                     getMailboxEmail(trigger) || connectionLabelById.get(trigger.connection_id) || trigger.connection_id;
-                  const entityName = entityLabelById.get(trigger.entity_id) || trigger.entity_id;
+                  const entityName = entityLabel(trigger);
                   const subjectRegex = getSubjectRegex(trigger);
                   const canPauseResume = trigger.status === 'active' || trigger.status === 'paused';
                   const canRetry = trigger.status === 'error';
@@ -243,6 +245,7 @@ const TriggersPage: React.FC = () => {
                         </div>
                         <div className="frost-text-muted text-xs capitalize">{trigger.provider}</div>
                       </TableCell>
+                      {showsAll && <TableCell>{trigger.namespace}</TableCell>}
                       <TableCell className="max-w-[180px] truncate text-sm" title={mailbox}>
                         {mailbox}
                       </TableCell>

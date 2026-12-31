@@ -86,6 +86,7 @@ kubectl logs <api-pod> --since=10m | grep -A20 '<request-id>'
 | Sign-in refused after several attempts | The account is temporarily locked after repeated failures | Wait, or have an admin help |
 | The browser shows a CORS error | Your origin is not in `ALLOWED_ORIGINS` | Add it, or call through your backend or a dev proxy |
 | Images from file storage do not show in your page | No public URLs; or `blob:` blocked by your Content-Security-Policy | Download with the token and use a `blob:` URL; allow `blob:` for images and media |
+| `No namespace was named`, `You cannot use this namespace`, or *not found* for something that exists | The deployment enforces namespaces, or the request names another namespace than the one it is in | See [the messages and what to do](/wavefront/namespaces#messages) |
 | A chatbot answers *not found* | The chatbot is disabled (or deleted) | Enable it |
 | A chatbot "forgets" the context sent at the start | Each turn sends only the last 50 messages | Start a fresh session, or re-send a context summary |
 | Non-admins get *Data access not set for non-admin user* | They have no data permissions | Assign data permissions, or enable all-user data access for the deployment. See [Users and access](/wavefront/users-and-access) |

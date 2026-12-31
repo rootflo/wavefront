@@ -74,10 +74,13 @@ const SecretFormDialog: React.FC<SecretFormDialogProps> = ({ isOpen, onOpenChang
         notifyError('Value is required');
         return;
       }
-      updateSecret.mutate({ secretId: secret.id, data: { value } }, { onSuccess: close });
+      updateSecret.mutate({ secretId: secret.id, data: { value }, namespace: secret.namespace }, { onSuccess: close });
       return;
     }
-    updateSecret.mutate({ secretId: secret.id, data: { description: description.trim() } }, { onSuccess: close });
+    updateSecret.mutate(
+      { secretId: secret.id, data: { description: description.trim() }, namespace: secret.namespace },
+      { onSuccess: close }
+    );
   };
 
   return (
