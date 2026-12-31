@@ -345,6 +345,24 @@ async def test_only_documents_that_are_indexed(world, database):
     assert missing['count'] == 2
 
 
+async def test_documents_of_a_copy_that_are_still_being_indexed(world, database):
+    """They keep only that one where it is, not the original with the same id."""
+    base = [('knowledge_base', 'kb')]
+    await copy(world, base)
+    await execute(
+        database,
+        "UPDATE knowledge_base_documents SET index_status = 'QUEUED' "
+        'WHERE namespace = :ns',
+        ns=namespace_id(C),
+    )
+
+    answer = await move(world, base, B, ns=C, status=409)
+    assert problems(answer['blockers']) == {'being_indexed'}
+
+    await move(world, base, B, ns=A)
+    assert len(await of(database, 'knowledge_bases', C)) == 1
+
+
 @pytest.mark.parametrize('enabled', [True, False])
 async def test_a_target_without_guardrails(world, database, enabled):
     await execute(
@@ -444,6 +462,62 @@ async def test_an_original_that_was_deleted_comes_back(world, database, kind):
     assert (back['is_deleted'], back['is_original']) == (False, True)
     if kind == 'voice_agent':
         assert world.files[BUCKET, stored_path('welcome', A)] == b'Welcome to apple'
+
+
+async def leave_only(database, kind):
+    """What uses it would have to move too, which is not what this is about."""
+    if kind not in ('voice_agent', 'chatbot'):
+        await execute(database, 'DELETE FROM email_connections')
+        await execute(database, 'DELETE FROM chat_sessions')
+        await execute(database, 'DELETE FROM chatbots')
+        await execute(database, 'DELETE FROM voice_agents')
+        await execute(database, 'DELETE FROM agents')
+        await execute(database, 'DELETE FROM workflows')
+
+
+@pytest.mark.parametrize('kind', DELETED)
+async def test_a_copy_that_moves_onto_the_original_that_was_deleted(
+    world, database, kind
+):
+    """It is the original from then on, or without a namespace nothing would be found."""
+    thing = [(kind, ONE_OF_EACH[kind])]
+    await copy(world, thing, with_uses=True)
+    await mark_deleted(database, kind, A)
+    await leave_only(database, kind)
+    id = name_of(ONE_OF_EACH[kind], A)
+    welcome = f'namespaces/{namespace_id(C)}/{stored_path("welcome", A)}'
+    if kind == 'voice_agent':
+        world.files[BUCKET, welcome] = b'Welcome from the copy'
+
+    await move(world, thing, A, ns=C)
+
+    rows = await of(database, TABLES[kind], A)
+    (moved,) = [row for row in rows if row['id'] == uuid.UUID(id)]
+    assert (moved['is_deleted'], moved['is_original']) == (False, True)
+    answer = await world.client.get(f'{DELETED[kind]}/{id}')
+    assert answer.status_code == 200, answer.text
+    if kind == 'voice_agent':
+        # Where that of an original is looked for.
+        played = world.files[BUCKET, stored_path('welcome', A)]
+        assert played == b'Welcome from the copy'
+
+
+async def test_a_copy_that_moves_onto_a_copy_that_was_deleted(world, database):
+    """The original is still where it was."""
+    thing = [('voice_agent', 'voice_agent')]
+    await copy(world, thing, with_uses=True)
+    await copy(world, thing, B, with_uses=True)
+    await mark_deleted(database, 'voice_agent', B)
+
+    # Zebra has all that it uses.
+    await move(world, thing, B, ns=C)
+
+    id = uuid.UUID(name_of('voice_agent', A))
+    everywhere = await found(database, 'voice_agents', 'id = :id', id=id)
+    assert {row['namespace']: row['is_original'] for row in everywhere} == {
+        namespace_id(A): True,
+        namespace_id(B): False,
+    }
 
 
 @pytest.mark.parametrize('kind', DELETED)

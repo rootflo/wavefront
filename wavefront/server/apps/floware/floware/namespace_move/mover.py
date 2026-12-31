@@ -34,7 +34,10 @@ from db_repo_module.models.chatbot import Chatbot
 from db_repo_module.models.datasource import Datasource
 from db_repo_module.models.dynamic_query_yaml import DynamicQueryYaml
 from db_repo_module.models.guardrail_policy import GuardrailPolicy
-from db_repo_module.models.knowledge_base_documents import KnowledgeBaseDocuments
+from db_repo_module.models.knowledge_base_documents import (
+    IndexStatus,
+    KnowledgeBaseDocuments,
+)
 from db_repo_module.models.namespace import Namespace
 from db_repo_module.models.workflow import Workflow
 from db_repo_module.models.workflow_version import WorkflowVersion
@@ -68,6 +71,9 @@ _CONTENTS = (
     (CHATBOT, ChatSession.chatbot_id, 'chats'),
     (KNOWLEDGE_BASE, KnowledgeBaseDocuments.knowledge_base_id, 'documents'),
 )
+
+# Documents without embeddings, or with only some of them.
+NOT_INDEXED_YET = (IndexStatus.QUEUED.value, IndexStatus.IN_PROGRESS.value)
 
 _VERSIONS = ((AGENT, Agent, AgentVersion), (WORKFLOW, Workflow, WorkflowVersion))
 
@@ -134,6 +140,39 @@ async def was_saved(db_client: Any, plan: Plan) -> bool:
             )
         return found is not None
     raise ValueError(entity.kind)
+
+
+def log_conflict(error: IntegrityError, plan: Plan) -> None:
+    """Without the message of the database: it can hold a whole row."""
+    details = getattr(error.orig, 'diag', None)
+    logger.warning(
+        f"The database refused to change what is in namespace '{plan.target}': "
+        f'constraint {getattr(details, "constraint_name", None)}, '
+        f'SQLSTATE {getattr(error.orig, "sqlstate", None)}'
+    )
+
+
+async def _being_indexed(
+    session: Any, bases: Dict[Tuple[str, str], Entity]
+) -> Counter[Entity]:
+    """How many documents of each still are. ``bases`` are by id, and the id of the
+    namespace their documents are in."""
+    document = KnowledgeBaseDocuments
+    rows = await session.execute(
+        select(document.knowledge_base_id, document.namespace_id, func.count())
+        .where(
+            document.knowledge_base_id.in_([uuid.UUID(id) for id, _ in bases]),
+            document.index_status.in_(NOT_INDEXED_YET),
+        )
+        .group_by(document.knowledge_base_id, document.namespace_id)
+    )
+    return Counter(
+        {
+            bases[str(id), namespace_id]: count
+            for id, namespace_id, count in rows
+            if (str(id), namespace_id) in bases
+        }
+    )
 
 
 async def _make_room(session: Any, row: Any, target_id: str) -> None:
@@ -264,6 +303,7 @@ class NamespaceMover:
         )
         await self._check_places(plan)
         await self._check_contents(plan)
+        await self._check_indexing(plan)
         await self._check_runs(plan)
         return plan
 
@@ -293,8 +333,9 @@ class NamespaceMover:
         except NamespaceNotFoundError as exc:
             plan.block('no_namespace', str(exc))
             return
-        except IntegrityError:
-            # Someone took a name in the target.
+        except IntegrityError as exc:
+            # Most likely someone took a name in the target.
+            log_conflict(exc, plan)
             changed = 'Something'
         plan.block(
             'changed_meanwhile', f'{changed} changed since the check. Try again.'
@@ -329,13 +370,14 @@ class NamespaceMover:
             )
             # By id, and then by the id of the namespace.
             found: Dict[str, Dict[str, Any]] = defaultdict(dict)
-            deleted_there = set()
+            # Those in the target, and whether each is the original.
+            deleted_there: Dict[str, bool] = {}
             for row, is_deleted in rows:
                 id = str(getattr(row, column.key))
                 if not is_deleted:
                     found[id][row.namespace_id] = row
                 elif row.namespace_id == target_id:
-                    deleted_there.add(id)
+                    deleted_there[id] = getattr(row, 'is_original', False)
                 if kind == TRIGGER and row.entity_id in started:
                     starts = plan.meant(
                         row.entity_type, str(row.entity_id), row.namespace_id
@@ -359,13 +401,21 @@ class NamespaceMover:
                     continue  # it no longer matters what it uses
                 for namespace_id, entity in known.items():
                     if entity in moving:
+                        row = found[id][namespace_id]
                         if id in deleted_there:
-                            await _make_room(
-                                session, found[id][namespace_id], target_id
-                            )
-                        found[id][namespace_id].namespace_id = target_id
+                            await _make_room(session, row, target_id)
+                            if deleted_there[id]:
+                                # Or no original would be left. Only now: there
+                                # can't be two.
+                                row.is_original = True
+                                plan.now_original.add(entity)
+                        row.namespace_id = target_id
         # Refused here if a name is taken, before any file is written.
         await session.flush()
+        # Those that were added since the check. No more can be from here on.
+        bases = {(e.id, target_id): e for e in plan.moving if e.kind == KNOWLEDGE_BASE}
+        for base in await _being_indexed(session, bases) if bases else ():
+            return label(base)
         return None
 
     async def _move_files_of_copies(self, session: Any, plan: Plan) -> None:
@@ -375,10 +425,10 @@ class NamespaceMover:
         for entity in plan.moving:
             if entity.is_original:
                 continue
-            old, new = (
-                f'namespaces/{namespace_id}/'
-                for namespace_id in (plan.id_of(entity.namespace), target_id)
-            )
+            old = f'namespaces/{plan.id_of(entity.namespace)}/'
+            # As ``file_path`` has it.
+            is_original = entity in plan.now_original
+            new = '' if is_original else f'namespaces/{target_id}/'
             if entity.kind in FILES:
                 path = FILES[entity.kind].format(entity.id)
                 paths.append((old + path, new + path))
@@ -530,3 +580,24 @@ class NamespaceMover:
                         source=describe(entity),
                         count=count,
                     )
+
+    async def _check_indexing(self, plan: Plan) -> None:
+        """What is on its way to be indexed names the namespace it was in. It would be
+        turned away after the move, and the document marked as failed."""
+        bases = {
+            (entity.id, plan.id_of(entity.namespace)): entity
+            for entity in plan.moving
+            if entity.kind == KNOWLEDGE_BASE
+        }
+        if not bases:
+            return
+        async with self._db_client.session() as session:
+            waiting = await _being_indexed(session, bases)
+        for base, count in waiting.items():
+            plan.block(
+                'being_indexed',
+                f'{label(base)} has documents that are still being indexed: {count}. '
+                'Wait for them. Delete those that never finish, and upload them again.',
+                source=describe(base),
+                count=count,
+            )
