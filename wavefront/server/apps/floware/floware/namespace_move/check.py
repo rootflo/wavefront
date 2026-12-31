@@ -117,7 +117,10 @@ class Plan:
     using_secrets: Set[Entity] = field(default_factory=set)
     # Workflows that name an agent or workflow that was asked for.
     naming: Set[Entity] = field(default_factory=set)
-    # The files to write, and the versions of whose they are.
+    # What rows said that touches what moves, when it was checked.
+    row_uses: Set[Tuple] = field(default_factory=set)
+    # The files to write or to hold to what was read, and the versions of whose they
+    # are.
     writes: List[Write] = field(default_factory=list)
     versions: Dict[Entity, Set[int]] = field(default_factory=dict)
     # As in the Snapshot.
@@ -175,6 +178,12 @@ def label(entity: Entity) -> str:
     return f"{entity.kind.replace('_', ' ')} '{entity.name}'"
 
 
+def block_unread(plan: Plan, snapshot: Snapshot) -> None:
+    """Block for every table that could not be read."""
+    for unread in snapshot.failed_queries:
+        plan.block('not_checked', f'Could not read {unread.source}: {unread.reason}.')
+
+
 def check_move(
     snapshot: Snapshot, items: Iterable[Tuple[str, ...]], target: str
 ) -> Plan:
@@ -184,8 +193,7 @@ def check_move(
     plan = Plan(target, snapshot.namespace_ids, snapshot.copies)
     if target not in snapshot.namespaces:
         plan.block('no_namespace', f"Namespace '{target}' does not exist.")
-    for unread in snapshot.failed_queries:
-        plan.block('not_checked', f'Could not read {unread.source}: {unread.reason}.')
+    block_unread(plan, snapshot)
 
     for item in dict.fromkeys(items):
         _add(plan, snapshot, *item)

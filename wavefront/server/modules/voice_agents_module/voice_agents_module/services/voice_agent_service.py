@@ -24,6 +24,7 @@ from db_repo_module.models.llm_inference_config import LlmInferenceConfig
 from db_repo_module.namespace_owners import find_owners
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from flo_cloud.cloud_storage import CloudStorageManager
+from sqlalchemy import select
 from voice_agents_module.services.telephony_config_service import (
     TelephonyConfigService,
 )
@@ -208,6 +209,20 @@ class VoiceAgentService:
 
         return True, None
 
+    async def _agents_with_inbound_number(self, phone_number: str) -> list[VoiceAgent]:
+        """The agents that have the number, the oldest first."""
+        query = (
+            select(VoiceAgent)
+            .where(
+                VoiceAgent.is_deleted.is_(False),
+                VoiceAgent.inbound_numbers.contains([phone_number]),
+            )
+            # A number assigned twice in the past still reaches the same agent.
+            .order_by(VoiceAgent.created_at, VoiceAgent.id, VoiceAgent.namespace_id)
+        )
+        async with self.voice_agent_repository.session() as session:
+            return (await session.scalars(query)).all()
+
     async def _validate_language_and_phone_config(
         self,
         inbound_numbers: List[str],
@@ -246,11 +261,10 @@ class VoiceAgentService:
 
         # Validate inbound number uniqueness
         for number in inbound_numbers:
-            # Query all agents and check if number is already assigned
             # A number reaches one agent in the whole deployment.
             with system_scope('is the inbound number taken'):
-                all_agents = await self.voice_agent_repository.find(is_deleted=False)
-            for agent in all_agents:
+                agents = await self._agents_with_inbound_number(number)
+            for agent in agents:
                 # Skip self when updating, not a copy of it elsewhere
                 if (
                     agent_id
@@ -259,14 +273,12 @@ class VoiceAgentService:
                 ):
                     continue
 
-                agent_dict = agent.to_dict()
-                if number in agent_dict.get('inbound_numbers', []):
-                    if not is_usable(agent.namespace_id, 'voice_agents', agent.id):
-                        return False, f'Inbound number {number} is already assigned'
-                    return (
-                        False,
-                        f"Inbound number {number} is already assigned to agent '{agent.name}' (ID: {agent.id})",
-                    )
+                if not is_usable(agent.namespace_id, 'voice_agents', agent.id):
+                    return False, f'Inbound number {number} is already assigned'
+                return (
+                    False,
+                    f"Inbound number {number} is already assigned to agent '{agent.name}' (ID: {agent.id})",
+                )
 
         # Validate default language in supported languages
         is_valid, error = validate_default_language(
@@ -994,19 +1006,18 @@ class VoiceAgentService:
         # Cache miss - query database
         logger.info(f'Cache miss - fetching agent by inbound number: {phone_number}')
         with system_scope('filling a cache that everyone reads'):
-            all_agents = await self.voice_agent_repository.find(is_deleted=False)
+            agents = await self._agents_with_inbound_number(phone_number)
 
-        for agent in all_agents:
-            agent_dict = agent.to_dict()
-            if phone_number in agent_dict.get('inbound_numbers', []):
-                # Cache the mapping
-                owner = {
-                    'namespace_id': agent.namespace_id,
-                    'agent_id': str(agent.id),
-                }
-                self.cache_manager.add(
-                    cache_key, json.dumps(owner), expiry=self.voice_agent_cache_time
-                )
-                return self._if_usable(agent_dict)
+        if not agents:
+            return None
 
-        return None
+        agent = agents[0]
+        # Cache the mapping
+        owner = {
+            'namespace_id': agent.namespace_id,
+            'agent_id': str(agent.id),
+        }
+        self.cache_manager.add(
+            cache_key, json.dumps(owner), expiry=self.voice_agent_cache_time
+        )
+        return self._if_usable(agent.to_dict())

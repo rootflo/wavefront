@@ -9,6 +9,7 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
+from agents_module.utils.entity_model import Unread
 from common_module.call_processing_cache import CallProcessingCacheInvalidator
 from db_repo_module.database.base import Base
 from db_repo_module.models.chatbot import Chatbot
@@ -625,6 +626,136 @@ async def test_it_is_deleted_after_the_check(world, database, mover):
     await mover.apply(plan)
 
     assert problems(plan.blockers) == {'changed_meanwhile'}
+
+
+async def refused(world, database, mover, plan, problem, message):
+    """Applying ``plan`` is refused for this, and changes nothing."""
+    before = await tables(database), dict(world.files)
+
+    await mover.apply(plan)
+
+    (blocker,) = plan.blockers
+    assert blocker['problem'] == problem
+    assert blocker['message'].startswith(message)
+    assert (await tables(database), world.files) == before
+
+
+NEW_USES = {
+    'a model of another namespace': (
+        'UPDATE chatbots SET llm_config_id = :zebra_llm WHERE id = :chatbot',
+        f"Chatbot '{A} chatbot' changed",
+    ),
+    'a new user of what moves': (
+        'INSERT INTO chatbots (id, namespace, name, system_prompt, llm_config_id, '
+        'enabled, is_original, is_deleted, created_at, updated_at) VALUES '
+        "(gen_random_uuid(), :apple, 'late chatbot', '', :apple_llm, TRUE, TRUE, "
+        'FALSE, now(), now())',
+        "Chatbot 'late chatbot' changed",
+    ),
+    'a new id in a text': (
+        'UPDATE voice_agents SET system_prompt = '
+        "'Use ' || CAST(:zebra_kb AS text) WHERE id = :voice_agent",
+        f"Voice agent '{A} voice' changed",
+    ),
+}
+
+
+@pytest.mark.parametrize('change', NEW_USES)
+async def test_a_new_use_after_the_check(world, database, mover, change):
+    statement, message = NEW_USES[change]
+    plan = await mover.check(named(ALL), C)
+    assert plan.blockers == []
+    values = {
+        'apple': namespace_id(A),
+        'apple_llm': uuid.UUID(name_of('llm', A)),
+        'zebra_llm': uuid.UUID(name_of('llm', B)),
+        'zebra_kb': name_of('kb', B),
+        'chatbot': uuid.UUID(name_of('chatbot', A)),
+        'voice_agent': uuid.UUID(name_of('voice_agent', A)),
+    }
+    await execute(
+        database,
+        statement,
+        **{k: v for k, v in values.items() if f':{k}' in statement},
+    )
+
+    await refused(world, database, mover, plan, 'changed_meanwhile', message)
+
+
+@pytest.mark.parametrize(
+    'kind, things',
+    [
+        ('function', [('function', 'function')]),
+        # With the secret it uses.
+        ('api_service', [('api_service', 'api_service'), ('secret', 'secret')]),
+    ],
+)
+async def test_a_file_that_stays_changes_after_the_check(
+    world, database, mover, kind, things
+):
+    # Without agents and workflows, whose files are written.
+    plan = await mover.check(named(things), C)
+    assert plan.blockers == []
+    world.files[BUCKET, stored_path(kind, A)] += b'# saved in between'
+
+    message = f"{kind.replace('_', ' ')} '".capitalize()
+    await refused(world, database, mover, plan, 'changed_meanwhile', message)
+
+
+HARMLESS = {
+    'another namespace uses something else of its own': (
+        'UPDATE chatbots SET system_prompt = '
+        "'Use ' || CAST(:zebra_llm AS text) WHERE id = :zebra_chatbot"
+    ),
+    'the old namespace is renamed': (
+        "UPDATE namespaces SET name = 'grape' WHERE id = :apple"
+    ),
+    'a tool is detached': (
+        'DELETE FROM voice_agent_tool_associations WHERE id = :link'
+    ),
+}
+
+
+@pytest.mark.parametrize('change', HARMLESS)
+async def test_what_does_not_stop_a_move(world, database, mover, change):
+    statement = HARMLESS[change]
+    plan = await mover.check(named(ALL), C)
+    assert plan.blockers == []
+    values = {
+        'apple': namespace_id(A),
+        'zebra_llm': name_of('llm', B),
+        'zebra_chatbot': uuid.UUID(name_of('chatbot', B)),
+        'link': uuid.UUID(name_of('tool_association', A)),
+    }
+    await execute(
+        database,
+        statement,
+        **{k: v for k, v in values.items() if f':{k}' in statement},
+    )
+
+    await mover.apply(plan)
+
+    assert plan.blockers == []
+    now = await owners(database)
+    assert {now[id] for _, id in named(ALL)} == {C}
+
+
+async def test_rows_that_cannot_be_read_again(world, database, mover, monkeypatch):
+    plan = await mover.check(named(ALL), C)
+    assert plan.blockers == []
+    from floware.namespace_move import mover as module
+
+    load = module.load_row_uses
+
+    async def one_fails(db_client):
+        snapshot = await load(db_client)
+        snapshot.failed_queries.append(Unread('chatbot text', 'ProgrammingError'))
+        return snapshot
+
+    monkeypatch.setattr(module, 'load_row_uses', one_fails)
+
+    message = 'Could not read chatbot text: ProgrammingError.'
+    await refused(world, database, mover, plan, 'not_checked', message)
 
 
 # --- What only a warning or a list shows --------------------------------------
