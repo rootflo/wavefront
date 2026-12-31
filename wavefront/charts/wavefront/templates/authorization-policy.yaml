@@ -1,0 +1,27 @@
+{{- if and (eq .Values.serviceAuth.mode "mesh") .Values.callProcessing.enabled }}
+# In mesh mode call processing accepts any caller that reaches it: the mesh is
+# meant to be the authentication. Its telephony and browser routes must be
+# public, so this limits every other route to the namespaces Wavefront trusts,
+# however the traffic arrives (Ingress, Istio gateway or another workload).
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "wavefront.fullname" . }}-call-processing
+  labels:
+    {{- include "wavefront.labels" (dict "root" . "component" "call-processing") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "wavefront.selectorLabels" (dict "root" . "component" "call-processing") | nindent 6 }}
+  action: ALLOW
+  rules:
+    # Wavefront services, over mTLS
+    - from:
+        - source:
+            namespaces:
+              {{- toYaml (prepend .Values.serviceAuth.mesh.extraAllowedNamespaces .Release.Namespace | uniq) | nindent 14 }}
+    # Telephony providers and browsers
+    - to:
+        - operation:
+            paths: ["/health", "/webhooks/*", "/api/webrtc/offer"]
+{{- end }}

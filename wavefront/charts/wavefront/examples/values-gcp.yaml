@@ -1,0 +1,63 @@
+# Google Cloud: Cloud SQL, Memorystore, Cloud Storage, Pub/Sub and Cloud KMS.
+# Replace every example value.
+postgresql:
+  enabled: false
+database:
+  host: 10.0.0.3
+  username: wavefront
+  sslMode: require
+
+redis:
+  enabled: false
+externalRedis:
+  host: 10.0.0.4
+  port: 6379
+  # Memorystore signs its TLS certificate with a private CA that the images do
+  # not trust, so this uses a plain connection inside the VPC.
+  tls: false
+
+localstack:
+  enabled: false
+
+cloud:
+  provider: gcp
+  projectId: my-project
+  # Location of the KMS key ring
+  region: us-central1
+  bucket: my-wavefront-bucket
+  ragQueue: wavefront-rag-ingestion
+  ragQueueSubscription: wavefront-rag-ingestion-sub
+  kms:
+    keyRing: wavefront
+    flowareSigningKey: floware-signing
+    flowareSigningKeyVersion: "1"
+    consoleSigningKey: floconsole-signing
+    consoleSigningKeyVersion: "1"
+    encryptionKey: wavefront-encryption
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: wavefront@my-project.iam.gserviceaccount.com
+
+secrets:
+  # Create this Secret first; the README lists its keys.
+  existingSecret: wavefront-secrets
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    web: wavefront.example.com
+    floconsole: wavefront.example.com
+    # Remove to keep the app API inside the cluster.
+    floware: wavefront.example.com
+  tls:
+    - secretName: wavefront-tls
+      hosts: [wavefront.example.com]
+
+floware:
+  replicas: 2
+celeryWorker:
+  replicas: 2
+podDisruptionBudget:
+  enabled: true

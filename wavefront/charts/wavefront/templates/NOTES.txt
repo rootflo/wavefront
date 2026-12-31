@@ -1,0 +1,23 @@
+{{- $name := include "wavefront.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+Wavefront {{ .Chart.AppVersion }} is installing. The first start takes a few minutes:
+
+  kubectl -n {{ $ns }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+Console: {{ include "wavefront.webUrl" . }}
+{{- if and (not .Values.ingress.enabled) (not .Values.publicUrls.web) }}
+
+Without an ingress, forward the console and its API first (keep both running):
+
+  kubectl -n {{ $ns }} port-forward svc/{{ $name }}-web 3000:{{ .Values.web.service.port }}
+  kubectl -n {{ $ns }} port-forward svc/{{ $name }}-floconsole 8002:{{ .Values.floconsole.service.port }}
+{{- end }}
+
+Sign in as {{ .Values.floconsole.admin.email }} with the password from:
+
+  kubectl -n {{ $ns }} get secret {{ include "wavefront.secretName" . }} -o jsonpath='{.data.console-admin-password}' | base64 -d; echo
+{{- if or .Values.localstack.enabled .Values.postgresql.enabled .Values.redis.enabled }}
+
+WARNING: for evaluation only. This release runs{{ if .Values.postgresql.enabled }} PostgreSQL{{ end }}{{ if .Values.redis.enabled }} Redis{{ end }}{{ if .Values.localstack.enabled }} LocalStack{{ end }} as single
+in-cluster instances without backups. See "Production" in the chart's README.
+{{- end }}

@@ -1,0 +1,15 @@
+{{- if and (eq .Values.serviceAuth.mode "mesh") .Values.serviceAuth.mesh.strictMtls }}
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ include "wavefront.fullname" . }}
+  labels:
+    {{- include "wavefront.labels" (dict "root" . "component" "mesh") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "wavefront.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  mtls:
+    mode: STRICT
+{{- end }}

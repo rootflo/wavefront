@@ -1,0 +1,34 @@
+{{- define "wavefront.callProcessing.env" -}}
+{{ include "wavefront.env.serviceAuth" . }}
+{{ include "wavefront.env.redis" . }}
+- name: FLOWARE_BASE_URL
+  value: {{ include "wavefront.flowareInternalUrl" . }}
+- name: CALL_PROCESSING_BASE_URL
+  value: {{ include "wavefront.callProcessingUrl" . }}
+- name: WEBRTC_SIGNALING_PUBLIC_URL
+  value: {{ include "wavefront.callProcessingUrl" . }}/api/webrtc
+- name: WEBRTC_ICE_SERVERS
+  value: {{ .Values.callProcessing.iceServers | quote }}
+- name: ALLOWED_ORIGINS
+  value: {{ include "wavefront.webUrl" . }}
+- name: CALL_PROCESSING_ENABLE_TRACING
+  value: {{ not (empty .Values.telemetry.otlpEndpoint) | quote }}
+{{- with .Values.telemetry.otlpEndpoint }}
+- name: CALL_PROCESSING_OTLP_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.callProcessing.enabled }}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "call-processing"
+  "values" .Values.callProcessing
+  "env" (include "wavefront.callProcessing.env" .)
+  "command" (include "wavefront.uvicorn" (dict "port" 8004 "workers" 1) | fromYamlArray)
+  "workingDir" "/app/apps/call_processing/call_processing"
+  "port" 8004
+  "probePath" "/health"
+  "shm" true
+) }}
+{{- end }}

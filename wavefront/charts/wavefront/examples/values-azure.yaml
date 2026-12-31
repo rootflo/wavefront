@@ -1,0 +1,58 @@
+# Azure: Database for PostgreSQL, Cache for Redis, Blob Storage, Queue Storage and
+# Key Vault. Replace every example value.
+postgresql:
+  enabled: false
+database:
+  host: my-wavefront.postgres.database.azure.com
+  username: wavefront
+  sslMode: require
+
+redis:
+  enabled: false
+externalRedis:
+  host: my-wavefront.redis.cache.windows.net
+  port: 6380
+  tls: true
+
+localstack:
+  enabled: false
+
+cloud:
+  provider: azure
+  bucket: wavefront
+  storageAccountUrl: https://mywavefront.blob.core.windows.net
+  ragQueue: wavefront-rag-ingestion
+  kms:
+    keyVaultUrl: https://my-wavefront.vault.azure.net
+    flowareSigningKey: floware-signing
+    consoleSigningKey: floconsole-signing
+    encryptionKey: wavefront-encryption
+
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+podLabels:
+  azure.workload.identity/use: "true"
+
+secrets:
+  # Create this Secret first; the README lists its keys.
+  existingSecret: wavefront-secrets
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    web: wavefront.example.com
+    floconsole: wavefront.example.com
+    # Remove to keep the app API inside the cluster.
+    floware: wavefront.example.com
+  tls:
+    - secretName: wavefront-tls
+      hosts: [wavefront.example.com]
+
+floware:
+  replicas: 2
+celeryWorker:
+  replicas: 2
+podDisruptionBudget:
+  enabled: true

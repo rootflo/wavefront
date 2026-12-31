@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "definitions": {
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "workload": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicas": { "type": "integer", "minimum": 0 },
+        "image": { "$ref": "#/definitions/image" },
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
+            "port": { "$ref": "#/definitions/port" }
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minReplicas": { "type": "integer", "minimum": 1 },
+            "maxReplicas": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "extraEnv": { "type": "array" },
+        "extraEnvFrom": { "type": "array" },
+        "extraVolumes": { "type": "array" },
+        "extraVolumeMounts": { "type": "array" }
+      }
+    }
+  },
+  "properties": {
+    "serviceAuth": {
+      "type": "object",
+      "properties": { "mode": { "enum": ["passthrough", "mesh"] } }
+    },
+    "cloud": {
+      "type": "object",
+      "properties": { "provider": { "enum": ["", "aws", "gcp", "azure"] } }
+    },
+    "database": {
+      "type": "object",
+      "properties": { "port": { "$ref": "#/definitions/port" } }
+    },
+    "externalRedis": {
+      "type": "object",
+      "properties": {
+        "port": { "$ref": "#/definitions/port" },
+        "auth": { "type": "boolean" },
+        "tls": { "type": "boolean" }
+      }
+    },
+    "extraEnv": { "type": "array" },
+    "extraEnvFrom": { "type": "array" },
+    "web": { "$ref": "#/definitions/workload" },
+    "floconsole": { "$ref": "#/definitions/workload" },
+    "floware": {
+      "allOf": [
+        { "$ref": "#/definitions/workload" },
+        { "properties": { "workers": { "type": "integer", "minimum": 1 } } }
+      ]
+    },
+    "celeryWorker": { "$ref": "#/definitions/workload" },
+    "ragIngestion": { "$ref": "#/definitions/workload" },
+    "inferenceApp": { "$ref": "#/definitions/workload" },
+    "callProcessing": { "$ref": "#/definitions/workload" }
+  }
+}

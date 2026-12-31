@@ -1,0 +1,9 @@
+{{- if .Values.web.enabled }}
+{{- $env := list
+  (dict "name" "PORT" "value" "3000")
+  (dict "name" "APP_ENV" "value" "production")
+  (dict "name" "BASE_URL" "value" (printf "%s/floconsole" (include "wavefront.floconsoleUrl" .)))
+  (dict "name" "FEATURE_API_SERVICES" "value" "true")
+}}
+{{ include "wavefront.workload" (dict "root" . "component" "web" "values" .Values.web "env" (toYaml $env) "port" 3000 "probePath" "/login") }}
+{{- end }}

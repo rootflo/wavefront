@@ -1,0 +1,30 @@
+{{- define "wavefront.inferenceApp.env" -}}
+{{- $v := .Values.inferenceApp }}
+{{ include "wavefront.env.serviceAuth" . }}
+{{ include "wavefront.env.redis" . }}
+{{ include "wavefront.env.cloud" . }}
+- name: INFERENCE_MOCK_MODELS
+  value: {{ $v.mockModels | quote }}
+- name: CLIP_VIT_BASE_PATCH32_MODEL_URI
+  value: {{ $v.models.clip | quote }}
+- name: DINOV3_VITL16_HF_MODEL_URI
+  value: {{ $v.models.dinov3 | quote }}
+- name: BGE_M3_MODEL_URI
+  value: {{ $v.models.bgeM3 | quote }}
+{{- end }}
+
+{{- if .Values.inferenceApp.enabled }}
+{{- if not (or .Values.inferenceApp.mockModels (and .Values.inferenceApp.models.clip .Values.inferenceApp.models.dinov3)) }}
+{{- fail "inferenceApp needs models.clip and models.dinov3, or mockModels=true for synthetic embeddings" }}
+{{- end }}
+{{ include "wavefront.workload" (dict
+  "root" .
+  "component" "inference-app"
+  "values" .Values.inferenceApp
+  "env" (include "wavefront.inferenceApp.env" .)
+  "command" (include "wavefront.uvicorn" (dict "port" 8003 "workers" 1) | fromYamlArray)
+  "workingDir" "/app/apps/inference_app/inference_app"
+  "port" 8003
+  "probePath" "/inference/v1/health"
+) }}
+{{- end }}
