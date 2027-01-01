@@ -31,7 +31,8 @@ LOCK_KEY = 0x77617665  # arbitrary, fixed
 PERMANENT_ERROR = re.compile(
     r'password authentication failed'
     r'|(?:database|role) ".*" does not exist'
-    r'|pg_hba\.conf'
+    r'|no pg_hba\.conf entry for'
+    r'|pg_hba\.conf rejects connection for'
 )
 
 app = sys.argv[1]
