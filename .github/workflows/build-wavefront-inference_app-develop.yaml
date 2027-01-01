@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
 
 env:
-  PROJECT_ID: aesy-330511
-  GCP_REGION: asia-south1
-  GAR_LOCATION: asia-south1-docker.pkg.dev/aesy-330511/root-hub
+  GCP_REGION: ${{ vars.GCP_REGION }}
+  GAR_LOCATION: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}
   IMAGE_NAME: wavefront-inference_app
 
   AWS_REGION: ap-south-1
@@ -16,6 +15,10 @@ env:
   ACR_REGISTRY_NAME: rootflo
   ACR_REGISTRY: rootflo.azurecr.io
   ACR_REPOSITORY: wavefront-inference_app
+
+permissions:
+  contents: read
+  id-token: write # lets the job sign in to GCP through Workload Identity Federation
 
 jobs:
   build-push-artifact:
@@ -55,7 +58,8 @@ jobs:
       - id: "Auth-to-GCP"
         uses: google-github-actions/auth@3a3c4c57d294ef65efaaee4ff17b22fa88dd3c69 # v1.3.0
         with:
-          credentials_json: "${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}"
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: "Set up Cloud SDK"
         uses: google-github-actions/setup-gcloud@e30db14379863a8c79331b04a9969f4c1e225e0b # v1.1.1

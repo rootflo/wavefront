@@ -5,7 +5,7 @@ Handles creation, execution, and management of functions stored in cloud storage
 
 from authz_module import Legacy, from_path, requires
 from dependency_injector.wiring import inject, Provide
-from fastapi import Depends, status, APIRouter
+from fastapi import Depends, Query, status, APIRouter
 from pydantic import BaseModel
 from typing import Dict, Any, Optional
 from fastapi.responses import JSONResponse
@@ -113,6 +113,14 @@ async def create_message_processor(
 )
 @inject
 async def list_message_processors(
+    search: Optional[str] = Query(
+        None,
+        description='Optional search term matching function name, ID, or description',
+    ),
+    limit: Optional[int] = Query(
+        None, ge=1, le=200, description='Maximum number of functions to return'
+    ),
+    offset: int = Query(0, ge=0, description='Number of functions to skip'),
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
@@ -120,18 +128,39 @@ async def list_message_processors(
         Provide[PluginsContainer.message_processor_service]
     ),
 ):
-    """List message processors."""
-    processors = await processor_service.list_message_processors()
+    """List message processors with optional search and pagination."""
+    search_value = search if isinstance(search, str) else None
+    limit_value = (
+        limit if isinstance(limit, int) and not isinstance(limit, bool) else None
+    )
+    offset_value = (
+        offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
+    )
+    needle = search_value.strip() if search_value else ''
+
+    if limit_value is None and offset_value == 0 and not needle:
+        processors = await processor_service.list_message_processors()
+        total = len(processors)
+    else:
+        processors, total = await processor_service.list_message_processors_page(
+            search=search_value,
+            limit=limit_value,
+            offset=offset_value,
+        )
 
     processors_list = [processor.to_dict() for processor in processors]
+    data: Dict[str, Any] = {
+        'processors': processors_list,
+        'count': len(processors_list),
+        'total': total,
+        'offset': offset_value,
+    }
+    if limit_value is not None:
+        data['limit'] = limit_value
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
-        content=response_formatter.buildSuccessResponse(
-            {
-                'processors': processors_list,
-            }
-        ),
+        content=response_formatter.buildSuccessResponse(data),
     )
 
 
