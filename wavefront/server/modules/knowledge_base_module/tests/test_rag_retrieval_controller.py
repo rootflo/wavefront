@@ -665,6 +665,33 @@ async def test_retrieve_maps_embedding_failures(
     assert 'Could not embed the query' in response.json()['meta']['error']
 
 
+@pytest.mark.asyncio
+async def test_retrieve_returns_400_for_a_malformed_filter(
+    test_client,
+    auth_token,
+    test_session,
+    test_user_id,
+    test_session_id,
+    setup_containers,
+):
+    from datasource.odata_parser import ODataFilterError
+
+    kb_id = await _seed_kb(test_session, test_user_id, test_session_id)
+    text, _ = _mock_retrieval(setup_containers[3])
+    text.retrieve_documents.side_effect = ODataFilterError(
+        "Unexpected token 'junk' at position 18 in filter expression"
+    )
+
+    response = test_client.post(
+        f'/floware/v1/knowledge-base/{kb_id}/retrieve',
+        headers={'Authorization': f'Bearer {auth_token}'},
+        json={'query': 'hello'},
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert 'Unexpected token' in response.json()['meta']['error']
+
+
 @pytest.mark.parametrize(
     ('method', 'path'),
     [
