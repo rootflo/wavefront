@@ -49,6 +49,7 @@ async def create_doc(test_session, kb_id):
     async with test_session() as session:
         session.add(
             KnowledgeBaseDocuments(
+                namespace_id='default',
                 id=doc_id,
                 knowledge_base_id=kb_id,
                 file_path=f'bucket/{doc_id}',

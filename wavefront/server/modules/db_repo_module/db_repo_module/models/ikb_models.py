@@ -8,9 +8,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from db_repo_module.database.base import Base
+from db_repo_module.ownership import NamespaceOwned
 
 
-class ImageKnowledgeBase(Base):
+class ImageKnowledgeBase(NamespaceOwned, Base):
     """Image Knowledge Base - holds metadata about each IKB"""
 
     __tablename__ = 'image_knowledge_bases'

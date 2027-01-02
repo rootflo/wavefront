@@ -7,12 +7,23 @@ never ask for a database never start one.
 
 from __future__ import annotations
 
+import os
+
+# Importing a program reads its .env, and a developer's must not change the result.
+os.environ['NAMESPACE_ENFORCEMENT'] = 'off'
+
+# ruff: noqa: E402
 from flo_lib.http import alias_httpx
 
 alias_httpx()
 
 # ruff: noqa: E402
+from authz_module.enforcement import looked_up_from
+from db_repo_module.copies import look_from
 from db_repo_module.embedding_column_mode import enable_pgvector_test_standins
+
+# Every program does this in start_enforcement.
+look_from(looked_up_from)
 
 # Before any ``db_repo_module.models`` import: Text stand-ins instead of pgvector.
 enable_pgvector_test_standins()
@@ -27,6 +38,7 @@ from flo_testing.auth import patch_feature_flag  # noqa: F401
 from flo_testing.auth import patch_is_admin  # noqa: F401
 from flo_testing.containers import CoreContainers
 from flo_testing.containers import core_containers  # noqa: F401
+from flo_testing.containers import made_up_namespaces  # noqa: F401
 from flo_testing.containers import user_config  # noqa: F401
 from flo_testing.db import StubDbClient
 from flo_testing.db import db_client  # noqa: F401

@@ -121,7 +121,9 @@ def make_retrieval(monkeypatch):
 async def test_retrieval_searches_with_the_bge_m3_dense_and_sparse_vectors(monkeypatch):
     retrieval, embeddings_repo = make_retrieval(monkeypatch)
 
-    docs = await retrieval.retrieve_documents('where is it?', uuid4())
+    docs = await retrieval.retrieve_documents(
+        'where is it?', uuid4(), namespace_id='ns-a'
+    )
 
     assert docs == [{'chunk_text': 'hit'}]
     _sql, params = embeddings_repo.execute_query.call_args.args
@@ -140,7 +142,12 @@ async def test_zero_threshold_and_weights_are_honoured(monkeypatch):
     retrieval, embeddings_repo = make_retrieval(monkeypatch)
 
     await retrieval.retrieve_documents(
-        'q', uuid4(), threshold=0, vector_weight=0, keyword_weight=1
+        'q',
+        uuid4(),
+        threshold=0,
+        vector_weight=0,
+        keyword_weight=1,
+        namespace_id='ns-a',
     )
 
     _sql, params = embeddings_repo.execute_query.call_args.args
@@ -153,7 +160,7 @@ async def test_zero_threshold_and_weights_are_honoured(monkeypatch):
 
 def hybrid_sql(**kwargs):
     return QueryGenerator().get_combined_search_query(
-        DENSE, SPARSE, {'kb_id': uuid4()}, filter='', **kwargs
+        DENSE, SPARSE, {'kb_id': uuid4(), 'namespace_id': 'ns-a'}, filter='', **kwargs
     )
 
 
@@ -215,7 +222,10 @@ def test_candidate_pool_covers_the_requested_page(limit, offset, expected):
 
 def test_empty_sparse_query_still_searches_dense():
     _, params = QueryGenerator().get_combined_search_query(
-        DENSE, {'indices': [], 'values': []}, {'kb_id': uuid4()}, filter=''
+        DENSE,
+        {'indices': [], 'values': []},
+        {'kb_id': uuid4(), 'namespace_id': 'ns-a'},
+        filter='',
     )
 
     assert params['query_sparse'] == '{}/250002'
@@ -230,7 +240,7 @@ async def test_text_search_raises_ef_search_and_enables_iterative_scan(
 ):
     retrieval, embeddings_repo = make_retrieval(monkeypatch)
 
-    await retrieval.retrieve_documents('q', uuid4(), limit=limit)
+    await retrieval.retrieve_documents('q', uuid4(), limit=limit, namespace_id='ns-a')
 
     # execute_query applies SET LOCAL hnsw.ef_search and
     # hnsw.iterative_scan = relaxed_order whenever ef_search is passed.

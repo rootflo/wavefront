@@ -46,8 +46,8 @@ async def migrate_entity(
     copied, skipped, missing = 0, 0, 0
 
     for row in rows:
-        old_key = old_key_fn(row.namespace, row.name)
-        new_key = new_key_fn(row.namespace, row.name, row.current_version)
+        old_key = old_key_fn(row.namespace_id, row.name)
+        new_key = new_key_fn(row.namespace_id, row.name, row.current_version)
 
         try:
             cloud_storage_manager.read_file(bucket_name, new_key)
@@ -60,7 +60,7 @@ async def migrate_entity(
             yaml_bytes = cloud_storage_manager.read_file(bucket_name, old_key)
         except CloudStorageFileNotFoundError:
             print(
-                f'  [missing] {entity_label} {row.namespace}/{row.name}: no file at {old_key}'
+                f'  [missing] {entity_label} {row.namespace_id}/{row.name}: no file at {old_key}'
             )
             missing += 1
             continue

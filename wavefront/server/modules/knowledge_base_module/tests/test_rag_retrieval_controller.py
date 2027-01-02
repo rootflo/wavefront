@@ -353,6 +353,7 @@ async def test_store_embeddings_success(
         session.add(new_kb)
         await session.commit()
         new_kb_document_2 = KnowledgeBaseDocuments(
+            namespace_id='default',
             id=doc_id,
             knowledge_base_id=kb_id,
             file_path='gcs_url/doc2.pdf',

@@ -13,6 +13,7 @@ def wire_containers() -> None:
     application_container.wire(packages=['floware.controllers'])
 
     application_container.db.wire(
+        modules=['db_repo_module.namespace_names'],
         packages=[
             'product_analysis_module.product_analysis_service',
         ],

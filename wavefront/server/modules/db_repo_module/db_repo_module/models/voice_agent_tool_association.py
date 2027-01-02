@@ -2,29 +2,30 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import ForeignKey, UniqueConstraint, func
+from sqlalchemy import UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 
 
-class VoiceAgentToolAssociation(Base):
+class VoiceAgentToolAssociation(KeyedChild, Base):
     __tablename__ = 'voice_agent_tool_associations'
 
     __table_args__ = (
-        UniqueConstraint('voice_agent_id', 'tool_id', name='uq_voice_agent_tool'),
+        UniqueConstraint(
+            'voice_agent_id', 'tool_id', 'namespace', name='uq_voice_agent_tool'
+        ),
+        belongs_to('voice_agents', 'voice_agent_id', ondelete='CASCADE'),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
     )
-    voice_agent_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('voice_agents.id'), nullable=False, index=True
-    )
-    tool_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey('voice_agent_tools.id'), nullable=False, index=True
-    )
+    voice_agent_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
+    # The one in this namespace, or else the original: not a foreign key.
+    tool_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     is_enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
     config_overrides: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     priority: Mapped[int] = mapped_column(default=0, nullable=False)
@@ -41,6 +42,8 @@ class VoiceAgentToolAssociation(Base):
         """Convert model to dictionary"""
         result = {}
         for column in self.__table__.columns:
+            if column.name == 'namespace':
+                continue  # that of the voice agent, which says it
             value = getattr(self, column.name)
 
             # Handle UUID serialization

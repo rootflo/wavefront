@@ -10,9 +10,18 @@ from typing import TYPE_CHECKING, Mapping
 
 from starlette.requests import HTTPConnection
 
+from authz_module.scope import ALL_NAMESPACES, current_scope
+
 if TYPE_CHECKING:
     from authz_module.principal import Principal
     from authz_module.provider import AuthzProvider
+
+
+def _namespace_worked_in() -> str | None:
+    scope = current_scope()
+    if scope is None:
+        return None
+    return ALL_NAMESPACES if scope.namespace is None else scope.active
 
 
 @dataclass(frozen=True)
@@ -24,6 +33,10 @@ class RequestContext:
     mfa: bool = False
     time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     extra: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    # The id of the namespace this is done in, or `*` for all of them, so that a
+    # provider can give someone another role in each. None if none was named, which
+    # with namespaces enforced only happens where there is no caller.
+    namespace: str | None = field(default_factory=_namespace_worked_in)
 
     @classmethod
     def from_connection(cls, conn: HTTPConnection) -> 'RequestContext':

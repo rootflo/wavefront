@@ -1,14 +1,15 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, String, Text, func
+from sqlalchemy import Boolean, CheckConstraint, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class OAuthApp(Base):
+class OAuthApp(Copyable, Base):
     """Platform OAuth client credentials (client id/secret).
 
     Shared credential store for features that need a registered OAuth
@@ -24,7 +25,7 @@ class OAuthApp(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True
     )
-    name: Mapped[str] = mapped_column(String(length=64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(length=64), nullable=False)
     description: Mapped[str] = mapped_column(String(length=255), nullable=True)
     provider: Mapped[str] = mapped_column(
         String(length=32),
@@ -47,6 +48,8 @@ class OAuthApp(Base):
 
     __table_args__ = (
         CheckConstraint("name !~ '\\s'", name='oauth_app_name_no_spaces'),
+        UniqueConstraint('namespace', 'name', name='uq_oauth_apps_namespace_name'),
+        one_original('oauth_apps'),
     )
 
     def to_dict(self, include_config: bool = False):
@@ -54,6 +57,8 @@ class OAuthApp(Base):
         only ever reported as present or absent."""
         payload = {
             'id': str(self.id),
+            'namespace_id': self.namespace_id,
+            'is_original': self.is_original,
             'name': self.name,
             'description': self.description,
             'provider': self.provider,

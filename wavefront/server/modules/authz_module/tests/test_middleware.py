@@ -20,6 +20,12 @@ from authz_module import (
     user_principal,
 )
 from authz_module.middleware import AuthzMiddleware
+from authz_module.scope import (
+    narrowed_to,
+    use_scope,
+    whole_deployment,
+    without_header,
+)
 from authz_module.testing import ScriptedAuthorizer
 
 ALICE = user_principal('alice', role_id='member')
@@ -124,9 +130,11 @@ def authorizer():
     )
 
 
-def make_client(authorizer, **kwargs):
+def make_client(authorizer, inner=None, **kwargs):
     app = FastAPI()
     app.include_router(router, prefix='/svc')
+    if inner:
+        app.middleware('http')(inner)
     app.add_middleware(
         AuthzMiddleware,
         provider=AuthzProvider(HeaderAuthenticator(), authorizer),
@@ -147,6 +155,54 @@ def test_public_route_is_not_authenticated(authorizer):
     assert client.get('/svc/health', headers=BAD).status_code == 200
     assert HeaderAuthenticator.calls == 0
     assert authorizer.calls == []
+
+
+def test_middlewares_further_in_see_what_the_route_declares(authorizer):
+    seen = []
+
+    async def note_actions(request, call_next):
+        seen.append(request.state.authz_actions)
+        return await call_next(request)
+
+    client = make_client(authorizer, inner=note_actions)
+    client.get('/svc/things/1', headers=OK)
+    client.get('/svc/health')
+    client.get('/svc/undeclared', headers=OK)
+
+    assert seen == [('test_mw:GetThing',), (), ()]
+
+
+@pytest.mark.parametrize(
+    'scope, told',
+    [
+        (narrowed_to('acme'), 'acme'),
+        (whole_deployment(), '*'),
+        (without_header(), None),
+        (None, None),
+    ],
+)
+def test_the_authorizer_is_told_the_namespace(scope, told):
+    """For the route, and for what a handler asks."""
+    seen = []
+
+    class Notes(ScriptedAuthorizer):
+        async def authorize(self, principal, action, resource, ctx):
+            seen.append((action, ctx.namespace))
+            return await super().authorize(principal, action, resource, ctx)
+
+    async def find_scope(request, principal):
+        assert principal is ALICE
+        assert request.state.authz_actions == ('test_mw:Scoped',)
+        return scope
+
+    async def work_in_it(request, call_next):
+        with use_scope(scope):
+            return await call_next(request)
+
+    client = make_client(Notes({'*'}), inner=work_in_it, find_scope=find_scope)
+    client.get('/svc/scoped', headers=OK)
+
+    assert seen == [('test_mw:Scoped', told), ('test_mw:GetThing', told)]
 
 
 def test_missing_credentials(authorizer):

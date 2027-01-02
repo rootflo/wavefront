@@ -7,10 +7,12 @@ from sqlalchemy import String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class TelephonyConfig(Base):
+class TelephonyConfig(Copyable, Base):
     __tablename__ = 'telephony_configs'
+    __table_args__ = (one_original('telephony_configs'),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
@@ -45,22 +47,22 @@ class TelephonyConfig(Base):
     def to_stored_dict(self):
         """Every column as stored, so secret credentials are ciphertext when encryption is on."""
         result = {}
-        for column in self.__table__.columns:
-            value = getattr(self, column.name)
+        for column in self.__mapper__.column_attrs:
+            value = getattr(self, column.key)
             if isinstance(value, uuid.UUID):
-                result[column.name] = str(value)
+                result[column.key] = str(value)
             elif isinstance(value, datetime):
-                result[column.name] = value.isoformat()
+                result[column.key] = value.isoformat()
             elif (
-                column.name in ['credentials', 'webhook_config', 'sip_config'] and value
+                column.key in ['credentials', 'webhook_config', 'sip_config'] and value
             ):
                 # Parse JSON fields
                 try:
-                    result[column.name] = json.loads(value)
+                    result[column.key] = json.loads(value)
                 except (json.JSONDecodeError, TypeError):
-                    result[column.name] = value
+                    result[column.key] = value
             else:
-                result[column.name] = value
+                result[column.key] = value
         return result
 
     @staticmethod

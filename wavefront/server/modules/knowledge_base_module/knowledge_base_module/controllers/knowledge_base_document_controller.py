@@ -1,4 +1,6 @@
-from authz_module import Legacy, from_path, requires
+from authz_module import AccessDenied, Legacy, from_path, requires
+from authz_module.enforcement import checking
+from authz_module.scope import system_scope
 import asyncio
 from datetime import datetime
 import os
@@ -17,6 +19,7 @@ from db_repo_module.models.knowledge_base_documents import (
     KnowledgeBaseDocuments,
 )
 from db_repo_module.models.knowledge_base_embeddings import KnowledgeBaseEmbeddings
+from db_repo_module.copies import file_path
 from db_repo_module.models.knowledge_bases import KnowledgeBase, KnowledgeBaseType
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from common_module.utils.image_formats import MAX_IMAGE_BYTES
@@ -180,13 +183,14 @@ async def upload_document(
         doc_id = uuid.uuid4()
         filename = file.filename.replace(' ', '_')
         filename = re.sub(r'_{2,}', '_', filename)
-        gcs_file_name = f'kb_{kb_id}/{doc_id}/{filename}'
+        gcs_file_name = file_path(existing_kb, f'kb_{kb_id}/{doc_id}/{filename}')
 
         # Create document record
         async with knowledge_base_documents_repository.session() as session:
             new_kb_document = KnowledgeBaseDocuments(
                 id=doc_id,
                 knowledge_base_id=kb_id,
+                namespace_id=existing_kb.namespace_id,
                 file_path=gcs_file_name,
                 file_name=file.filename,
                 file_type=file.content_type.split('/')[1],
@@ -223,6 +227,7 @@ async def upload_document(
             await _mark_index_failed(
                 knowledge_base_documents_repository,
                 doc_id,
+                existing_kb.namespace_id,
                 f'Failed to upload the file to storage: {err}',
             )
             raise
@@ -232,6 +237,7 @@ async def upload_document(
                 'bucket': bucket_name,
                 'name': gcs_file_name,
                 'kb_id': str(kb_id),
+                'namespace_id': existing_kb.namespace_id,
                 'doc_id': str(doc_id),
                 'file_type': file.content_type,
                 'parse_type': 'kb_insertion',
@@ -252,6 +258,7 @@ async def upload_document(
             await _mark_index_failed(
                 knowledge_base_documents_repository,
                 doc_id,
+                existing_kb.namespace_id,
                 f'Failed to queue the document for indexing: {err}',
             )
             return JSONResponse(
@@ -261,6 +268,8 @@ async def upload_document(
                 ),
             )
 
+    except AccessDenied:
+        raise
     except Exception as e:
         logger.error(f'Error while processing document: {str(e)}')
         raise HTTPException(
@@ -274,16 +283,18 @@ async def upload_document(
 async def _mark_index_failed(
     knowledge_base_documents_repository: SQLAlchemyRepository[KnowledgeBaseDocuments],
     doc_id: uuid.UUID,
+    namespace_id: str,
     error: str,
 ) -> None:
     """Record that a document never reached the RAG queue. Best effort: the
     request is already failing, so a second error here is only logged."""
     try:
-        await knowledge_base_documents_repository.find_one_and_update(
-            {'id': doc_id},
-            index_status=IndexStatus.FAILED.value,
-            index_error=error,
-        )
+        with system_scope('knowledge base index status'):
+            await knowledge_base_documents_repository.find_one_and_update(
+                {'id': doc_id, 'namespace_id': namespace_id},
+                index_status=IndexStatus.FAILED.value,
+                index_error=error,
+            )
     except Exception as err:
         logger.error(f'Could not mark document {doc_id} as FAILED: {err}')
 
@@ -323,22 +334,34 @@ async def get_documents(
     response_formatter: ResponseFormatter = Depends(
         Provide[CommonContainer.response_formatter]
     ),
+    knowledge_base_repository: SQLAlchemyRepository[KnowledgeBase] = Depends(
+        Provide[KnowledgeBaseContainer.knowledge_base_repository]
+    ),
     knowledge_base_documents_repository: SQLAlchemyRepository[
         KnowledgeBaseDocuments
     ] = Depends(Provide[KnowledgeBaseContainer.knowledge_base_documents_repository]),
 ) -> JSONResponse:
     """Get documents for a knowledge base with optional filtering and pagination."""
+    # The query below is raw SQL, so the namespace is checked here.
+    knowledge_base = await knowledge_base_repository.find_one(id=kb_id)
+    if checking() and not knowledge_base:
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=response_formatter.buildSuccessResponse(data={'resources': []}),
+        )
     try:
         query_generator = QueryGenerator()
         sql_query, query_params = query_generator.get_documents_list_query(
             kb_id=str(kb_id),
+            # None matches no document.
+            namespace_id=knowledge_base.namespace_id if knowledge_base else None,
             file_type=file_type,
             filter=query_filter,
             offset=offset,
             limit=limit,
         )
         rows = await knowledge_base_documents_repository.execute_query(
-            sql_query, query_params
+            sql_query, query_params, namespace_checked=True
         )
         data = [_document_row_to_dict(row) for row in rows]
         return JSONResponse(
@@ -389,7 +412,8 @@ async def get_index_status(
 
     Counted in the database, so it covers every document, not one page.
     """
-    if not await knowledge_base_repository.find_one(id=kb_id):
+    knowledge_base = await knowledge_base_repository.find_one(id=kb_id)
+    if not knowledge_base:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content=response_formatter.buildErrorResponse(
@@ -403,7 +427,10 @@ async def get_index_status(
     async with knowledge_base_documents_repository.session() as session:
         rows = await session.execute(
             select(documents.index_status, func.count())
-            .where(documents.knowledge_base_id == kb_id)
+            .where(
+                documents.knowledge_base_id == kb_id,
+                documents.namespace_id == knowledge_base.namespace_id,
+            )
             .group_by(documents.index_status)
         )
         for index_status, count in rows.all():
@@ -418,6 +445,7 @@ async def get_index_status(
                 )
                 .where(
                     documents.knowledge_base_id == kb_id,
+                    documents.namespace_id == knowledge_base.namespace_id,
                     documents.index_status == IndexStatus.FAILED.value,
                 )
                 .order_by(
@@ -476,11 +504,21 @@ async def delete_documents(
     knowledge_base_embeddings_repository: SQLAlchemyRepository[
         KnowledgeBaseEmbeddings
     ] = Depends(Provide[KnowledgeBaseContainer.knowledge_base_embeddings_repository]),
+    knowledge_base_repository: SQLAlchemyRepository[KnowledgeBase] = Depends(
+        Provide[KnowledgeBaseContainer.knowledge_base_repository]
+    ),
 ) -> JSONResponse:
     """Delete a document and its associated embeddings from a knowledge base."""
     # Validate document exists
-    existing_document = await knowledge_base_documents_repository.find_one(
-        id=document_id, knowledge_base_id=kb_id
+    knowledge_base = await knowledge_base_repository.find_one(id=kb_id, changing=True)
+    existing_document = (
+        await knowledge_base_documents_repository.find_one(
+            id=document_id,
+            knowledge_base_id=kb_id,
+            namespace_id=knowledge_base.namespace_id,
+        )
+        if knowledge_base
+        else None
     )
     if not existing_document:
         return JSONResponse(
@@ -492,7 +530,9 @@ async def delete_documents(
 
     # Delete document and embeddings
     await knowledge_base_documents_repository.delete_all(
-        id=document_id, knowledge_base_id=kb_id
+        id=document_id,
+        knowledge_base_id=kb_id,
+        namespace_id=knowledge_base.namespace_id,
     )
     await knowledge_base_embeddings_repository.delete_all(document_id=document_id)
 
@@ -534,11 +574,21 @@ async def get_document_with_id(
     cloude_storage_manager: CloudStorageManager = Depends(
         Provide[KnowledgeBaseContainer.cloud_storage_manager]
     ),
+    knowledge_base_repository: SQLAlchemyRepository[KnowledgeBase] = Depends(
+        Provide[KnowledgeBaseContainer.knowledge_base_repository]
+    ),
 ) -> JSONResponse:
     """Get a document for a knowledge base by id, optionally returning a signed URL."""
     # Validate document exists
-    existing_document = await knowledge_base_documents_repository.find_one(
-        id=document_id, knowledge_base_id=kb_id
+    knowledge_base = await knowledge_base_repository.find_one(id=kb_id)
+    existing_document = (
+        await knowledge_base_documents_repository.find_one(
+            id=document_id,
+            knowledge_base_id=kb_id,
+            namespace_id=knowledge_base.namespace_id,
+        )
+        if knowledge_base
+        else None
     )
     if not existing_document:
         return JSONResponse(

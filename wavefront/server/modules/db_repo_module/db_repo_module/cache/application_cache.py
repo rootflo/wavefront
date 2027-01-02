@@ -9,8 +9,8 @@ from common_module.log.logger import logger
 from db_repo_module.cache.cache_manager import CacheManager
 
 APP_CONFIG_CACHE_KEY = 'app_config'
-DATASOURCES_CACHE_KEY = 'datasources'
-KNOWLEDGE_BASES_CACHE_KEY = 'knowledge_bases'
+DATASOURCES_CACHE_KEY = 'datasources:v2'
+KNOWLEDGE_BASES_CACHE_KEY = 'knowledge_bases:v2'
 APPLICATION_CACHE_TTL_SECONDS = 60 * 60
 
 

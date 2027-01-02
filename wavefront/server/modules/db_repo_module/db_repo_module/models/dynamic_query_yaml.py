@@ -1,17 +1,18 @@
 from ..database.base import Base
+from ..ownership import KeyedChild, belongs_to
 from sqlalchemy import Column, String, DateTime, func
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy import ForeignKey
+from sqlalchemy.orm import mapped_column
 from sqlalchemy.orm import relationship
 
 
-class DynamicQueryYaml(Base):
+class DynamicQueryYaml(KeyedChild, Base):
     __tablename__ = 'dynamic_query_yaml'
+    __table_args__ = (belongs_to('datasource', 'datasource_id', ondelete='CASCADE'),)
     name = Column(String(255), primary_key=True)
     file_path = Column(String(255), nullable=False)
-    datasource_id = Column(
-        UUID, ForeignKey('datasource.id', ondelete='CASCADE'), primary_key=True
-    )
+    datasource_id = Column(UUID, primary_key=True)
+    namespace_id = mapped_column('namespace', String(255), primary_key=True)
     created_at = Column(DateTime, nullable=False, default=func.now())
     updated_at = Column(
         DateTime, nullable=False, default=func.now(), onupdate=func.now()

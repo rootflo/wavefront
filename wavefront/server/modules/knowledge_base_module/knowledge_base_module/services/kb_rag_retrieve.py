@@ -50,6 +50,8 @@ class KBRagResponse:
         document_date_end=None,
         created_at_start=None,
         created_at_end=None,
+        *,
+        namespace_id: str,
     ) -> list:
         """
         Retrieve documents for a specific knowledge base
@@ -57,6 +59,7 @@ class KBRagResponse:
         Args:
             query: Text query for search
             kb_id: Knowledge base ID to filter results
+            namespace_id: The namespace of that knowledge base
             threshold: Cosine similarity threshold (default: 0.2)
             top_k: Number of results to return (default: 10)
             vector_weight: Weight for vector similarity score (default: 0.7)
@@ -82,6 +85,7 @@ class KBRagResponse:
             'vector_weight': 0.7 if vector_weight is None else vector_weight,
             'keyword_weight': 0.3 if keyword_weight is None else keyword_weight,
             'kb_id': kb_id,
+            'namespace_id': namespace_id,
         }
 
         reranked_docs = await self.combined_search_with_reranking(
@@ -177,6 +181,8 @@ class KBRagResponse:
                     sql_query,
                     query_params,
                     ef_search=ef_search,
+                    # The caller loaded the knowledge base it is limited to.
+                    namespace_checked=True,
                 )
             )
             return retrieved_docs

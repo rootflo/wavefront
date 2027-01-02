@@ -1,4 +1,5 @@
 from authz_module import Legacy, from_path, requires
+from authz_module.enforcement import namespace_of_new_row
 from datetime import datetime
 import uuid
 
@@ -9,6 +10,10 @@ from db_repo_module.cache.application_cache import (
     invalidate_knowledge_bases_cache,
 )
 from db_repo_module.models.knowledge_bases import KB_VECTOR_SIZES, KnowledgeBase
+from db_repo_module.namespace_names import (
+    with_namespace_name,
+    with_namespace_names,
+)
 from db_repo_module.repositories.sql_alchemy_repository import SQLAlchemyRepository
 from dependency_injector.wiring import inject
 from dependency_injector.wiring import Provide
@@ -67,7 +72,7 @@ async def create_knowledge_base(
     """Create a new knowledge base."""
     # Check for existing knowledge base
     existing_knowledge_base = await knowledge_base_repository.find_one(
-        name=new_base.name
+        name=new_base.name, namespace_id=namespace_of_new_row()
     )
     if existing_knowledge_base:
         return JSONResponse(
@@ -138,7 +143,7 @@ async def get_knowledge_bases_id(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            data=fetch_knowledge_base_id.to_dict()
+            data=await with_namespace_name(fetch_knowledge_base_id.to_dict())
         ),
     )
 
@@ -175,10 +180,12 @@ async def get_knowledge_bases(
         resources = results.scalars().all()
         data = [res.to_dict() for res in resources]
 
-        return JSONResponse(
-            status_code=status.HTTP_200_OK,
-            content=response_formatter.buildSuccessResponse(data={'resources': data}),
-        )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=response_formatter.buildSuccessResponse(
+            data={'resources': await with_namespace_names(data)}
+        ),
+    )
 
 
 @knowledge_base_router.patch(
@@ -208,7 +215,7 @@ async def update_knowledge_bases(
     ),
 ) -> JSONResponse:
     """Partially update an existing knowledge base."""
-    existing_kb = await knowledge_base_repository.find_one(id=kb_id)
+    existing_kb = await knowledge_base_repository.find_one(id=kb_id, changing=True)
     if not existing_kb:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -221,7 +228,7 @@ async def update_knowledge_bases(
     if update_base.name is not None:
         if update_base.name != existing_kb.name:
             duplicate_kb = await knowledge_base_repository.find_one(
-                name=update_base.name
+                name=update_base.name, namespace_id=existing_kb.namespace_id
             )
             if duplicate_kb:
                 return JSONResponse(
@@ -252,7 +259,7 @@ async def update_knowledge_bases(
 
     update_kwargs['updated_at'] = datetime.now()
     updated_kb = await knowledge_base_repository.find_one_and_update(
-        {'id': kb_id},
+        {'id': kb_id, 'namespace_id': existing_kb.namespace_id},
         refresh=True,
         **update_kwargs,
     )
@@ -261,7 +268,9 @@ async def update_knowledge_bases(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
-            data=updated_kb.to_dict() if updated_kb else {'id': str(kb_id)}
+            data=await with_namespace_name(updated_kb.to_dict())
+            if updated_kb
+            else {'id': str(kb_id)}
         ),
     )
 
@@ -292,7 +301,7 @@ async def delete_knowledge_base(
     ),
 ) -> JSONResponse:
     """Delete a knowledge base."""
-    existing_kb = await knowledge_base_repository.find_one(id=kb_id)
+    existing_kb = await knowledge_base_repository.find_one(id=kb_id, changing=True)
     if not existing_kb:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -301,7 +310,9 @@ async def delete_knowledge_base(
             ),
         )
 
-    await knowledge_base_repository.delete_all(id=kb_id)
+    await knowledge_base_repository.delete_all(
+        id=kb_id, namespace_id=existing_kb.namespace_id
+    )
     invalidate_knowledge_bases_cache(cache_manager)
 
     return JSONResponse(

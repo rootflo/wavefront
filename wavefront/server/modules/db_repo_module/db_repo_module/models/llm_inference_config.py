@@ -6,10 +6,12 @@ from sqlalchemy import String, JSON, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database.base import Base
+from ..ownership import Copyable, one_original
 
 
-class LlmInferenceConfig(Base):
+class LlmInferenceConfig(Copyable, Base):
     __tablename__ = 'llm_inference_config'
+    __table_args__ = (one_original('llm_inference_config'),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, default=uuid.uuid4, index=True
@@ -38,9 +40,14 @@ class LlmInferenceConfig(Base):
         return self.public_dict(self.to_stored_dict())
 
     def to_stored_dict(self):
-        """Every column as stored, so api_key is ciphertext when encryption is on."""
+        """Every column but whose it is, as stored: api_key is ciphertext when
+        encryption is on."""
         result = {}
         for column in self.__table__.columns:
+            # Old servers and workers rebuild the model from this dict (cached, or
+            # sent to the worker) and fail on a column they do not know.
+            if column.name in ('namespace', 'is_original'):
+                continue
             value = getattr(self, column.name)
             if isinstance(value, uuid.UUID):
                 result[column.name] = str(value)
