@@ -5,7 +5,7 @@ with open('README.md', 'r') as fh:
 
 setuptools.setup(
     name='flo-ai',
-    version='1.1.23',
+    version='1.2.0',
     author='Rootflo',
     description='Create composable AI agents',
     long_description=long_description,
@@ -16,7 +16,7 @@ setuptools.setup(
         'License :: OSI Approved :: MIT License',
         'Operating System :: OS Independent',
     ],
-    python_requires='>=3.10',
+    python_requires='>=3.11',
     py_modules=['flo'],
     package_dir={'': 'flo'},
     install_requires=[],
