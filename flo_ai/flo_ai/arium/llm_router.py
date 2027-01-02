@@ -6,8 +6,20 @@ to make dynamic routing decisions based on conversation context and history.
 """
 
 import copy
+import types
 from abc import ABC, abstractmethod
-from typing import Dict, Optional, Callable, Any, Union, get_args, List, Awaitable, cast
+from typing import (
+    Dict,
+    Optional,
+    Callable,
+    Any,
+    Union,
+    get_args,
+    get_origin,
+    List,
+    Awaitable,
+    cast,
+)
 from functools import wraps
 from flo_ai.arium.memory import (
     ExecutionPlan,
@@ -1062,10 +1074,7 @@ def llm_router(
             return_annotation = func.__annotations__['return']
 
             # Validate that routing options match the return type
-            if (
-                hasattr(return_annotation, '__origin__')
-                and return_annotation.__origin__ is Union
-            ):
+            if get_origin(return_annotation) in (Union, types.UnionType):
                 # Handle Literal types
                 args = get_args(return_annotation)
                 if args and hasattr(args[0], '__origin__'):

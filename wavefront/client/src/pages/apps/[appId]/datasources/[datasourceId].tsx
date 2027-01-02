@@ -7,8 +7,9 @@ import { PageActionsContext } from '@app/components/PageActionsContext';
 import PageTitle from '@app/components/PageTitle';
 import { Button } from '@wavefront/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@wavefront/ui/tabs';
-import { useGetAllDynamicQueries, useGetDatasource, useReadDynamicQuery } from '@app/hooks';
+import { useGetDatasource, useGetDynamicQueriesPage, useReadDynamicQuery } from '@app/hooks';
 import { getAllDynamicQueriesKey } from '@app/hooks/data/query-keys';
+import { DEFAULT_PAGE_SIZE } from '@app/lib/pagination';
 import { copyToClipboard } from '@app/utils/clipboard';
 import { createZipBlob, downloadBlobFile } from '@app/utils/download';
 import { cn } from '@app/lib/utils';
@@ -50,11 +51,12 @@ const DatasourceDetail: React.FC = () => {
   // Use hooks for GET requests
   const { data: datasource, isLoading: datasourceLoading } = useGetDatasource(appId, datasourceId);
   const isFileStorage = isFileStorageType(datasource?.type);
+  const querySourceId = datasource && !isFileStorage ? datasourceId : undefined;
   // File storage datasources have no SQL surface, so skip the dynamic queries fetch.
-  const { data: dynamicQueries = [], isLoading: dynamicQueriesLoading } = useGetAllDynamicQueries(
-    appId,
-    datasource && !isFileStorage ? datasourceId : undefined
-  );
+  const { data: dynamicQueriesSummary } = useGetDynamicQueriesPage(appId, querySourceId, {
+    limit: DEFAULT_PAGE_SIZE,
+    offset: 0,
+  });
 
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [selectedQuery, setSelectedQuery] = useState<string | null>(null);
@@ -383,7 +385,7 @@ const DatasourceDetail: React.FC = () => {
                 <DatasourceInfo
                   datasource={datasource}
                   isFileStorage={isFileStorage}
-                  dynamicQueryCount={dynamicQueries.length}
+                  dynamicQueryCount={dynamicQueriesSummary?.total ?? 0}
                   lastTest={lastTest}
                   testing={testingConnection}
                   onTest={() => void handleTestConnection()}
@@ -422,8 +424,8 @@ const DatasourceDetail: React.FC = () => {
               className="mt-6 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=active]:flex-col"
             >
               <DynamicQueries
-                dynamicQueries={dynamicQueries}
-                isLoading={dynamicQueriesLoading}
+                appId={appId}
+                datasourceId={querySourceId}
                 onCreate={() => setQueryCreation(true)}
                 onDownload={handleDynamicQueryDownload}
                 onDownloadMany={handleDynamicQueryDownloadMany}

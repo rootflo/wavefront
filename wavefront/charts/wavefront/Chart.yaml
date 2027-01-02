@@ -3,7 +3,7 @@ name: wavefront
 description: Wavefront, the open-source Agent Factory for building, governing and running enterprise AI agents
 type: application
 # Chart version. Bump on every change to the chart.
-version: 0.1.0
+version: 0.1.1
 # Wavefront release. Used as the default image tag.
 appVersion: "1.1.20"
 kubeVersion: ">=1.25.0-0"

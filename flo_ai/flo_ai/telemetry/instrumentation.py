@@ -9,7 +9,7 @@ from .telemetry import get_tracer, get_meter
 from flo_ai.models.chat_message import MediaMessageContent
 from flo_ai.utils.profiler import aprofile, record as _profile_record
 import time
-import asyncio
+import inspect
 
 
 def result_length(result: Any) -> int:
@@ -535,7 +535,7 @@ def trace_llm_call(provider: str = '', model: str = ''):
                     raise
 
         # Return appropriate wrapper based on function type
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func):
             return async_wrapper
         else:
             return sync_wrapper

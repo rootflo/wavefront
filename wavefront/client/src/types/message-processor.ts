@@ -24,8 +24,25 @@ export interface MessageProcessorData {
   processors?: MessageProcessorListItem[];
 }
 
+export interface ListMessageProcessorsParams {
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface MessageProcessorListData {
   processors: MessageProcessorListItem[];
+  count?: number;
+  total?: number;
+  offset?: number;
+  limit?: number;
+}
+
+export interface MessageProcessorListPage {
+  processors: MessageProcessorListItem[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 export interface CreateMessageProcessorRequest {
