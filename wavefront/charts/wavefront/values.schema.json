@@ -61,6 +61,7 @@
         "tls": { "type": "boolean" }
       }
     },
+    "imageArch": { "type": "string" },
     "extraEnv": { "type": "array" },
     "extraEnvFrom": { "type": "array" },
     "web": { "$ref": "#/definitions/workload" },
