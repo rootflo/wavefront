@@ -913,6 +913,14 @@ async def list_workflows(
     namespace: str | None = Query(
         None, description='Optional namespace to filter workflows'
     ),
+    search: str | None = Query(
+        None,
+        description='Optional search term matching workflow name, ID, or namespace',
+    ),
+    limit: int | None = Query(
+        None, ge=1, le=200, description='Maximum number of workflows to return'
+    ),
+    offset: int = Query(0, ge=0, description='Number of workflows to skip'),
     workflow_crud_service: WorkflowCrudService = Depends(
         Provide[AgentsContainer.workflow_crud_service]
     ),
@@ -921,25 +929,48 @@ async def list_workflows(
     ),
 ):
     """
-    List workflows with optional namespace filtering
+    List workflows with optional namespace filtering, search, and pagination.
 
     Args:
         namespace: Optional namespace to filter workflows (returns all if not provided)
+        search: Optional search term matching name, ID, or namespace
+        limit: Optional maximum number of workflows to return
+        offset: Number of workflows to skip (default 0)
 
     Returns:
-        JSONResponse: List of workflows (without YAML content)
+        JSONResponse: List of workflows (without YAML content) and total count
     """
-    logger.info(f'Listing workflows - namespace filter: {namespace}')
+    logger.info(
+        f'Listing workflows - namespace filter: {namespace}, search: {search}, limit: {limit}, offset: {offset}'
+    )
 
-    workflows_list = await workflow_crud_service.list_workflows(namespace=namespace)
+    if limit is None and offset == 0 and not (search and search.strip()):
+        workflows_list = await workflow_crud_service.list_workflows(namespace=namespace)
+        total = len(workflows_list)
+    else:
+        workflows_list, total = await workflow_crud_service.list_workflows_page(
+            namespace=namespace,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
 
-    logger.info(f'Successfully retrieved {len(workflows_list)} workflows')
+    logger.info(f'Successfully retrieved {len(workflows_list)} of {total} workflows')
+    data: dict[str, object] = {
+        'workflows': workflows_list,
+        'count': len(workflows_list),
+        'total': total,
+        'offset': offset,
+    }
+    if limit is not None:
+        data['limit'] = limit
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=response_formatter.buildSuccessResponse(
             {
                 'message': 'Workflows retrieved successfully',
-                'data': {'workflows': workflows_list, 'count': len(workflows_list)},
+                'data': data,
             }
         ),
     )
