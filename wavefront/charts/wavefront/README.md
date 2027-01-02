@@ -141,7 +141,7 @@ Pin the chart with `--version` so that later installs give the same result.
 
 ### Ingress
 
-`ingress.hosts.web` and `ingress.hosts.floconsole` are required when the ingress is on, because the browser calls both. They can share a host with `floware`. `callProcessing` needs a host of its own, on which the chart exposes only the telephony webhooks (`/webhooks/…`) and browser signaling (`/api/webrtc/offer`).
+With ingress enabled, `ingress.hosts.web` is required when web is enabled, and `ingress.hosts.floconsole` is required when both web and floconsole are enabled, because the browser calls both. They can share a host with `floware`. `callProcessing` needs a host of its own, on which the chart exposes only the telephony webhooks (`/webhooks/…`) and browser signaling (`/api/webrtc/offer`).
 
 Agent responses can be slow and file uploads large, so raise your controller's limits. For ingress-nginx:
 
