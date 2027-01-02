@@ -12,9 +12,25 @@ const getChatbotsKey = (appId: string, namespace?: string) => {
 };
 const getNamespacesKey = (appId: string) => ['namespaces', appId];
 const getAllAppsKey = () => ['apps'];
-const getAllDatasourcesKey = (appId: string) => ['datasources', appId];
+const getAllDatasourcesKey = (appId: string, page?: { search?: string; limit?: number; offset?: number }) =>
+  page
+    ? ['datasources', appId, 'page', { search: page.search || '', limit: page.limit, offset: page.offset ?? 0 }]
+    : ['datasources', appId];
 const getDatasourceKey = (appId: string, datasourceId: string) => ['datasource', appId, datasourceId];
-const getAllDynamicQueriesKey = (appId: string, datasourceId: string) => ['dynamic-queries', appId, datasourceId];
+const getAllDynamicQueriesKey = (
+  appId: string,
+  datasourceId: string,
+  page?: { search?: string; limit?: number; offset?: number }
+) =>
+  page
+    ? [
+        'dynamic-queries',
+        appId,
+        datasourceId,
+        'page',
+        { search: page.search || '', limit: page.limit, offset: page.offset ?? 0 },
+      ]
+    : ['dynamic-queries', appId, datasourceId];
 const readDynamicQueryKey = (appId: string, datasourceId: string, queryId: string) => [
   'dynamic-query',
   appId,
@@ -47,11 +63,16 @@ const getKnowledgeBasesKey = (appId: string) => ['knowledge-bases', appId];
 const getKnowledgeBaseKey = (appId: string, kbId: string) => ['knowledge-base', appId, kbId];
 const getKnowledgeBaseDocumentsKey = (appId: string, kbId: string) => ['knowledge-base-documents', appId, kbId];
 const getKnowledgeBaseIndexStatusKey = (appId: string, kbId: string) => ['knowledge-base-index-status', appId, kbId];
-const getWorkflowsKey = (appId: string, namespace?: string) => {
-  if (namespace) {
-    return ['workflows', appId, namespace];
+const getWorkflowsKey = (
+  appId: string,
+  namespace?: string,
+  page?: { search?: string; limit?: number; offset?: number }
+) => {
+  const base = namespace ? ['workflows', appId, namespace] : ['workflows', appId];
+  if (page) {
+    return [...base, 'page', { search: page.search || '', limit: page.limit, offset: page.offset ?? 0 }];
   }
-  return ['workflows', appId];
+  return base;
 };
 const getVoiceAgentsKey = (appId: string) => ['voice-agents', appId];
 const getTtsConfigsKey = (appId: string) => ['tts-configs', appId];
@@ -73,7 +94,10 @@ const getApiServiceKey = (appId: string, serviceId: string) => ['api-service', a
 const getConfigurationsKey = (appId: string, namespace?: string) =>
   namespace ? ['configurations', appId, namespace] : ['configurations', appId];
 const getConfigurationKey = (appId: string, namespace: string, key: string) => ['configuration', appId, namespace, key];
-const getMessageProcessorsKey = (appId: string) => ['message-processors', appId];
+const getMessageProcessorsKey = (appId: string, page?: { search?: string; limit?: number; offset?: number }) =>
+  page
+    ? ['message-processors', appId, 'page', { search: page.search || '', limit: page.limit, offset: page.offset ?? 0 }]
+    : ['message-processors', appId];
 const getMessageProcessorKey = (appId: string, processorId: string) => ['message-processor', appId, processorId];
 const getAppByIdKey = (appId: string) => ['app-by-id', appId];
 const getAppUsersKey = (appId: string) => ['app-users', appId];

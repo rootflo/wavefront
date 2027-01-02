@@ -10,6 +10,27 @@ export interface Datasource {
   updated_at?: string;
 }
 
+export interface ListDatasourcesParams {
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface DatasourceListData {
+  datasources: Datasource[];
+  count?: number;
+  total?: number;
+  offset?: number;
+  limit?: number;
+}
+
+export interface DatasourceListPage {
+  datasources: Datasource[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
 export interface CreateDatasourceRequest {
   name: string;
   type: string;
@@ -119,13 +140,6 @@ export interface DatasourceData {
   };
 }
 
-export interface DatasourceListData {
-  status: 'success' | 'error';
-  data: {
-    datasources: Datasource[];
-  };
-}
-
 export interface DatasourceResourcesData {
   resources: string[];
 }
@@ -226,12 +240,23 @@ export interface DynamicQuery {
   file: string;
   full_path: string;
 }
+export interface ListDynamicQueriesParams {
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
 export interface AllDynamicQueriesData {
   yamls: DynamicQuery[];
   has_more: boolean;
   limit: number;
   offset: number;
   total_count: number;
+}
+export interface DynamicQueriesPage {
+  yamls: DynamicQuery[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 export interface DynamicQueryItem {
   id: string;

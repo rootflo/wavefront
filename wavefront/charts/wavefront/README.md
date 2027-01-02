@@ -257,7 +257,7 @@ kubectl -n wavefront delete pvc,secret -l app.kubernetes.io/instance=wavefront
 
 | Symptom | Likely cause |
 |---|---|
-| Pods stay in `Init` | The database is unreachable. Run `kubectl logs <pod> -c db-init` |
+| Pods stay in `Init` or restart there | The database is unreachable, or it rejects the credentials or database name. Run `kubectl logs <pod> -c db-init` |
 | `exec format error` | The node is arm64 |
 | The console loads but sign-in fails at once | The browser cannot reach `floconsole`. Check the second port-forward, or `publicUrls.floconsole` |
 | Errors about keys at sign-in | The pods lack permission on the signing key, or its type is wrong |

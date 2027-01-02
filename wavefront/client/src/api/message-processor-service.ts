@@ -1,9 +1,11 @@
 import { IApiResponse } from '@app/lib/axios';
+import { cleanListParams } from '@app/lib/pagination';
 import {
   CreateMessageProcessorRequest,
   ExecuteMessageProcessorData,
   ExecuteMessageProcessorRequest,
   ExecuteMessageProcessorResponse,
+  ListMessageProcessorsParams,
   MessageProcessorData,
   MessageProcessorListData,
   MessageProcessorListResponse,
@@ -48,9 +50,13 @@ export class MessageProcessorService {
     return response;
   }
 
-  async listMessageProcessors(): Promise<MessageProcessorListResponse> {
+  async listMessageProcessors(params?: ListMessageProcessorsParams): Promise<MessageProcessorListResponse> {
+    const cleanParams = cleanListParams(params);
     const response: IApiResponse<MessageProcessorListData> = await this.http.get(
-      `/v1/:appId/floware/v1/message-processors`
+      `/v1/:appId/floware/v1/message-processors`,
+      {
+        params: cleanParams,
+      }
     );
     return response;
   }

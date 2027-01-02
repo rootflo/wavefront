@@ -3,7 +3,7 @@
 # meant to be the authentication. Its telephony and browser routes must be
 # public, so this limits every other route to the namespaces Wavefront trusts,
 # however the traffic arrives (Ingress, Istio gateway or another workload).
-apiVersion: security.istio.io/v1
+apiVersion: {{ include "wavefront.istioSecurityApiVersion" (dict "root" . "kind" "AuthorizationPolicy") }}
 kind: AuthorizationPolicy
 metadata:
   name: {{ include "wavefront.fullname" . }}-call-processing
