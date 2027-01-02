@@ -3,7 +3,7 @@ name = "wavefront"
 version = "0.1.0"
 description = "Monorepo backend for wavefront apps"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
 ]
 
@@ -61,13 +61,20 @@ override-dependencies = [
     # textract also pins pdfminer.six==20191110 (CVE-2025-64512, CVE-2025-70559).
     # It only shells out to the pdf2txt.py script that newer releases still ship.
     "pdfminer.six>=20251107",
+    # textract also caps six at ~=1.12.0, whose six.moves importer has no
+    # find_spec, so on Python >= 3.12 `import six.moves` fails. python-dateutil
+    # imports it, which takes botocore (and most services) down with it.
+    "six>=1.17.0,<2",
     # presidio-anonymizer (via flo-ai[guardrails]) pins cryptography <49, but
     # 48.x has CVE-2026-69247/69248/69249. presidio only uses it for the AES
     # encrypt/decrypt operators (Cipher/AES/CBC, padding), unchanged in 50.x.
     "cryptography>=50.0.0",
-    # Pipecat 1.12 wants onnxruntime~=1.24.3, which dropped Intel macOS wheels.
-    "onnxruntime==1.23.2 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    # Pipecat's voice stack has no Python 3.14 wheels for Intel Macs. The marker keeps
+    # it (and llvmlite, via numba) out of the lock there, so call_processing does not
+    # run on Intel Macs. Ranges mirror pipecat 1.12's; keep them in step when upgrading.
     "onnxruntime~=1.24.3 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "numba>=0.61.2,<1 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "loudness>=0.2.0,<1 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # pipecat-ai 1.12 caps Pillow <13, but 12.x has CVE-2026-112393 and ~40 more
     # fixed only in 13.0.0. pipecat only uses Image.open/frombytes/resize/save
     # for image frames, unchanged in 13.
@@ -112,8 +119,8 @@ constraint-dependencies = [
     "python-multipart>=0.0.31",
     "requests>=2.33.0",
     "setuptools>=84.1.0",
-    # 4.0.0 fixes CVE-2026-126190; 4.x requires Python >=3.11.5 (the images run 3.11.x)
-    "soupsieve>=4.0.0 ; python_full_version >= '3.11.5'",
+    # 4.0.0 fixes CVE-2026-126190
+    "soupsieve>=4.0.0",
     # Forces FastAPI off 0.115.6, which caps starlette<0.42.0 and so pinned us to
     # starlette 0.41.3 and its seven advisories (CVE-2026-54282 and six more).
     # FastAPI is the only thing in the graph that depends on starlette, so this

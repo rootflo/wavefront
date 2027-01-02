@@ -5,7 +5,7 @@ description = ""
 authors = [
     { name = "rootflo engineering", email = "engineering@rootflo.ai" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 
 dependencies = [
     "authz-module",
@@ -13,9 +13,6 @@ dependencies = [
     "flo-cloud",
     "pydantic>=2.11.3,<3.0.0",
     "pymupdf>=1.25.5,<2.0.0",
-    "tiktoken~=0.9.0",
-    "numpy>=1.24,<2.0",
-    "pandas~=2.2.3",
     "ollama~=0.4.8",
     "textract~=1.6.5",
     "flo-ai==1.1.23",

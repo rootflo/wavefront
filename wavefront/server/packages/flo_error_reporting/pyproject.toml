@@ -5,7 +5,7 @@ description = "Sentry error reporting (errors only, scrubbed, capped) for flo se
 authors = [
     { name = "rootflo engineering", email = "engineering@rootflo.ai" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     # Kept below 3: 3.0 replaces the privacy options this package relies on.
     "sentry-sdk>=2.75.0,<3.0.0",

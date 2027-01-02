@@ -3,7 +3,7 @@ name = "mailer"
 version = "0.1.0"
 description = "Email provider plugin — OAuth, send and read for Gmail and Outlook mailboxes"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 
 dependencies = [
     "flo-lib",

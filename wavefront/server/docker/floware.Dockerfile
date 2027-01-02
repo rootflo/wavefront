@@ -9,7 +9,7 @@ WORKDIR /app
 # image does not ship the uv binary and the Rust crates it bundles; the app
 # runs straight from the venv.
 # Keep uv/pip download caches out of the image layers; build the venv on the
-# distro's python3.11 rather than a uv-downloaded interpreter (not UV_PYTHON:
+# distro's python3.14 rather than a uv-downloaded interpreter (not UV_PYTHON:
 # that would also point `uv pip` at the system interpreter instead of the venv)
 ENV UV_NO_CACHE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -24,7 +24,7 @@ ENV UV_NO_CACHE=1 \
 # driver needs libltdl, krb5 (GSSAPI) and glibc's iconv modules at runtime, and
 # dlopens OpenSSL 1.x/3.x for TLS (Wolfi's default is OpenSSL 4, hence libssl3).
 RUN apk upgrade --no-cache && \
-    apk add --no-cache bash python-3.11 libltdl krb5-libs glibc-iconv libssl3 libcrypto3
+    apk add --no-cache bash python-3.14 libltdl krb5-libs glibc-iconv libssl3 libcrypto3
 
 COPY wavefront/server/pyproject.toml wavefront/server/uv.lock ./
 

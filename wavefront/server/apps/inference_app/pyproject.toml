@@ -5,7 +5,7 @@ description = "Inference application for PyTorch models"
 authors = [
     { name = "rootflo engineering", email = "engineering@rootflo.ai" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 
 dependencies = [
     "authz-module",
@@ -31,7 +31,7 @@ dependencies = [
     "opencv-python>=4.11.0.86",
     "pillow>=13.0.0,<14",
     "psycopg2-binary>=2.9.10,<3.0.0",
-    "numpy>=1.26.4,<2.0.0",
+    "numpy>=2.3.2,<3",
     "accelerate>=1.15.0 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # >=4.56 for built-in DINOv3 support, so it loads without trust_remote_code
     "transformers>=4.56.0",
